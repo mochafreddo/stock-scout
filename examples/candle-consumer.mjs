@@ -93,7 +93,10 @@ assert.ok(
   'daily candle output required',
 );
 const batch = !Object.hasOwn(output.source, 'interval');
-if (batch && (emptyError || Object.hasOwn(output, 'error'))) assertSafeError(output.error);
+if (batch) {
+  if (emptyError) assertSafeError(output.error);
+  else assert.ok(!Object.hasOwn(output, 'error'), 'candle batch with rows must not have an error');
+}
 const rows = batch ? output.data : [{ ...output, symbol: output.source.symbol }];
 assert.ok(emptyError || rows.length > 0, 'daily candle batch requires at least one symbol row');
 if (batch && !emptyError) {
@@ -110,7 +113,9 @@ if (batch && !emptyError) {
   assert.equal(output.status, expected, 'daily candle batch status must match its rows');
 }
 const data = rows.map((row) => {
-  if (row.status === 'error' || Object.hasOwn(row, 'error')) assertSafeError(row.error);
+  if (row.status === 'error') assertSafeError(row.error);
+  else
+    assert.ok(!Object.hasOwn(row, 'error'), 'candle row must not have an error unless it failed');
   if (row.status === 'not_queried')
     assert.ok(typeof row.reason === 'string' && row.reason.trim(), 'batch stop reason required');
   if (row.status === 'error' || row.status === 'not_queried')

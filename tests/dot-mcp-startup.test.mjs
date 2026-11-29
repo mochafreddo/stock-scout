@@ -153,7 +153,12 @@ for (const signalName of ['SIGTERM', 'SIGINT']) {
       setInterval(() => {}, 5000);
     `,
     );
-    const price = { symbol: 'DEMO', priceAge: { thresholdSeconds: 900 } };
+    const price = {
+      symbol: 'DEMO',
+      lastPrice: '12.3400',
+      currency: 'USD',
+      priceAge: { thresholdSeconds: 900 },
+    };
     const launcher = executable(
       'launcher',
       `

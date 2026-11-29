@@ -124,6 +124,27 @@ for (const mode of ['docs', 'staged', 'push']) {
     });
   }
 
+  test(`${mode} checks queried Markdown paths and preserves the fragment`, (t) => {
+    const { root, base } = fixture(t);
+    writeFileSync(join(root, 'guide?.md'), '<a id="guide?topic"></a>\n');
+    for (const [link, valid] of [
+      ['?view=1#start', true],
+      ['?view=1#missing', false],
+      ['?view=1#help?topic', true],
+      ['?view=1#help?missing', false],
+      ['guide%3F.md?view=1#guide?topic', true],
+      ['guide%3F.md?view=1#help?missing', false],
+    ]) {
+      const result = checkReadme(
+        root,
+        base,
+        `# Start\n\n<a id="help?topic"></a>\n\n[jump](${link})\n`,
+      );
+      assert.equal(result.status, valid ? 0 : 1, result.stderr);
+      if (!valid) assert.ok(result.stderr.includes(`missing heading ${link}`));
+    }
+  });
+
   test(`${mode} skips Markdown inside HTML blocks and preserves real anchors`, (t) => {
     const { root, base } = fixture(t);
     const html = '<div id="example">\n[hidden](missing.md)\n# Hidden\n</div>';

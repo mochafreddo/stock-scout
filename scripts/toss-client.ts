@@ -542,13 +542,14 @@ function failure(response: Response, body: unknown) {
         : undefined;
   const providerCode =
     typeof raw === 'string' && /^[a-z][a-z0-9_-]{0,79}$/.test(raw) ? raw : undefined;
-  const id =
+  const requestId = [
     envelope && typeof envelope === 'object' && 'requestId' in envelope
       ? envelope.requestId
-      : (response.headers.get('X-Request-Id') ??
-        response.headers.get('referenceId') ??
-        response.headers.get('x-amz-cf-id'));
-  const requestId = typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id) ? id : undefined;
+      : undefined,
+    response.headers.get('X-Request-Id'),
+    response.headers.get('referenceId'),
+    response.headers.get('x-amz-cf-id'),
+  ].find((id): id is string => typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id));
   const accessCode = accessFailureCode(response.status);
   let code = 'UPSTREAM_ERROR';
   if (accessCode) code = accessCode;

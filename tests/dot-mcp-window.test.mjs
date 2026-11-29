@@ -70,7 +70,12 @@ function envelope(endpoint, data, fields = {}) {
   };
 }
 const readyResponse = envelope('local:readiness', [readyRow]);
-const priceRow = { symbol: 'DEMO', priceAge: { thresholdSeconds: 900 } };
+const priceRow = {
+  symbol: 'DEMO',
+  lastPrice: '12.3400',
+  currency: 'USD',
+  priceAge: { thresholdSeconds: 900 },
+};
 const pricesResponse = envelope('/api/v1/prices', [priceRow]);
 const redactedError = {
   version: 1,
@@ -412,17 +417,39 @@ const missingPrice = (symbol) => ({
 checkQueryResults('prices', [
   ['genuine empty list', pair, { ...pricesResponse, data: [] }, true],
   ['partial covers distinct symbols', pair, missingPrice('NEXT'), true],
+  [
+    'empty partial with every requested symbol missing',
+    pair,
+    {
+      ...missingPrice('NEXT'),
+      data: [],
+      omissions: [
+        { symbol: 'DEMO', reason: 'missing_item' },
+        { symbol: 'NEXT', reason: 'missing_item' },
+      ],
+    },
+    false,
+  ],
+  ...[
+    ['missing price', { lastPrice: undefined }],
+    ['missing currency', { currency: undefined }],
+    ['numeric price', { lastPrice: 12 }],
+    ['negative price', { lastPrice: '-1' }],
+    ['invalid currency', { currency: 'usd' }],
+    ['missing default threshold', { priceAge: undefined }],
+    ['null timestamp', { timestamp: null }, true],
+    ['future timestamp', { timestamp: '2026-11-25T12:00:00Z' }, true],
+  ].map(([label, fields, valid = false]) => [
+    label,
+    { symbols: ['DEMO'] },
+    { ...pricesResponse, data: [{ ...priceRow, ...fields }] },
+    valid,
+  ]),
   ['row outside request', { symbols: ['OTHER'] }, pricesResponse, false],
   ['unexplained symbol', pair, pricesResponse, false],
   ['missing item outside request', pair, missingPrice('OTHER'), false],
   ['overlapping missing item', pair, missingPrice('DEMO'), false],
   ['wrong explicit threshold', { symbols: ['DEMO'], staleAfterSeconds: 0 }, pricesResponse, false],
-  [
-    'missing default threshold',
-    { symbols: ['DEMO'] },
-    { ...pricesResponse, data: [{ symbol: 'DEMO' }] },
-    false,
-  ],
 ]);
 
 const listing = { symbol: 'DEMO', market: 'NYSE', isinCode: null, name: null };

@@ -493,12 +493,12 @@ function checkLinks(root: string, files: string[], headingCache?: Map<string, Se
       );
       if (/^[a-z][a-z\d+.-]*:/i.test(link) || link.startsWith('//')) continue;
       const hash = link.indexOf('#');
-      const path = hash < 0 ? link : link.slice(0, hash);
+      const path = (hash < 0 ? link : link.slice(0, hash)).split('?')[0];
       const fragment = hash < 0 ? '' : link.slice(hash + 1);
       const target = path
         ? resolve(
             path.startsWith('/') ? root : dirname(source),
-            decodeURIComponent(path.replace(/^\//, '').split('?')[0]),
+            decodeURIComponent(path.replace(/^\//, '')),
           )
         : source;
       if (!existsSync(target)) throw new Error(`${file}: missing local target ${link}`);

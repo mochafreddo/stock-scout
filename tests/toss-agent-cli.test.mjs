@@ -194,6 +194,106 @@ function consume(result) {
   });
 }
 
+test('consumer rejects contradictions between candle status and error', async (t) => {
+  const source = { provider: 'tossinvest', endpoint: '/api/v1/candles' };
+  const daily = { ...source, interval: '1d', symbol: 'DEMO' };
+  const error = { code: 'TIMEOUT' };
+  const row = { symbol: 'DEMO', source: daily, data: [] };
+  const envelope = { version: 1, status: 'error', source, data: [] };
+  const cases = [
+    ['single success', { source: daily, status: 'success', error }],
+    ['single partial', { source: daily, status: 'partial', error: null }],
+    ['single error without details', { source: daily }],
+    ['initial batch error without details', { source: { provider: 'tossinvest' } }],
+    [
+      'successful batch with error',
+      { status: 'success', data: [{ ...row, status: 'success' }], error },
+    ],
+    ['failed batch with top-level error', { data: [{ ...row, status: 'error', error }], error }],
+    ...['success', 'partial', 'not_queried'].map((status) => [
+      `batch row ${status}`,
+      {
+        status: status === 'not_queried' ? 'error' : status,
+        data: [{ ...row, status, reason: 'TIMEOUT', error }],
+      },
+    ]),
+    ['failed batch row without error', { data: [{ ...row, status: 'error' }] }],
+  ];
+  for (const [name, fields] of cases) {
+    await t.test(name, () => {
+      const result = consume({ stdout: JSON.stringify({ ...envelope, ...fields }) });
+      assert.ifError(result.error);
+      assert.equal(result.status, 1, result.stdout + result.stderr);
+      assert.equal(result.stdout, '');
+    });
+  }
+
+  for (const [status, field, expected] of [
+    ['error', 'error', error],
+    ['not_queried', 'reason', 'TIMEOUT'],
+  ]) {
+    const data = [{ ...row, status, [field]: expected }];
+    const result = consume({ stdout: JSON.stringify({ ...envelope, data }) });
+    assert.equal(result.status, 0, result.stderr);
+    const output = JSON.parse(result.stdout);
+    assert.equal(output.status, 'error');
+    assert.equal(output.data[0].status, status);
+    assert.deepEqual(output.data[0][field], expected);
+    assert.equal(output.data[0].analysis, null);
+  }
+  const empty = consume({
+    stdout: JSON.stringify({ ...envelope, source: daily, status: 'success' }),
+  });
+  assert.equal(empty.status, 0, empty.stderr);
+  assert.deepEqual(JSON.parse(empty.stdout).data[0].bars, []);
+});
+
+test('CLI selects the first valid provider request ID before redaction', async (t) => {
+  const headers = {
+    'X-Request-Id': 'FIRST_HEADER',
+    referenceId: 'REFERENCE',
+    'x-amz-cf-id': 'EDGE',
+  };
+  for (const [name, bodyId, overrides, expected] of [
+    ['body takes precedence', 'BODY_ID', {}, 'BODY_ID'],
+    ['null body falls back', null, {}, 'FIRST_HEADER'],
+    ['invalid first header falls back', '', { 'X-Request-Id': 'invalid header' }, 'REFERENCE'],
+    [
+      'invalid reference falls back',
+      null,
+      { 'X-Request-Id': '', referenceId: 'bad/value' },
+      'EDGE',
+    ],
+    ['redaction does not select another candidate', 'PRIVATE_ID', {}, undefined],
+  ]) {
+    await t.test(name, async () => {
+      const f = fixture('PRIVATE_ID');
+      t.after(f.close);
+      const result = await runCli(
+        f,
+        [
+          {
+            status: 403,
+            path: '/api/v1/prices',
+            body: { error: { code: 'ip-not-allowed', requestId: bodyId } },
+            headers: { ...headers, ...overrides },
+          },
+        ],
+        ['prices', 'DEMO'],
+        { TEST_CLIENT_SECRET: 'PRIVATE_ID' },
+      );
+      assert.equal(result.status, 1, result.stderr);
+      assert.deepEqual(
+        JSON.parse(result.stdout).error,
+        expected === undefined
+          ? { code: 'SENSITIVE_OUTPUT' }
+          : { code: 'PERMISSION_DENIED', providerCode: 'ip-not-allowed', requestId: expected },
+      );
+      assert.doesNotMatch(result.stdout + result.stderr, /PRIVATE_ID/);
+    });
+  }
+});
+
 test('candle consumer preserves safe empty CLI errors when sensitive source metadata is removed', async (t) => {
   const f = fixture('/api/v1/candles');
   t.after(f.close);

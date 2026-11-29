@@ -3,7 +3,14 @@ import { candleQuery } from './toss-candles.ts';
 import { discoveryQuery } from './toss-discovery.ts';
 import { priceQuery } from './toss-prices.ts';
 import { isinPattern, marketPattern, usMarkets } from './toss-stock.ts';
-import { laterThan, record, symbolPattern, validTime } from './toss-values.ts';
+import {
+  currencyPattern,
+  laterThan,
+  nonnegativeDecimal,
+  record,
+  symbolPattern,
+  validTime,
+} from './toss-values.ts';
 
 type CliResponse = Record<string, unknown> & {
   data: Record<string, unknown>[];
@@ -153,13 +160,16 @@ function matchesMarketQuery(response: CliResponse, args: string[]) {
   switch (command) {
     case 'prices': {
       if (source.endpoint !== '/api/v1/prices') return false;
-      if (!data.length && !omissions.length) return true;
+      if (!data.length) return status !== 'partial';
       const { symbols, staleAfterSeconds } = priceQuery(target, args.slice(2));
       const remaining = new Set(symbols.split(','));
-      for (const { symbol, priceAge } of data) {
+      for (const { symbol, lastPrice, currency, priceAge } of data) {
         if (
           typeof symbol !== 'string' ||
           !remaining.delete(symbol) ||
+          !nonnegativeDecimal(lastPrice) ||
+          typeof currency !== 'string' ||
+          !currencyPattern.test(currency) ||
           !record(priceAge) ||
           priceAge.thresholdSeconds !== staleAfterSeconds
         )
