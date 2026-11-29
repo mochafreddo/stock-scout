@@ -202,7 +202,8 @@ test('consumer rejects contradictions between candle status and error', async (t
   const envelope = { version: 1, status: 'error', source, data: [] };
   const cases = [
     ['single success', { source: daily, status: 'success', error }],
-    ['single partial', { source: daily, status: 'partial', error: null }],
+    ['single partial', { source: daily, status: 'partial', error }],
+    ['single partial with null error', { source: daily, status: 'partial', error: null }],
     ['single error without details', { source: daily }],
     ['initial batch error without details', { source: { provider: 'tossinvest' } }],
     [
