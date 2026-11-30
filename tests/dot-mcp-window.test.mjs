@@ -401,12 +401,12 @@ function checkQueryResults(name, cases) {
             `*) echo '${JSON.stringify(response)}'; exit ${exit};;`,
           ),
         );
-        assert.deepEqual(
-          await query(run.url, { name, arguments: args }),
-          valid
-            ? { stage: 'query', response, exitCode: exit }
-            : { stage: 'query', error: { code: 'CLI_RESULT_UNAVAILABLE' } },
-        );
+        const result = await callTool(run.url, { name, arguments: args });
+        const expected = valid
+          ? { stage: 'query', response, exitCode: exit }
+          : { stage: 'query', error: { code: 'CLI_RESULT_UNAVAILABLE' } };
+        assert.deepEqual(result.structuredContent, expected);
+        assert.deepEqual(JSON.parse(result.content[0].text), expected);
       });
     }
   });
@@ -559,6 +559,12 @@ checkQueryResults('candles', [
   ['undated choices', { symbol: 'DEMO' }, candleChoices, false],
   ['choices with wrong endpoint', candleArgs, ambiguous({ market: 'NASDAQ' }, false), false],
   ['redacted error without choices', { symbol: 'DEMO' }, redactedError, true],
+  [
+    'page on a candle error',
+    { symbol: 'DEMO' },
+    { ...redactedError, page: { nextBefore: null } },
+    false,
+  ],
 ]);
 for (const [name, args] of [
   ['prices', pair],
@@ -957,6 +963,49 @@ async function waitFor(check, label) {
     await new Promise((resolve) => realTimeout(resolve, 10));
   }
 }
+
+test('a known output limit failure remains identifiable when child cleanup passes the timeout', async (t) => {
+  const { options, trace, logs, start } = fixture(t);
+  const normal = readFileSync(options.launcher, 'utf8');
+  writeFileSync(
+    options.launcher,
+    normal.replace(
+      'case "$1"',
+      `
+if [ "$1" = prices ]; then
+  exec "${process.execPath}" --input-type=module -e '
+    import { existsSync, writeFileSync } from "node:fs";
+    const trace = process.argv[1];
+    process.on("SIGTERM", () => writeFileSync(trace + ".term", ""));
+    process.stdout.on("error", () => {});
+    process.stdout.write(Buffer.alloc(4 * 1024 * 1024 + 1, "a"));
+    setInterval(() => {
+      if (existsSync(trace + ".release")) process.exit(0);
+    }, 10);
+    setTimeout(() => process.exit(1), 30000).unref();
+  ' "${trace}"
+fi
+case "$1"`,
+    ),
+  );
+
+  const run = await start();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const active = price(run.url);
+  try {
+    await waitFor(() => existsSync(`${trace}.term`), 'launcher signalled after output limit');
+    t.mock.timers.tick(70000);
+    writeFileSync(`${trace}.release`, '');
+    assert.deepEqual(await observe('output limit response', active), {
+      stage: 'query',
+      error: { code: 'CLI_RESULT_UNAVAILABLE' },
+    });
+    assert.equal(logs.at(-1).code, 'CLI_OUTPUT_LIMIT');
+  } finally {
+    writeFileSync(`${trace}.release`, '');
+    await run.stop();
+  }
+});
 
 for (const [command, cleanup, title] of [
   ['readiness', 'release', '70s timeout waits for readiness pipes before the queued lookup'],

@@ -84,7 +84,7 @@ function isCliResponse(
         ['version', 'status', 'data', 'source', 'retrievedAt', 'omissions', 'error'].includes(
           key,
         ) ||
-        (key === 'page' && args[0] === 'candles'),
+        (key === 'page' && args[0] === 'candles' && status !== 'error'),
     ) ||
     response.version !== 1 ||
     response.status !== status ||
@@ -290,9 +290,9 @@ export class DotWindow {
           clearTimeout(timeout);
           clearTimeout(deadline);
           this.child = undefined;
-          if (timedOut) return reject(new Error('CLI_RESULT_UNAVAILABLE'));
           const exitCode = error ? error.code : 0;
           if (exitCode === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return reject(new CliOutputLimit());
+          if (timedOut) return reject(new Error('CLI_RESULT_UNAVAILABLE'));
           try {
             const response: unknown = JSON.parse(stdout);
             if (
