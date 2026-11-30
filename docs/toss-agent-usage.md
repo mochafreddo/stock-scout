@@ -236,6 +236,20 @@ Use each item's summary to assess the actual returned coverage, then decide whet
 
 Preserve the query exit code and completed results when a batch stops. An item's `retrievedAt` for `not_queried` does not mean its data was fetched. Forced termination and process crashes have no recovery guarantee; save stdout only within approved storage scope. Synthetic checks establish their exercised path, not live provider or consumer validation, and authorize no real queries or data transmission.
 
+### Report weekly daily-bar coverage
+
+For each symbol in a weekly analysis, show **older pages** (`과거 페이지`) and **daily bars secured for the analysis week** (`판단 대상 주 일봉 확보`) together.
+
+- **Older pages.** Read the last usable page received for the same query. Report `있음` for a `page.nextBefore` timestamp, `없음` for explicit `null`, and `미확인` for `pagination_unknown` or when no usable page was received. A timestamp identifies a follow-up boundary. The next request can return an empty page or repeat a boundary. Follow the [existing stop rules](#follow-up-pages) when more data is needed.
+- **Daily bars secured.** Use the confirmed market schedule to identify the New York trade dates the analysis needs as of the report timestamp. Compare those dates individually with usable daily bars attributable to the same symbol from this report's queries. Count each confirmed trade date once, and list the required dates whose bars were not obtained as `미확보`. When the required dates or the bars' trade dates cannot be established, show the dates you can confirm and mark coverage `미확인`. Preserve the source's bar finality, query status and omissions. If the analysis has all the bars it needs, `partial` alone does not require another page.
+
+| Synthetic input for one symbol | Report line |
+| --- | --- |
+| `partial` with `next_page`, all four required dates have usable bars | `과거 페이지 있음 · 판단 대상 주 일봉 4/4 확보` |
+| `page.nextBefore=null`, three of four required dates have usable bars, with November 24 missing | `과거 페이지 없음 · 판단 대상 주 일봉 3/4 확보 · 11월 24일 미확보` |
+| `partial` with `pagination_unknown`, all four required dates have usable bars | `과거 페이지 미확인 · 판단 대상 주 일봉 4/4 확보` |
+| `page.nextBefore=null`, schedule unconfirmed | `과거 페이지 없음 · 판단 대상 주 일봉 확보 여부 미확인` with the dates that can be confirmed |
+
 ## Classify prices at report time
 
 Show the **retrieval time** and **provider-confirmed price session** separately. Label a US retrieval as **before the regular-session open** only when `retrievedAt` precedes the valid `regularMarket.startTime` returned by `sessions` for the retrieval's New York local date. If that opening time is unavailable, show the retrieval timestamp alone for this item. Report the price session only when the provider explicitly identifies it for that price. Keep the price session **unconfirmed** for current `prices` results with `source.session=unknown`, including when a prior-day price is retrieved before the next regular-session open. A calendar window and a price timestamp cannot establish the price's source session.
