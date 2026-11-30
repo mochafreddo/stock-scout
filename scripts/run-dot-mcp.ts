@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { type ChildProcess, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { lstatSync, mkdirSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
@@ -10,12 +10,13 @@ type Options = {
   port: number;
   state: string;
   tunnel: string;
+  signal?: AbortSignal;
   now?: () => number;
   log?: (entry: Record<string, string>) => void;
 };
 
 export async function runScheduledDot(options: Options) {
-  const { now = Date.now, log = (entry) => console.log(JSON.stringify(entry)) } = options;
+  const { now = Date.now, log = (entry) => console.log(JSON.stringify(entry)), signal } = options;
   const time = now();
   const session = new Date(time + 9 * 3600000).toISOString().slice(0, 10);
   const start = Date.parse(`${session}T20:55:00+09:00`);
@@ -26,6 +27,10 @@ export async function runScheduledDot(options: Options) {
     const at = now();
     return at >= start && at < end;
   };
+  if (signal?.aborted) {
+    report('closed');
+    return;
+  }
   if (!isOpen()) {
     report('skipped', 'WINDOW_CLOSED');
     return;
@@ -64,32 +69,12 @@ export async function runScheduledDot(options: Options) {
       if (!response.writableFinished) report('result_unavailable', 'RESPONSE_DELIVERY_UNCONFIRMED');
     });
   });
-  server.listen(options.port, '127.0.0.1');
-  await once(server, 'listening');
-  const address = server.address();
-  if (!address || typeof address === 'string') throw Error('LISTEN_FAILED');
-  if (!isOpen()) {
-    server.close();
-    server.closeAllConnections();
-    report('skipped', 'WINDOW_CLOSED');
-    return;
-  }
-  const url = `http://127.0.0.1:${address.port}/mcp`;
-  const tunnel = spawn(options.tunnel, [url], { stdio: ['pipe', 'ignore', 'ignore'] });
-  const exited = new Promise<void>((resolve) => tunnel.once('close', () => resolve()));
-  try {
-    await once(tunnel, 'spawn');
-    tunnelSpawned = true;
-  } catch {
-    server.close();
-    server.closeAllConnections();
-    await exited;
-    report('error', 'TUNNEL_START_FAILED');
-    return;
-  }
   const finished = Promise.withResolvers<void>();
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let tunnel: ChildProcess | undefined;
+  let exited: Promise<void> | undefined;
   let unexpectedTunnelExit = false;
-  const stop = async (code?: string) => {
+  const stop = async (code?: string, status = 'closed') => {
     if (stopping) return finished.promise;
     stopping = true;
     const pending = window.close();
@@ -98,35 +83,66 @@ export async function runScheduledDot(options: Options) {
     const grace = setTimeout(() => {
       server.closeAllConnections();
       window.terminate('SIGTERM');
-      tunnel.kill();
+      tunnel?.kill();
     }, 75000);
     const deadline = Promise.withResolvers<void>();
     const force = setTimeout(() => {
       window.terminate('SIGKILL');
-      tunnel.kill('SIGKILL');
-      tunnel.stdin.destroy();
-      tunnel.unref();
+      tunnel?.kill('SIGKILL');
+      tunnel?.stdin?.destroy();
+      tunnel?.unref();
       deadline.resolve();
     }, 80000);
     const graceful = Promise.all([pending, drained]).then(() => {
-      tunnel.kill();
+      tunnel?.kill();
       return exited;
     });
     await Promise.race([graceful, deadline.promise]);
     clearTimeout(grace);
     clearTimeout(force);
+    signal?.removeEventListener('abort', abort);
     if (unexpectedTunnelExit) report('error', 'TUNNEL_EXIT');
-    else report('closed', code);
+    else report(status, code);
     finished.resolve();
   };
-  const timer = setInterval(() => {
+  const abort = () => void stop();
+  signal?.addEventListener('abort', abort, { once: true });
+  try {
+    server.listen(options.port, '127.0.0.1');
+    await Promise.race([once(server, 'listening'), finished.promise]);
+  } catch (error) {
+    signal?.removeEventListener('abort', abort);
+    throw error;
+  }
+  if (stopping) return await finished.promise;
+  const address = server.address();
+  if (!address || typeof address === 'string') throw Error('LISTEN_FAILED');
+  if (!isOpen()) {
+    const done = stop('WINDOW_CLOSED', 'skipped');
+    server.closeAllConnections();
+    return await done;
+  }
+  const url = `http://127.0.0.1:${address.port}/mcp`;
+  try {
+    const child = spawn(options.tunnel, [url], { stdio: ['pipe', 'ignore', 'ignore'] });
+    tunnel = child;
+    exited = new Promise<void>((resolve) => child.once('close', () => resolve()));
+    child.once('exit', () => {
+      if (child.killed) return;
+      unexpectedTunnelExit = true;
+      void stop();
+    });
+    await Promise.race([once(child, 'spawn'), finished.promise]);
+  } catch {
+    const done = stop('TUNNEL_START_FAILED', 'error');
+    server.closeAllConnections();
+    return await done;
+  }
+  if (stopping) return await finished.promise;
+  tunnelSpawned = true;
+  timer = setInterval(() => {
     if (!isOpen()) void stop('WINDOW_CLOSED');
   }, 1000);
-  tunnel.once('exit', () => {
-    if (tunnel.killed) return;
-    unexpectedTunnelExit = true;
-    void stop();
-  });
   report('started');
   return { url, done: finished.promise, stop };
 }
@@ -145,27 +161,28 @@ if (import.meta.main) {
   ) {
     reportStartError('INVALID_START_ARGUMENTS');
   } else {
+    const controller = new AbortController();
+    const stop = () => controller.abort();
+    process.on('SIGTERM', stop);
+    process.on('SIGINT', stop);
     try {
       const run = await runScheduledDot({
         launcher,
         tunnel,
         state,
         port: Number(port),
+        signal: controller.signal,
         log(entry) {
           console.log(JSON.stringify(entry));
           if (entry.status === 'error') process.exitCode = 1;
         },
       });
-      if (run) {
-        const stop = () => void run.stop();
-        process.on('SIGTERM', stop);
-        process.on('SIGINT', stop);
-        await run.done;
-        process.off('SIGTERM', stop);
-        process.off('SIGINT', stop);
-      }
+      await run?.done;
     } catch {
       reportStartError('START_FAILED');
+    } finally {
+      process.off('SIGTERM', stop);
+      process.off('SIGINT', stop);
     }
   }
 }

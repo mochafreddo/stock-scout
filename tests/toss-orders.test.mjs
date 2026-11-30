@@ -691,6 +691,33 @@ test('leg-only statuses cannot describe a conditional order group and future typ
   }
 });
 
+for (const group of ['OPEN', 'CLOSED']) {
+  test(`regular ${group} orders reject negative average fill prices`, async () => {
+    const f = fixture();
+    try {
+      const selected = await select(f, ['orders']);
+      assert.equal(selected.status, 0, selected.stderr);
+      const rows = ['185.5000', null, '-0.00', '-185.50'].map((averageFilledPrice, index) => ({
+        ...order,
+        orderId: `fill-${index}`,
+        execution: { ...order.execution, averageFilledPrice },
+      }));
+      const args = ['orders', group];
+      const mixed = await runCli(f, [accounts, page('orders', rows)], args);
+      assert.equal(mixed.status, 2, mixed.stdout);
+      const output = JSON.parse(mixed.stdout);
+      assert.equal(output.status, 'partial');
+      assert.deepEqual(output.data, rows.slice(0, 3));
+      assert.deepEqual(output.omissions, [{ index: 3, reason: 'invalid_item' }]);
+      const invalid = await runCli(f, [accounts, page('orders', rows.slice(3))], args);
+      assert.equal(invalid.status, 1, invalid.stdout);
+      assert.equal(JSON.parse(invalid.stdout).error.code, 'RESPONSE_INVALID');
+    } finally {
+      f.close();
+    }
+  });
+}
+
 test('regular orders exclude negative filled quantities and preserve signed zero', async () => {
   const f = fixture();
   try {

@@ -340,6 +340,15 @@ function* markdownMatches({ text, references }: ReturnType<typeof markdownText>)
 }
 
 const linkLabelEnd = '\uE000';
+const headingAmpersand = '\uE001a';
+const escapedHeadingMarker = '\uE001l';
+const headingMarker = /\uE001[al]/g;
+
+function restoreHeadingText(text: string, ampersand: '&' | '&amp;') {
+  return text.replace(headingMarker, (token) =>
+    token === headingAmpersand ? ampersand : '\uE001',
+  );
+}
 const headingTokens = new RegExp(
   [
     inlineCodeOrEscape.source,
@@ -423,10 +432,15 @@ function headingIds(document: ReturnType<typeof markdownText>) {
   const anchors = new Set<string>();
   const referenceLabels = new Set<string>();
   const pieces: string[] = [];
+  const markAmpersands = (chunk: string) =>
+    chunk.replace(/\\&|&amp;|\uE001/g, (token) => {
+      if (token === '&amp;') return headingAmpersand;
+      return token === '\uE001' ? escapedHeadingMarker : token;
+    });
   let end = 0;
   for (const match of markdownMatches(document)) {
     const [token, ticks, tag, attributes, destination] = match;
-    pieces.push(text.slice(end, match.index));
+    pieces.push(markAmpersands(text.slice(end, match.index)));
     end = match.index + token.length;
     if (destination) {
       pieces.push(`${linkLabelEnd}]`);
@@ -438,7 +452,7 @@ function headingIds(document: ReturnType<typeof markdownText>) {
       continue;
     }
     if (ticks || token.startsWith('\\')) {
-      pieces.push(token);
+      pieces.push(token.replaceAll('\uE001', escapedHeadingMarker));
       continue;
     }
     if (tag && !token.startsWith('</')) {
@@ -452,7 +466,7 @@ function headingIds(document: ReturnType<typeof markdownText>) {
     }
     pieces.push(token.replace(/[^\n]/g, ''));
   }
-  const visible = pieces.join('') + text.slice(end);
+  const visible = pieces.join('') + markAmpersands(text.slice(end));
   const ids = new Set<string>();
   const paragraph: string[] = [];
   for (const line of visible.split('\n')) {
@@ -463,11 +477,11 @@ function headingIds(document: ReturnType<typeof markdownText>) {
     else paragraph.push(line.trim());
     if (!title) continue;
     const labelText = title.replace(headingReference, (token, _ticks, label, reference) =>
-      label && referenceLabels.has((reference || label).toLowerCase())
+      label && referenceLabels.has(restoreHeadingText(reference || label, '&amp;').toLowerCase())
         ? `[${label}${linkLabelEnd}]`
         : token,
     );
-    const slug = stripHeadingEmphasis(labelText)
+    const slug = stripHeadingEmphasis(restoreHeadingText(labelText, '&'))
       .toLowerCase()
       .replace(/[^\p{L}\p{M}\p{N}_\-\s]/gu, '')
       .replace(/\s/g, '-');

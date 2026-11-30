@@ -295,6 +295,27 @@ for (const mode of ['docs', 'staged', 'push']) {
     }
   });
 
+  test(`${mode} decodes ampersand references once in Markdown heading anchors`, (t) => {
+    const { root, base } = fixture(t);
+    for (const [headings, targets, missing] of [
+      ['# R&amp;D', ['rd']],
+      ['# R&amp;D', ['rampd'], 'rampd'],
+      ['R&amp;D\n===\n\n# R&D', ['rd', 'rd-1']],
+      ['# R&amp;amp;D', ['rampd']],
+      ['# `R&amp;D`', ['rampd']],
+      [String.raw`# R\&amp;D`, ['rampd']],
+      ['# R&am<em></em>p;D', ['rampd']],
+      ['# R&am<!--separator-->p;D', ['rd'], 'rd'],
+      ['# [R&amp;D][R&amp;D]\n\n[R&amp;D]: #rd', ['rd']],
+      ['# [Read][A\uE001B]\n\n[A\uE001B]: #read', ['read']],
+    ]) {
+      const links = targets.map((target) => `[Jump](#${target})`).join('\n');
+      const result = checkReadme(root, base, `${headings}\n\n${links}\n`);
+      assert.equal(result.status, missing ? 1 : 0, result.stderr);
+      if (missing) assert.ok(result.stderr.includes(`missing heading #${missing}`), result.stderr);
+    }
+  });
+
   test(`${mode} checks rendered emphasis in Markdown heading anchors`, (t) => {
     const { root, base } = fixture(t);
     writeFileSync(join(root, 'guide.md'), '# Details\n');

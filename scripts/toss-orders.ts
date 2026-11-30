@@ -125,7 +125,7 @@ function parseOrder(value: unknown, conditional: boolean) {
     ),
     execution: fields(value.execution, {
       filledQuantity: nonnegativeDecimal,
-      averageFilledPrice: nullableDecimal,
+      averageFilledPrice: (value) => value === null || nonnegativeDecimal(value),
       filledAmount: nullableDecimal,
       commission: nullableDecimal,
       tax: nullableDecimal,

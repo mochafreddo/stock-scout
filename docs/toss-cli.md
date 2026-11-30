@@ -328,7 +328,7 @@ node scripts/toss.ts orders CLOSED cursor=PROVIDER_CURSOR context=PREVIOUS_PAGE_
 | 응답 필드 | 필수·nullable·의미 |
 | --- | --- |
 | 일반 주문 | `orderId`, `symbol`, `side`, `orderType`, `timeInForce`, `status`, `quantity`, `currency`, `orderedAt`, `execution`이 필수입니다. `price`·`orderAmount`·`canceledAt`은 선택 nullable입니다. `orderedAt`은 주문 생성 시각, `canceledAt`은 취소 시각입니다. `orderType`·`timeInForce`를 함께 해석하세요. |
-| 일반 `execution` | `filledQuantity`는 음수가 아닌 필수 소수 문자열이며 `averageFilledPrice`·`filledAmount`·`commission`·`tax`·`filledAt`·`settlementDate`는 모두 필수 nullable입니다. `filledAt`은 최종 체결 시각, `settlementDate`는 KST 결제 예정일이며 거래내역의 `settled`를 대신하지 않습니다. |
+| 일반 `execution` | `filledQuantity`는 음수가 아닌 필수 소수 문자열입니다. `averageFilledPrice`는 필수 nullable이며 값이 있으면 음수가 아닌 소수 문자열이어야 합니다. `filledAmount`·`commission`·`tax`·`filledAt`·`settlementDate`는 모두 필수 nullable입니다. `filledAt`은 최종 체결 시각, `settlementDate`는 KST 결제 예정일이며 거래내역의 `settled`를 대신하지 않습니다. |
 | 조건 주문 | `conditionalOrderId`, `type`, `status`, `symbol`, `market`, `quantity`, `orderType`, `first`, `createdAt`이 필수입니다. `createdAt`은 등록 시각입니다. `expireDate`는 선택 날짜이며 null을 허용하지 않습니다. `second`는 선택 nullable 조건입니다. SINGLE은 첫 조건, OCO·OTO는 두 조건을 제공하며 두 조건의 타입은 같습니다. |
 | 조건 `first`·`second` | 객체가 있으면 `type`·`status`·`orderSide`가 필수입니다. `triggerPrice`·`targetProfitRate`·`orderPrice`·`triggeredOrderId`는 선택 nullable입니다. `targetProfitRate`는 퍼센트 단위이며 `10.5`는 +10.5%입니다. `triggeredOrderId`는 조건으로 생성된 일반 주문 식별자입니다. |
 

@@ -31,8 +31,11 @@ function args(state, time, tunnel, launcher = '/unused', port = '0') {
   ];
 }
 
-function run(state, time, tunnel = join(state, 'missing-tunnel'), launcher) {
-  const result = spawnSync(process.execPath, args(state, time, tunnel, launcher), {
+function run(state, time, tunnel = join(state, 'missing-tunnel'), launcher, preload) {
+  const imports = preload
+    ? ['--import', `data:text/javascript,${encodeURIComponent(preload)}`]
+    : [];
+  const result = spawnSync(process.execPath, [...imports, ...args(state, time, tunnel, launcher)], {
     encoding: 'utf8',
     timeout: 10000,
     killSignal: 'SIGKILL',
@@ -40,10 +43,13 @@ function run(state, time, tunnel = join(state, 'missing-tunnel'), launcher) {
   if (result.error) throw result.error;
   assert.equal(result.stderr, '');
   return {
-    entries: result.stdout
-      .trim()
-      .split('\n')
-      .map((line) => JSON.parse(line)),
+    entries: result.stdout.trim()
+      ? result.stdout
+          .trim()
+          .split('\n')
+          .map((line) => JSON.parse(line))
+      : [],
+    signal: result.signal,
     status: result.status,
   };
 }
@@ -125,6 +131,90 @@ exec cat
     await completed;
   }
 });
+
+test('a stop observed before claiming the session leaves it available', (t) => {
+  const state = stateDirectory(t);
+  const preload = `const on = process.on;
+process.on = function (event, handler) {
+  const result = on.call(this, event, handler);
+  if (event === 'SIGINT') process.emit('SIGINT');
+  return result;
+};`;
+  const result = run(state, open, '/usr/bin/true', undefined, preload);
+  assert.equal(result.status, 0, result.signal);
+  assert.deepEqual(
+    result.entries.map(({ status }) => status),
+    ['closed'],
+  );
+  assert.ok(!existsSync(join(state, '2026-11-24')));
+  invoke(state, open, 'error', 'TUNNEL_START_FAILED', 1);
+});
+
+for (const [event, release] of [
+  ['listening', false],
+  ['spawn', false],
+  ['spawn', true],
+]) {
+  test(`direct startup stops while ${event} completion is held${release ? ' and then released' : ''}`, (t) => {
+    const state = stateDirectory(t);
+    const tunnel = join(state, 'tunnel');
+    const ready = join(state, 'ready');
+    const stopped = join(state, 'stopped');
+    const finish = join(state, 'finish');
+    writeFileSync(
+      tunnel,
+      `#!${process.execPath}
+import { existsSync, writeFileSync } from 'node:fs';
+process.once('SIGTERM', () => {
+  writeFileSync(${JSON.stringify(stopped)}, '');
+  if (!${release}) process.exit(0);
+  setInterval(() => {
+    if (existsSync(${JSON.stringify(finish)})) process.exit(0);
+  }, 10);
+});
+writeFileSync(${JSON.stringify(ready)}, process.argv[2]);
+setTimeout(() => process.exit(1), 5000);
+`,
+      { mode: 0o700 },
+    );
+    const preload = `
+import events from 'node:events';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { setTimeout as delay } from 'node:timers/promises';
+import { waitForListenerClose } from ${JSON.stringify(new URL('./dot-mcp-helper.mjs', import.meta.url).href)};
+const original = events.once;
+events.once = async (emitter, name, ...rest) => {
+  const result = await original(emitter, name, ...rest);
+  if (name !== ${JSON.stringify(event)}) return result;
+  const deadline = AbortSignal.timeout(3000);
+  if (name === 'spawn') {
+    while (!existsSync(${JSON.stringify(ready)})) await delay(10, undefined, { signal: deadline });
+  }
+  process.kill(process.pid, name === 'spawn' ? 'SIGTERM' : 'SIGINT');
+  if (${release}) {
+    while (!existsSync(${JSON.stringify(stopped)})) await delay(10, undefined, { signal: deadline });
+    const url = readFileSync(${JSON.stringify(ready)}, 'utf8');
+    await waitForListenerClose(url, deadline);
+    setImmediate(() => writeFileSync(${JSON.stringify(finish)}, ''));
+    return result;
+  }
+  return new Promise(() => {});
+};
+syncBuiltinESMExports();
+`;
+    const result = run(state, open, tunnel, undefined, preload);
+    assert.equal(result.status, 0, result.signal);
+    assert.deepEqual(
+      result.entries.map(({ status }) => status),
+      ['closed'],
+    );
+    assert.equal(existsSync(ready), event === 'spawn');
+    assert.equal(existsSync(stopped), event === 'spawn');
+    assert.equal(existsSync(finish), release);
+    invoke(state, open, 'skipped', 'SESSION_CLAIMED', 0);
+  });
+}
 
 test('listener observation keeps probing after a broken connection', async (t) => {
   let accepted = 0;
