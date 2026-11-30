@@ -108,6 +108,30 @@ for (const mode of ['docs', 'staged', 'push']) {
     }
   });
 
+  test(`${mode} decodes ampersand references once in Markdown link destinations`, (t) => {
+    const { root, base } = fixture(t);
+    writeFileSync(join(root, 'guide&topic.md'), '# Guide\n');
+    writeFileSync(join(root, 'guide&amp;literal.md'), '# Guide\n');
+    const result = checkReadme(
+      root,
+      base,
+      [
+        '[literal](guide&topic.md)',
+        '[entity](guide&amp;topic.md)',
+        '[once](guide&amp;amp;literal.md)',
+        '[percent](guide%26amp;literal.md)',
+        '',
+        '[reference]: <guide&amp;topic.md>',
+        String.raw`[escaped]: <guide\&amp;literal.md>`,
+        '',
+      ].join('\n'),
+    );
+    assert.equal(result.status, 0, result.stderr);
+    const missing = checkReadme(root, base, '[missing]: <guide&amp;absent.md>\n');
+    assert.equal(missing.status, 1, missing.stderr);
+    assert.match(missing.stderr, /missing local target guide&absent\.md/);
+  });
+
   for (const [fragment, status] of [
     ['section#details', 0],
     ['section%23details', 0],

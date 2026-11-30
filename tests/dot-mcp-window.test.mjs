@@ -74,7 +74,12 @@ const priceRow = {
   symbol: 'DEMO',
   lastPrice: '12.3400',
   currency: 'USD',
-  priceAge: { thresholdSeconds: 900 },
+  priceAge: {
+    seconds: null,
+    thresholdSeconds: 900,
+    exceedsThreshold: null,
+    unavailableReason: 'timestamp_missing',
+  },
 };
 const pricesResponse = envelope('/api/v1/prices', [priceRow]);
 const redactedError = {
@@ -145,6 +150,10 @@ function price(url, signal) {
 }
 
 async function query(url, params, signal) {
+  return (await callTool(url, params, signal)).structuredContent;
+}
+
+async function callTool(url, params, signal) {
   const res = await fetch(url, {
     signal,
     method: 'POST',
@@ -156,7 +165,7 @@ async function query(url, params, signal) {
       params,
     }),
   });
-  return (await res.json()).result.structuredContent;
+  return (await res.json()).result;
 }
 
 const realTimeout = setTimeout;
@@ -253,8 +262,23 @@ test('the session charges every started lookup including partial and failed resu
     stage: 'query',
     error: { code: 'CLI_RESULT_UNAVAILABLE' },
   });
+  assert.equal(logs.at(-1).code, 'CLI_RESULT_UNAVAILABLE');
+  writeFileSync(
+    options.launcher,
+    program.replace(
+      /\*\) echo [^\n]+/,
+      '*) printf "synthetic-output"; head -c 4194304 /dev/zero;;',
+    ),
+  );
+  assert.deepEqual(await price(run.url), {
+    stage: 'query',
+    error: { code: 'CLI_RESULT_UNAVAILABLE' },
+  });
+  assert.equal(logs.at(-1).status, 'result_unavailable');
+  assert.equal(logs.at(-1).code, 'CLI_OUTPUT_LIMIT');
+  assert.doesNotMatch(JSON.stringify(logs), /synthetic-output|non-json-private-output/);
   writeFileSync(options.launcher, program);
-  for (let n = 3; n < 16; n++) assert.equal((await price(run.url)).exitCode, 0);
+  for (let n = 4; n < 16; n++) assert.equal((await price(run.url)).exitCode, 0);
   assert.equal((await price(run.url)).error?.code, 'SESSION_BUDGET');
   assert.equal(
     readFileSync(trace, 'utf8')
@@ -437,8 +461,6 @@ checkQueryResults('prices', [
     ['negative price', { lastPrice: '-1' }],
     ['invalid currency', { currency: 'usd' }],
     ['missing default threshold', { priceAge: undefined }],
-    ['null timestamp', { timestamp: null }, true],
-    ['future timestamp', { timestamp: '2026-11-25T12:00:00Z' }, true],
   ].map(([label, fields, valid = false]) => [
     label,
     { symbols: ['DEMO'] },
@@ -451,6 +473,75 @@ checkQueryResults('prices', [
   ['overlapping missing item', pair, missingPrice('DEMO'), false],
   ['wrong explicit threshold', { symbols: ['DEMO'], staleAfterSeconds: 0 }, pricesResponse, false],
 ]);
+
+test('prices checks elapsed time using the original timestamp and the requested threshold', async (t) => {
+  const args = { symbols: ['DEMO', 'NEXT'], staleAfterSeconds: 60 };
+  const omissions = [{ symbol: 'NEXT', reason: 'missing_item' }];
+  const { options, start } = fixture(t);
+  const run = await start();
+  const program = readFileSync(options.launcher, 'utf8');
+  for (const [label, timestamp, seconds, exceedsThreshold, unavailableReason, valid] of [
+    ['missing', undefined, null, null, 'timestamp_missing', true],
+    ['null', null, null, null, 'timestamp_null', true],
+    ['future', '2026-11-24T11:55:00.0001Z', null, null, 'timestamp_future', true],
+    ['equal', '2026-11-24T20:54:00+09:00', 60, false, undefined, true],
+    ['older', '2026-11-24T11:53:59.5Z', 60.5, true, undefined, true],
+    ['wrong seconds', '2026-11-24T11:54:01Z', 60, false, undefined, false],
+    ['wrong threshold result', '2026-11-24T11:54:00Z', 60, true, undefined, false],
+    ['wrong reason', null, null, null, 'timestamp_missing', false],
+    ['malformed timestamp', '2026-11-31T11:55:00Z', 0, false, undefined, false],
+  ]) {
+    await t.test(label, async () => {
+      const age = { seconds, thresholdSeconds: 60, exceedsThreshold };
+      if (unavailableReason !== undefined) age.unavailableReason = unavailableReason;
+      const row = { ...priceRow, priceAge: age };
+      if (timestamp !== undefined) row.timestamp = timestamp;
+      const response = envelope('/api/v1/prices', [row], { status: 'partial', omissions });
+      writeFileSync(
+        options.launcher,
+        program.replace(/\*\) echo [^\n]+/, `*) echo '${JSON.stringify(response)}'; exit 2;;`),
+      );
+      assert.deepEqual(
+        await query(run.url, { name: 'prices', arguments: args }),
+        valid
+          ? { stage: 'query', exitCode: 2, response }
+          : { stage: 'query', error: { code: 'CLI_RESULT_UNAVAILABLE' } },
+      );
+    });
+  }
+});
+
+test('readiness and market results reject an additional CLI envelope field', async (t) => {
+  const { options, trace, start } = fixture(t);
+  const run = await start();
+  const program = readFileSync(options.launcher, 'utf8');
+  const params = { name: 'prices', arguments: { symbols: ['DEMO'] } };
+  assert.deepEqual(await price(run.url), { stage: 'query', exitCode: 0, response: pricesResponse });
+  for (const [stage, original] of [
+    ['readiness', readyResponse],
+    ['query', pricesResponse],
+  ]) {
+    await t.test(stage, async () => {
+      const extra = { ...original, diagnostic: { reason: 'fixture' } };
+      writeFileSync(
+        options.launcher,
+        program.replace(JSON.stringify(original), JSON.stringify(extra)),
+      );
+      const result = await callTool(run.url, params);
+      const expected = { stage, error: { code: 'CLI_RESULT_UNAVAILABLE' } };
+      assert.equal(result.isError, true);
+      assert.deepEqual(result.structuredContent, expected);
+      assert.deepEqual(JSON.parse(result.content[0].text), expected);
+    });
+  }
+  assert.deepEqual(readFileSync(trace, 'utf8').trim().split('\n'), [
+    'readiness',
+    'prices DEMO',
+    'readiness',
+    'readiness',
+    'prices DEMO',
+  ]);
+});
 
 const listing = { symbol: 'DEMO', market: 'NYSE', isinCode: null, name: null };
 const listedStock = { symbol: 'DEMO', market: 'NYSE', isin: '-' };

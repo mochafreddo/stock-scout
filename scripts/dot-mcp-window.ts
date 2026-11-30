@@ -1,7 +1,8 @@
 import { type ChildProcess, execFile } from 'node:child_process';
+import { isDeepStrictEqual } from 'node:util';
 import { candleQuery } from './toss-candles.ts';
 import { discoveryQuery } from './toss-discovery.ts';
-import { priceQuery } from './toss-prices.ts';
+import { priceAge, priceQuery } from './toss-prices.ts';
 import { isinPattern, marketPattern, usMarkets } from './toss-stock.ts';
 import {
   currencyPattern,
@@ -12,9 +13,12 @@ import {
   validTime,
 } from './toss-values.ts';
 
+class CliOutputLimit extends Error {}
+
 type CliResponse = Record<string, unknown> & {
   data: Record<string, unknown>[];
   omissions?: Record<string, unknown>[];
+  retrievedAt: string;
   source: Record<string, unknown>;
 };
 
@@ -75,12 +79,20 @@ function isCliResponse(
   if (
     status === undefined ||
     !record(response) ||
+    !Object.keys(response).every(
+      (key) =>
+        ['version', 'status', 'data', 'source', 'retrievedAt', 'omissions', 'error'].includes(
+          key,
+        ) ||
+        (key === 'page' && args[0] === 'candles'),
+    ) ||
     response.version !== 1 ||
     response.status !== status ||
     !Array.isArray(response.data) ||
     !response.data.every(record) ||
     !record(response.source) ||
     response.source.provider !== 'tossinvest' ||
+    typeof response.retrievedAt !== 'string' ||
     !validTime(response.retrievedAt)
   )
     return false;
@@ -161,19 +173,26 @@ function matchesMarketQuery(response: CliResponse, args: string[]) {
     case 'prices': {
       if (source.endpoint !== '/api/v1/prices') return false;
       if (!data.length) return status !== 'partial';
-      const { symbols, staleAfterSeconds } = priceQuery(target, args.slice(2));
-      const remaining = new Set(symbols.split(','));
-      for (const { symbol, lastPrice, currency, priceAge } of data) {
+      const request = priceQuery(target, args.slice(2));
+      const remaining = new Set(request.symbols.split(','));
+      for (const { symbol, lastPrice, currency, timestamp, priceAge: reportedAge } of data) {
         if (
           typeof symbol !== 'string' ||
           !remaining.delete(symbol) ||
           !nonnegativeDecimal(lastPrice) ||
           typeof currency !== 'string' ||
           !currencyPattern.test(currency) ||
-          !record(priceAge) ||
-          priceAge.thresholdSeconds !== staleAfterSeconds
+          (timestamp !== undefined &&
+            timestamp !== null &&
+            (typeof timestamp !== 'string' || !validTime(timestamp)))
         )
           return false;
+        const [expected] = priceAge(
+          [{ symbol, lastPrice, currency, timestamp }],
+          request,
+          response.retrievedAt,
+        );
+        if (!isDeepStrictEqual(reportedAge, expected.priceAge)) return false;
       }
       for (const { reason, symbol } of omissions) {
         if (reason === 'missing_item' && (typeof symbol !== 'string' || !remaining.delete(symbol)))
@@ -273,6 +292,7 @@ export class DotWindow {
           this.child = undefined;
           if (timedOut) return reject(new Error('CLI_RESULT_UNAVAILABLE'));
           const exitCode = error ? error.code : 0;
+          if (exitCode === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return reject(new CliOutputLimit());
           try {
             const response: unknown = JSON.parse(stdout);
             if (
@@ -349,8 +369,11 @@ export class DotWindow {
         output.exitCode === 1 ? 'QUERY_ERROR' : undefined,
       );
       return queryResult({ stage, ...output }, output.exitCode === 1);
-    } catch {
-      this.report('result_unavailable', 'CLI_RESULT_UNAVAILABLE');
+    } catch (error) {
+      this.report(
+        'result_unavailable',
+        error instanceof CliOutputLimit ? 'CLI_OUTPUT_LIMIT' : 'CLI_RESULT_UNAVAILABLE',
+      );
       return queryResult({ stage, error: { code: 'CLI_RESULT_UNAVAILABLE' } }, true);
     }
   }

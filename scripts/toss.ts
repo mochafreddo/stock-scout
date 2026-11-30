@@ -259,10 +259,11 @@ try {
   if (command === 'account-select') {
     if (!symbols || rest.length) throw new TossError('INPUT_INVALID');
     client = new TossClient(process.env.TOSS_STATE_DIR, interruption.signal);
-    const output = await client.selectAccount(symbols, (selection) =>
+    const { output, lockCleanupFailed } = await client.selectAccount(symbols, (selection) =>
       serializeResult({ status: 'success', data: [selection], omissions: [] }),
     );
     console.log(output);
+    if (lockCleanupFailed) console.error('ACCOUNT_LOCK_CLEANUP_FAILED');
   } else {
     const result = await lookup();
     const { data, omissions } = result;

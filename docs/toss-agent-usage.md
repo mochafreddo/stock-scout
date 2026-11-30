@@ -238,14 +238,17 @@ State one explicit report timestamp, then recalculate elapsed time from each ori
 
 Classify a missing, null or report-future source timestamp as a **timestamp-unknown price**, separately from a reference price. Preserve missing versus null and explain the unavailable reason. Never substitute `retrievedAt` for a source timestamp. Preserve the original response, including its `retrievedAt`, `priceAge`, decimal strings, omissions and source metadata. A price within the threshold still has no guarantee of realtime freshness, provider transport delay or a simultaneous snapshot. The agent owns report wording and classification; the CLI does not enforce report compliance.
 
-Use [the executable consumer example](../examples/price-consumer.mjs) with the same code for synthetic and approved real inputs. It reads one usable `prices` CLI JSON response from stdin and requires an explicit report timestamp with an offset. For a synthetic exercise:
+Use [the executable consumer example](../examples/price-consumer.mjs) with the same code for synthetic and approved real inputs. It reads one usable `prices` CLI JSON response from stdin and requires an explicit report timestamp with an offset. For a synthetic exercise in zsh:
 
-```sh
+```zsh
 node tests/toss-agent-cli.mjs success prices DEMO | node examples/price-consumer.mjs 2026-11-06T15:45:00Z
-node --test tests/price-consumer.test.mjs
+price_status=("${pipestatus[@]}")
+printf 'query=%s consumer=%s\n' "${price_status[1]}" "${price_status[2]}"
 ```
 
-The first command uses the runner's null source timestamp, so `report.prices[0].classification` is `timestamp_unknown`. The test command runs that same consumer with the actual CLI, isolated synthetic state, mocked HTTP and a substituted clock for threshold boundaries, elapsed analysis time, custom thresholds and unavailable timestamps. Inspect both process exit codes when invoking queries; consumer success does not replace the query's exit code or make partial coverage complete.
+Capture `pipestatus` immediately after the pipeline, before any other command. Query status 0 and consumer status 0 indicate a successfully processed result. Query status 2 and consumer status 0 indicate a usable partial result. Preserve its omissions. A nonzero consumer status means processing failed, even if the query succeeded.
+
+The synthetic runner uses a null source timestamp, so `report.prices[0].classification` is `timestamp_unknown`. Run `node --test tests/price-consumer.test.mjs` to exercise the same consumer with the actual CLI, isolated synthetic state, mocked HTTP and a substituted clock.
 
 The example retains the complete input in `query` and puts the report timestamp in `report.asOf`. Each `report.prices` row retains the price and original `timestamp`, adds `classification` (`reference_price`, `timestamp_unknown` or `within_threshold`), and recalculates `priceAge` at `report.asOf`. Read `timestamp`, `report.asOf`, `priceAge.seconds` and `priceAge.thresholdSeconds` together. This is a consumption example, not a report generator; synthetic checks establish its observed behavior, not every external agent's compliance or live Toss response validity. Real queries and data transmission still require their existing authorization.
 

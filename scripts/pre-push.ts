@@ -84,7 +84,7 @@ const thematicBreak = /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}|(?:-[ \t]*){3,
 const parenthesizedTitle = /\((?:\\.|[^()\\\n]|\n(?![ \t]*\n))*\)/;
 const linkTitle = String.raw`"(?:\\.|[^"\\\n]|\n(?![ \t]*\n))*"|'(?:\\.|[^'\\\n]|\n(?![ \t]*\n))*'|${parenthesizedTitle.source}`;
 const punctuation = /[!-/:-@[-`{-~]/.source;
-const markdownEscape = new RegExp(String.raw`\\(${punctuation})`, 'g');
+const markdownDestinationEscape = new RegExp(String.raw`\\(${punctuation})|&amp;`, 'g');
 const destinationEscape = String.raw`\\(?:${punctuation}|(?!${punctuation}))`;
 const angleDestination = String.raw`<(?:${destinationEscape}|[^<>\\\n])*>`;
 const destinationCharacter = String.raw`(?:${destinationEscape}|[^\s()\\])`;
@@ -488,8 +488,8 @@ function checkLinks(root: string, files: string[], headingCache?: Map<string, Se
       const destination = match.groups?.inlineTarget ?? match.groups?.referenceTarget;
       if (!destination) continue;
       const link = (destination.startsWith('<') ? destination.slice(1, -1) : destination).replace(
-        markdownEscape,
-        '$1',
+        markdownDestinationEscape,
+        (_match, escaped) => escaped ?? '&',
       );
       if (/^[a-z][a-z\d+.-]*:/i.test(link) || link.startsWith('//')) continue;
       const hash = link.indexOf('#');

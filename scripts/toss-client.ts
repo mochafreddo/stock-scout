@@ -275,6 +275,7 @@ async function withLock<T>(
   check: () => void,
   wait: (milliseconds: number) => Promise<void>,
   operation: (retainLock: () => void) => Promise<T>,
+  onReleaseFailure?: () => void,
 ): Promise<T> {
   const lock = join(directory, name);
   try {
@@ -284,14 +285,25 @@ async function withLock<T>(
       if (lockPresent(lock)) await wait(25);
     }
     let retained = false;
+    let result: T;
     try {
       secure(lock, true);
-      return await operation(() => {
+      result = await operation(() => {
         retained = true;
       });
-    } finally {
+    } catch (error) {
       if (!retained) rmdirSync(lock);
+      throw error;
     }
+    if (!retained) {
+      try {
+        rmdirSync(lock);
+      } catch (error) {
+        if (!onReleaseFailure) throw error;
+        onReleaseFailure();
+      }
+    }
+    return result;
   } catch (error) {
     throw error instanceof TossError ? error : new TossError('AUTH_STORAGE');
   }
@@ -636,6 +648,7 @@ export class TossClient {
     }
     this.coordination.validateForAccountSelection();
     const output = prepareOutput({ alias: selected.alias, scopes: selected.scopes });
+    let lockCleanupFailed = false;
     await withLock(
       this.directory,
       'account.lock',
@@ -645,8 +658,11 @@ export class TossClient {
         this.check();
         save(this.directory, { ...selected, fingerprint: this.fingerprint }, 'account.json');
       },
+      () => {
+        lockCleanupFailed = true;
+      },
     );
-    return output;
+    return { output, lockCleanupFailed };
   }
   containsSecret(json: string) {
     return contains(json, this.secrets);

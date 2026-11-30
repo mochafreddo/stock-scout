@@ -162,6 +162,14 @@ mock.method(fs, 'mkdirSync', (path, ...args) => {
   }
   return result;
 });
+if (process.env.TEST_FAIL_LOCK_RELEASE) {
+  const rmdirSync = fs.rmdirSync;
+  mock.method(fs, 'rmdirSync', (path, ...args) => {
+    if (path === `${process.env.TOSS_STATE_DIR}/${process.env.TEST_FAIL_LOCK_RELEASE}`)
+      throw Object.assign(new Error('synthetic-secret'), { code: 'EIO' });
+    return rmdirSync(path, ...args);
+  });
+}
 const fsyncSync = fs.fsyncSync;
 let accountRenamed = false;
 let directorySyncDelay = Number(process.env.TEST_FIRST_DIRECTORY_SYNC_MS || 0);

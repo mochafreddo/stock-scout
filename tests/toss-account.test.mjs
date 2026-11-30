@@ -204,11 +204,58 @@ test('account save failures report safe errors without rolling back published se
   }
 });
 
+test('a saved default account remains selected when only lock cleanup fails', async () => {
+  const f = fixture();
+  try {
+    await selection(f);
+    const selected = await selection(f, 852, ['buying-power'], 'secondary', {
+      TEST_FAIL_LOCK_RELEASE: 'account.lock',
+    });
+    assert.equal(selected.status, 0, selected.stdout + selected.stderr);
+    assert.deepEqual(JSON.parse(selected.stdout).data, [
+      { alias: 'secondary', scopes: ['buying-power'] },
+    ]);
+    assert.equal(JSON.parse(selected.stdout).status, 'success');
+    assert.equal(selected.stderr, 'ACCOUNT_LOCK_CLEANUP_FAILED\n');
+    assert.equal(selected.requests.length, 0);
+
+    const ready = await runCli(f, [], ['readiness']);
+    assert.equal(ready.status, 1, ready.stdout);
+    assert.deepEqual(JSON.parse(ready.stdout).data[0].reasons, ['LOCK_PRESENT']);
+    assert.equal(ready.requests.length, 0);
+
+    const next = await runCli(f, [accounts, buying], ['buying-power', 'USD']);
+    assert.equal(next.status, 0, next.stdout + next.stderr);
+    assert.equal(JSON.parse(next.stdout).source.accountAlias, 'secondary');
+    assert.equal(next.requests.at(-1).account, '852');
+    const denied = await runCli(f, [], ['holdings']);
+    assert.equal(JSON.parse(denied.stdout).error.code, 'ACCOUNT_SCOPE_DENIED');
+    assert.deepEqual(denied.requests, next.requests);
+  } finally {
+    f.close();
+  }
+});
+
+test('other lock release failures still fail their CLI operation', async () => {
+  const f = fixture();
+  try {
+    const result = await runCli(f, [], ['prices', 'DEMO'], {
+      TEST_FAIL_LOCK_RELEASE: 'client.lock',
+    });
+    assert.equal(result.status, 1, result.stdout);
+    assert.equal(JSON.parse(result.stdout).error.code, 'AUTH_STORAGE');
+    assert.equal(result.stderr, 'AUTH_STORAGE\n');
+  } finally {
+    f.close();
+  }
+});
+
 test('explicit account selection persists scopes and uses only selected account header', async () => {
   const f = fixture();
   try {
     const selected = await selection(f);
     assert.equal(selected.status, 0, selected.stdout);
+    assert.equal(selected.stderr, '');
     assert.deepEqual(JSON.parse(selected.stdout).data, [
       { alias: 'primary', scopes: ['holdings', 'buying-power'] },
     ]);

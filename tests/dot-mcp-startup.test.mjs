@@ -157,7 +157,12 @@ for (const signalName of ['SIGTERM', 'SIGINT']) {
       symbol: 'DEMO',
       lastPrice: '12.3400',
       currency: 'USD',
-      priceAge: { thresholdSeconds: 900 },
+      priceAge: {
+        seconds: null,
+        thresholdSeconds: 900,
+        exceedsThreshold: null,
+        unavailableReason: 'timestamp_missing',
+      },
     };
     const launcher = executable(
       'launcher',
