@@ -194,6 +194,21 @@ function consume(result) {
   });
 }
 
+test('candle consumer diagnoses malformed input without echoing it', async (t) => {
+  for (const [label, input, diagnostic] of [
+    ['malformed JSON', '{"version":synthetic-private-candle}', 'Expected JSON on stdin'],
+    ['wrong version', '{"version":"synthetic-private-candle"}', 'Expected CLI version 1'],
+    ['null response', 'null', 'Expected a candle CLI response'],
+  ]) {
+    await t.test(label, () => {
+      const result = consume({ stdout: input });
+      assert.equal(result.status, 1);
+      assert.equal(result.stdout, '');
+      assert.equal(result.stderr, `${diagnostic}\n`);
+    });
+  }
+});
+
 test('consumer rejects contradictions between candle status and error', async (t) => {
   const source = { provider: 'tossinvest', endpoint: '/api/v1/candles' };
   const daily = { ...source, interval: '1d', symbol: 'DEMO' };
@@ -1030,7 +1045,9 @@ test('consumer rejects nondecimal values and invalid source timestamps', async (
       const consumed = consume({ stdout: JSON.stringify(output) });
       assert.equal(consumed.status, 1, consumed.stderr);
       assert.equal(consumed.stdout, '');
-      assert.match(consumed.stderr, /AssertionError/);
+      const diagnostic =
+        field === 'timestamp' ? 'timestamp must be valid' : `${field} must be a decimal string`;
+      assert.equal(consumed.stderr, `${diagnostic}\n`);
     });
   }
 });

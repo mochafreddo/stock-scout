@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { writeFileSync } from 'node:fs';
+import { createConnection } from 'node:net';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -60,5 +61,28 @@ await run.done;
   } finally {
     clearTimeout(timer);
     lines.close();
+  }
+}
+
+export async function waitForListenerClose(url, signal, connect = createConnection) {
+  const { hostname: host, port } = new URL(url);
+  try {
+    while (true) {
+      const code = await new Promise((resolve, reject) => {
+        const socket = connect({ host, port: Number(port), signal });
+        socket.once('error', (error) => {
+          if (['ECONNREFUSED', 'ECONNRESET', 'EPIPE'].includes(error.code)) resolve(error.code);
+          else reject(error);
+        });
+        socket.once('connect', () => {
+          resolve();
+          socket.destroy();
+        });
+      });
+      if (code === 'ECONNREFUSED') return;
+      await delay(10, undefined, { signal });
+    }
+  } catch (cause) {
+    throw new Error('failed to observe listener closure', { cause });
   }
 }

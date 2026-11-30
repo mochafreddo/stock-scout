@@ -156,19 +156,25 @@ The executable [candle consumer](../examples/candle-consumer.mjs) reads individu
 
 For an empty query error, the consumer validates the version, status, array data and error structure before forwarding the original safe error, even when the CLI removed the source endpoint to protect sensitive information. The error accepts only a nonempty string `code`, optional string `providerCode` and `requestId`, and optional `choices`. Each choice must contain exactly `symbol` and `market` strings plus `name` and `isinCode` strings or nulls. Unexpected error or choice fields are rejected; accepted details are forwarded unchanged. Only the exact redacted source `{ "provider": "tossinvest" }` bypasses the daily source check; missing or invalid sources and explicit non-candle endpoints or non-daily intervals are rejected. Usable candle results still require the daily candle endpoint and valid bar fields. Removed source metadata is not inferred or fetched again.
 
-The consumer exits 0 when it successfully consumes a query error; retain and interpret the original CLI exit code together with the JSON status and error. To inspect the same calculation directly, use a shell with `pipefail` so the upstream CLI exit remains observable:
+Run both synthetic examples in zsh. Capture `pipestatus` immediately after each pipeline, before any other command:
 
-```sh
-set -o pipefail
+```zsh
 node tests/toss-agent-cli.mjs success candles DEMO 1d date=2026-11-05 count=3 | node examples/candle-consumer.mjs
+candle_status=("${pipestatus[@]}")
+printf 'query=%s consumer=%s\n' "${candle_status[1]}" "${candle_status[2]}"
+
 node tests/toss-agent-cli.mjs partial candles-batch DEMO,PARTIAL,EMPTY,INVALID,DENIED,LATER date=2026-11-05 count=3 | node examples/candle-consumer.mjs
+batch_status=("${pipestatus[@]}")
+printf 'query=%s consumer=%s\n' "${batch_status[1]}" "${batch_status[2]}"
 ```
+
+Query status 0 and consumer status 0 indicate a successfully processed result. Query status 2 and consumer status 0 indicate a processed partial result, including its omissions. Query status 1 and consumer status 0 mean the consumer processed a query error. Use the JSON status and error to interpret that failure. A nonzero consumer status means processing failed.
 
 The first query exits 0. Its newest source timestamp is `2026-11-04T23:00:00-06:00`, whose confirmed New York trade date is `2026-11-05`; the older trade date is `2026-11-04`. Closes `12.50` and `10.00` give a 25% change, and volumes `200` and `100` sum to 300. The example preserves the decimal strings and uses JavaScript numbers for this illustrative calculation; choose suitable precision for actual analysis. A zero latest close is valid; a zero base makes the percentage unavailable (`null`) while volume remains calculable.
 
 Each bar retains its original timestamp, decimal strings and nonempty currency. The comparison uses the exact instant, including the offset and all fractional seconds. If the bars cover only one instant, even when written with different offsets or trailing zeros, the consumer returns `analysis.closeChangePercent` as `null` with `analysis.closeChangeUnavailableReason` set to `insufficient_distinct_timestamps`. If bars at either endpoint disagree on the numeric close or currency, the reason is `ambiguous_endpoint`. Decimal spellings such as `10` and `10.00` agree. When each endpoint has one close and currency but the endpoint currencies differ, the reason is `currency_mismatch`. In each case the consumer preserves the bars, total volume and query coverage.
 
-The second pipeline exits 2, with `PERMISSION_DENIED` on stderr. `DEMO` succeeds; `PARTIAL` has the same usable calculation and a next page, which does not make the analysis fail or change its partial status. `EMPTY` is a usable empty partial page with count 0 and its next boundary. `INVALID` excludes an invalid bar and retains `invalid_item` plus `pagination_unknown`; its two valid bars still give 25% and 300. `DENIED` is an attempted error and `LATER` is unqueried; their summary counts are null and their existing error/reason explains why. The consumer forwards each actual summary, status, omissions, page and error/reason rather than rebuilding a batch schema or partial-reason list. An empty result has no calculation; the consumer does not choose a universal minimum bar count or follow additional pages.
+The second query exits 2, with `PERMISSION_DENIED` on stderr. Its consumer exits 0. `DEMO` succeeds; `PARTIAL` has the same usable calculation and a next page, which does not make the analysis fail or change its partial status. `EMPTY` is a usable empty partial page with count 0 and its next boundary. `INVALID` excludes an invalid bar and retains `invalid_item` plus `pagination_unknown`; its two valid bars still give 25% and 300. `DENIED` is an attempted error and `LATER` is unqueried; their summary counts are null and their existing error/reason explains why. The consumer forwards each actual summary, status, omissions, page and error/reason rather than rebuilding a batch schema or partial-reason list. An empty result has no calculation; the consumer does not choose a universal minimum bar count or follow additional pages.
 
 Omit `date` to exercise unconfirmed market/timezone evidence: source timestamps remain available, but trade dates are null with `market_timezone_unconfirmed`. Never derive a US trade date by slicing the timestamp's date portion. The regression check also sends a missing `closePrice` through this same executable and requires failure. When changing the extraction logic, demonstrate that the regression fails for the broken mapping under the repository's negative-control procedure; an earlier validation does not verify a later revision. Synthetic success establishes this fixture and consumer path only, not live provider-schema agreement, live integration success or other agents' continued compliance. It authorizes no real queries or data transmission.
 

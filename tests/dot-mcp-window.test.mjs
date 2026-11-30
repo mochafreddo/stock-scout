@@ -242,7 +242,10 @@ test('the session charges every started lookup including partial and failed resu
     options.launcher,
     program.replace('readiness) echo', 'readiness) mv "$0" "$0.saved"; echo'),
   );
-  assert.equal((await price(run.url)).error.code, 'CLI_RESULT_UNAVAILABLE');
+  assert.deepEqual(await price(run.url), {
+    stage: 'admission',
+    error: { code: 'CLI_RESULT_UNAVAILABLE' },
+  });
   renameSync(`${options.launcher}.saved`, options.launcher);
   for (const [response, exit] of [
     [{ ...pricesResponse, status: 'partial', omissions: [{ reason: 'invalid_item' }] }, 2],

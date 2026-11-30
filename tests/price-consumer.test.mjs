@@ -106,6 +106,30 @@ for (const [name, timestamp, reason] of [
   });
 }
 
+test('price consumer diagnoses malformed input without echoing it', async (t) => {
+  for (const [label, input, diagnostic] of [
+    ['malformed JSON', '{"version":synthetic-private-price}', 'Expected JSON on stdin'],
+    [
+      'wrong version',
+      '{"version":"synthetic-private-price"}',
+      'Expected a usable prices CLI response',
+    ],
+    ['null response', 'null', 'Expected a usable prices CLI response'],
+    [
+      'null price row',
+      '{"version":1,"status":"partial","source":{"endpoint":"/api/v1/prices"},"data":[null]}',
+      'Expected a price row with a symbol, nonnegative decimal price and currency',
+    ],
+  ]) {
+    await t.test(label, () => {
+      const result = runConsumer(input);
+      assert.equal(result.status, 1);
+      assert.equal(result.stdout, '');
+      assert.equal(result.stderr, `${diagnostic}\n`);
+    });
+  }
+});
+
 test('consumer rejects an invalid report instant and a failed query', () => {
   for (const [args, input] of [
     [[], '{}'],
@@ -120,7 +144,9 @@ test('consumer rejects an invalid report instant and a failed query', () => {
     });
     assert.equal(result.status, 1);
     assert.equal(result.stdout, '');
-    assert.match(result.stderr, /TypeError/);
+    if (args[0] === reportAsOf)
+      assert.equal(result.stderr, 'Expected a usable prices CLI response\n');
+    else assert.match(result.stderr, /Usage: node examples\/price-consumer\.mjs/);
   }
 });
 

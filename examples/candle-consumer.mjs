@@ -1,5 +1,3 @@
-import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import {
   compareNonnegativeDecimals,
   decimal,
@@ -8,6 +6,7 @@ import {
   symbolPattern,
   validTime,
 } from '../scripts/toss-values.ts';
+import { readJsonInput, requireInput } from './consumer-input.mjs';
 
 const tradeDateFormat = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'America/New_York',
@@ -47,22 +46,22 @@ function closeChange(bars) {
 }
 
 function assertSafeError(error) {
-  assert.ok(
+  requireInput(
     record(error) && typeof error.code === 'string' && error.code.length > 0,
     'CLI error code required',
   );
-  assert.ok(
+  requireInput(
     Object.keys(error).every((field) =>
       ['code', 'providerCode', 'requestId', 'choices'].includes(field),
     ),
     'CLI error contains unexpected fields',
   );
   for (const field of ['providerCode', 'requestId'])
-    assert.ok(
+    requireInput(
       !Object.hasOwn(error, field) || typeof error[field] === 'string',
       `CLI error ${field} must be a string`,
     );
-  assert.ok(
+  requireInput(
     !Object.hasOwn(error, 'choices') ||
       (Array.isArray(error.choices) &&
         error.choices.every(
@@ -78,12 +77,13 @@ function assertSafeError(error) {
   );
 }
 
-const output = JSON.parse(readFileSync(0, 'utf8'));
-assert.equal(output.version, 1);
-assert.ok(['success', 'partial', 'error'].includes(output.status), 'valid CLI status required');
-assert.ok(Array.isArray(output.data), 'CLI data must be an array');
+const output = readJsonInput();
+requireInput(record(output), 'Expected a candle CLI response');
+requireInput(output.version === 1, 'Expected CLI version 1');
+requireInput(['success', 'partial', 'error'].includes(output.status), 'valid CLI status required');
+requireInput(Array.isArray(output.data), 'CLI data must be an array');
 const emptyError = output.status === 'error' && !output.data.length;
-assert.ok(
+requireInput(
   record(output.source) &&
     ((emptyError &&
       output.source.provider === 'tossinvest' &&
@@ -95,13 +95,14 @@ assert.ok(
 const batch = !Object.hasOwn(output.source, 'interval');
 if (batch) {
   if (emptyError) assertSafeError(output.error);
-  else assert.ok(!Object.hasOwn(output, 'error'), 'candle batch with rows must not have an error');
+  else
+    requireInput(!Object.hasOwn(output, 'error'), 'candle batch with rows must not have an error');
 }
 const rows = batch ? output.data : [{ ...output, symbol: output.source.symbol }];
-assert.ok(emptyError || rows.length > 0, 'daily candle batch requires at least one symbol row');
+requireInput(emptyError || rows.length > 0, 'daily candle batch requires at least one symbol row');
 if (batch && !emptyError) {
-  const states = rows.map(({ status }) => status);
-  assert.ok(
+  const states = rows.map((row) => row?.status);
+  requireInput(
     states.every((status) => ['success', 'partial', 'error', 'not_queried'].includes(status)),
     'daily candle batch row status required',
   );
@@ -110,45 +111,50 @@ if (batch && !emptyError) {
     : states.some((status) => status === 'success' || status === 'partial')
       ? 'partial'
       : 'error';
-  assert.equal(output.status, expected, 'daily candle batch status must match its rows');
+  requireInput(output.status === expected, 'daily candle batch status must match its rows');
 }
 const data = rows.map((row) => {
   if (row.status === 'error') assertSafeError(row.error);
   else
-    assert.ok(!Object.hasOwn(row, 'error'), 'candle row must not have an error unless it failed');
+    requireInput(
+      !Object.hasOwn(row, 'error'),
+      'candle row must not have an error unless it failed',
+    );
   if (row.status === 'not_queried')
-    assert.ok(typeof row.reason === 'string' && row.reason.trim(), 'batch stop reason required');
+    requireInput(typeof row.reason === 'string' && row.reason.trim(), 'batch stop reason required');
   if (row.status === 'error' || row.status === 'not_queried')
-    assert.ok(
+    requireInput(
       Array.isArray(row.data) && row.data.length === 0,
       'failed or unqueried row must have empty data',
     );
   const usable = row.status === 'success' || row.status === 'partial';
   if (usable)
-    assert.ok(
+    requireInput(
       typeof row.symbol === 'string' && symbolPattern.test(row.symbol),
       'daily candle symbol required',
     );
   if (batch && usable)
-    assert.ok(
+    requireInput(
       row.source?.symbol === row.symbol &&
         row.source.endpoint === '/api/v1/candles' &&
         row.source.interval === '1d',
       'batch item must match its daily candle source',
     );
+  requireInput(row.source != null, 'daily candle row source required');
   const knownMarket =
     ['NYSE', 'NASDAQ', 'AMEX', 'US_ETC'].includes(row.source.market) &&
     row.source.dateTimeZone === 'America/New_York';
+  requireInput(Array.isArray(row.data), 'CLI data must be an array');
   const bars = row.data.map((bar) => {
-    assert.ok(
-      typeof bar.currency === 'string' && bar.currency.trim(),
+    requireInput(
+      record(bar) && typeof bar.currency === 'string' && bar.currency.trim(),
       'currency must be a nonempty string',
     );
-    assert.ok(decimal(bar.closePrice), 'closePrice must be a decimal string');
-    assert.ok(decimal(bar.volume), 'volume must be a decimal string');
-    assert.ok(Number(bar.closePrice) >= 0, 'closePrice must be nonnegative');
-    assert.ok(Number(bar.volume) >= 0, 'volume must be nonnegative');
-    assert.ok(validTime(bar.timestamp), 'timestamp must be valid');
+    requireInput(decimal(bar.closePrice), 'closePrice must be a decimal string');
+    requireInput(decimal(bar.volume), 'volume must be a decimal string');
+    requireInput(Number(bar.closePrice) >= 0, 'closePrice must be nonnegative');
+    requireInput(Number(bar.volume) >= 0, 'volume must be nonnegative');
+    requireInput(validTime(bar.timestamp), 'timestamp must be valid');
     const tradeDate = knownMarket ? tradeDateFormat.format(new Date(bar.timestamp)) : null;
     return {
       timestamp: bar.timestamp,

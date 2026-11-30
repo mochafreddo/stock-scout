@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createConnection, createServer, Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
+import { waitForListenerClose } from './dot-mcp-helper.mjs';
 
 const open = '2026-11-24T12:00:00.000Z';
 const closed = '2026-11-24T12:20:00.000Z';
@@ -123,6 +126,29 @@ exec cat
   }
 });
 
+test('listener observation keeps probing after a broken connection', async (t) => {
+  let accepted = 0;
+  const server = createServer((socket) => {
+    accepted++;
+    socket.destroy();
+    server.close();
+  });
+  t.after(() => server.close());
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const url = `http://127.0.0.1:${server.address().port}/mcp`;
+  let attempts = 0;
+  await waitForListenerClose(url, AbortSignal.timeout(5000), (options) => {
+    if (attempts++ > 0) return createConnection(options);
+    const broken = new Socket();
+    queueMicrotask(() =>
+      broken.destroy(Object.assign(new Error('synthetic break'), { code: 'EPIPE' })),
+    );
+    return broken;
+  });
+  assert.equal(accepted, 1, 'an observation connection error does not prove the listener closed');
+});
+
 for (const signalName of ['SIGTERM', 'SIGINT']) {
   test(`direct launcher drains a running query across repeated ${signalName}`, async (t) => {
     const state = stateDirectory(t);
@@ -186,15 +212,6 @@ for (const signalName of ['SIGTERM', 'SIGINT']) {
     });
     const completed = Promise.allSettled([run]);
     const signal = AbortSignal.timeout(5000);
-    let inject = signalName === 'SIGINT';
-    const fetchResponse = globalThis.fetch;
-    t.mock.method(globalThis, 'fetch', async (url, options) => {
-      if (inject && options.headers?.connection === 'close') {
-        inject = false;
-        throw new TypeError('synthetic observation failure', { cause: { code: 'EPIPE' } });
-      }
-      return fetchResponse(url, options);
-    });
     try {
       while (!existsSync(marker('url'))) await delay(10, undefined, { signal });
       const url = readFileSync(marker('url'), 'utf8');
@@ -212,21 +229,14 @@ for (const signalName of ['SIGTERM', 'SIGINT']) {
       void request.catch(() => {});
       while (!existsSync(marker('query-started'))) await delay(10, undefined, { signal });
       assert.ok(run.child.kill(signalName));
-      while (true) {
-        try {
-          await fetch(url, { headers: { connection: 'close' }, signal });
-        } catch (error) {
-          if (error.cause?.code === 'ECONNREFUSED') break;
-          if (!['ECONNRESET', 'EPIPE'].includes(error.cause?.code)) throw error;
-        }
-        await delay(10, undefined, { signal });
-      }
-      assert.equal(inject, false);
+      await waitForListenerClose(url, signal);
       assert.ok(run.child.kill(signalName));
       writeFileSync(marker('release'), '');
       const { stdout, stderr } = await run;
       assert.equal(stderr, '');
-      const response = await request;
+      const response = await request.catch((cause) => {
+        throw new Error('running MCP request did not return a complete response', { cause });
+      });
       assert.deepEqual(response.result.structuredContent.response.data, [price]);
       assert.ok(existsSync(marker('query-exited')));
       assert.ok(existsSync(marker('tunnel-stopped')));
@@ -248,30 +258,29 @@ test('direct launcher fails when the tunnel exits while a response is draining',
   const tunnel = join(state, 'tunnel.mjs');
   const launcher = join(state, 'launcher.mjs');
   const pid = JSON.stringify(join(state, 'tunnel.pid'));
-  const draining = join(state, 'draining');
+  const disconnected = join(state, 'disconnected');
+  const helper = new URL('./dot-mcp-helper.mjs', import.meta.url).href;
   writeFileSync(
     tunnel,
     `#!${process.execPath}
     import { writeFileSync } from 'node:fs';
-    import { setTimeout as delay } from 'node:timers/promises';
+    import { waitForListenerClose } from ${JSON.stringify(helper)};
     const url = process.argv[2];
+    const controller = new AbortController();
+    const disconnect = new Error('intentional tunnel disconnect');
     writeFileSync(${pid}, String(process.pid));
-    void fetch(url, {
+    const request = fetch(url, {
       method: 'POST',
+      signal: controller.signal,
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
         params: { name: 'prices', arguments: { symbols: ['DEMO'] } } }),
-    });
-    while (true) {
-      try {
-        await fetch(url, { headers: { connection: 'close' } });
-      } catch (error) {
-        if (error.cause?.code !== 'ECONNREFUSED') throw error;
-        writeFileSync(${JSON.stringify(draining)}, '');
-        process.exit(0);
-      }
-      await delay(10);
-    }
+    }).then((response) => response.text()).catch((error) => error);
+    await waitForListenerClose(url, AbortSignal.timeout(5000));
+    controller.abort(disconnect);
+    const outcome = await request;
+    if (outcome !== disconnect) throw new Error('MCP request did not end with the intended disconnect', { cause: outcome });
+    writeFileSync(${JSON.stringify(disconnected)}, '');
   `,
     { mode: 0o700 },
   );
@@ -280,6 +289,14 @@ test('direct launcher fails when the tunnel exits while a response is draining',
     `#!${process.execPath}
     import { readFileSync } from 'node:fs';
     import { setTimeout as delay } from 'node:timers/promises';
+    if (process.argv[2] === 'readiness') {
+      console.log(JSON.stringify({
+        version: 1, status: 'success', retrievedAt: ${JSON.stringify(open)}, omissions: [],
+        source: { provider: 'tossinvest', endpoint: 'local:readiness' },
+        data: [{ readiness: 'ready', token: 'valid', reasons: [] }],
+      }));
+      process.exit();
+    }
     const tunnel = Number(readFileSync(${pid}, 'utf8'));
     process.kill(process.ppid, 'SIGTERM');
     const deadline = Date.now() + 5000;
@@ -294,7 +311,10 @@ test('direct launcher fails when the tunnel exits while a response is draining',
     { mode: 0o700 },
   );
   const result = run(state, open, tunnel, launcher);
-  assert.ok(existsSync(draining), 'listener closed while the request was pending');
+  assert.ok(
+    existsSync(disconnected),
+    'tunnel observed listener closure and disconnected the active POST',
+  );
   assert.ok(result.entries.some(({ code }) => code === 'TUNNEL_EXIT'));
   assert.equal(result.status, 1);
 });

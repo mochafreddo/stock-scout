@@ -357,10 +357,11 @@ export class DotWindow {
         );
         return queryResult({ stage, ...ready }, true);
       }
-      stage = 'query';
+      stage = 'admission';
       const beforeStart = this.rejection(isConnected);
       if (beforeStart) return this.rejected(beforeStart);
       const output = await this.execute(args, () => {
+        stage = 'query';
         this.starts++;
       });
       if (!matchesMarketQuery(output.response, args)) throw new Error('Invalid market result');
