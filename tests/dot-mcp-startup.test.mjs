@@ -258,6 +258,7 @@ test('direct launcher fails when the tunnel exits while a response is draining',
   const tunnel = join(state, 'tunnel.mjs');
   const launcher = join(state, 'launcher.mjs');
   const pid = JSON.stringify(join(state, 'tunnel.pid'));
+  const listenerClosed = join(state, 'listener-closed');
   const disconnected = join(state, 'disconnected');
   const helper = new URL('./dot-mcp-helper.mjs', import.meta.url).href;
   writeFileSync(
@@ -277,6 +278,7 @@ test('direct launcher fails when the tunnel exits while a response is draining',
         params: { name: 'prices', arguments: { symbols: ['DEMO'] } } }),
     }).then((response) => response.text()).catch((error) => error);
     await waitForListenerClose(url, AbortSignal.timeout(5000));
+    writeFileSync(${JSON.stringify(listenerClosed)}, '');
     controller.abort(disconnect);
     const outcome = await request;
     if (outcome !== disconnect) throw new Error('MCP request did not end with the intended disconnect', { cause: outcome });
@@ -311,10 +313,8 @@ test('direct launcher fails when the tunnel exits while a response is draining',
     { mode: 0o700 },
   );
   const result = run(state, open, tunnel, launcher);
-  assert.ok(
-    existsSync(disconnected),
-    'tunnel observed listener closure and disconnected the active POST',
-  );
+  assert.ok(existsSync(listenerClosed), 'tunnel listener observation did not reach TCP refusal');
+  assert.ok(existsSync(disconnected), 'tunnel POST did not end with the intended disconnect');
   assert.ok(result.entries.some(({ code }) => code === 'TUNNEL_EXIT'));
   assert.equal(result.status, 1);
 });
