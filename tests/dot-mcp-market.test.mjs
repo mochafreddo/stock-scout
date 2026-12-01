@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { startScheduledTestServer } from './dot-mcp-helper.mjs';
-import { authState, fixture, readRequests } from './toss-cli-helper.mjs';
+import { authState, fixture, readRequests, snapshot } from './toss-cli-helper.mjs';
 
 async function marketServer(t) {
   const f = fixture();
@@ -76,15 +76,30 @@ test('an immediate follow-up stops at readiness until a later call after the wai
     ['/api/v1/prices'],
   );
 
-  const blocked = (await prices('NEXT', 0)).result.structuredContent;
+  const protectedState = snapshot(f.directory);
+  const reply = (await prices('NEXT', 0)).result;
+  const blocked = reply.structuredContent;
+  assert.equal(reply.isError, true);
+  assert.deepEqual(JSON.parse(reply.content[0].text), blocked);
   assert.deepEqual(
     [blocked.stage, blocked.exitCode, blocked.response.error.code],
     ['readiness', 1, 'WAIT_REQUIRED'],
   );
-  assert.deepEqual(readRequests(f.cliTrace), [['readiness'], ['prices', 'FIRST'], ['readiness']]);
-  assert.deepEqual(readRequests(f.trace), firstRequests);
+  assert.equal(blocked.response.data[0].retryAfterMs, 1000);
 
-  const later = (await prices('NEXT', 5000)).result.structuredContent;
+  const beforeDeadline = (await prices('NEXT', 999)).result.structuredContent;
+  assert.equal(beforeDeadline.stage, 'readiness');
+  assert.equal(beforeDeadline.response.data[0].retryAfterMs, 1);
+  assert.deepEqual(readRequests(f.cliTrace), [
+    ['readiness'],
+    ['prices', 'FIRST'],
+    ['readiness'],
+    ['readiness'],
+  ]);
+  assert.deepEqual(readRequests(f.trace), firstRequests);
+  assert.deepEqual(snapshot(f.directory), protectedState);
+
+  const later = (await prices('NEXT', 1)).result.structuredContent;
   assert.deepEqual(
     [later.stage, later.exitCode, later.response.data[0].symbol],
     ['query', 0, 'NEXT'],

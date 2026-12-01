@@ -145,6 +145,61 @@ test('readiness exposes each lock, pending issuance and active reservation indep
   }
 });
 
+test('readiness reports the rounded wait to the latest shared deadline and clears it at the boundary', async () => {
+  const f = fixture();
+  try {
+    const { fingerprint, clock } = authState();
+    const now = 1793977200000000000n;
+    const deadline = now + 50000001n;
+    writeState(f, { clock: { ...clock, nextNs: '000000000001793977200020000000' } });
+    const cooldown = join(f.directory, 'cooldown-11111111-1111-4111-8111-111111111111.json');
+    const writeCooldown = (nextNs) =>
+      writeFileSync(
+        cooldown,
+        JSON.stringify({
+          fingerprint,
+          clock: { ...clock, nextNs: String(nextNs).padStart(30, '0') },
+        }),
+        { mode: 0o600 },
+      );
+    writeCooldown(deadline);
+    const clockFile = `${f.cliTrace}.clock`;
+    const at = (nowNs) => {
+      writeFileSync(clockFile, JSON.stringify({ nowNs: String(nowNs) }), { mode: 0o600 });
+      return inspect(f, {
+        TEST_REAL_CLOCK: '1',
+        TEST_SHARED_CLOCK_FILE: clockFile,
+        TEST_CLOCK_WALL_FIXED: String(Date.parse('2026-11-06T15:00:00Z')),
+      });
+    };
+    for (const [instant, retryAfterMs] of [
+      [now, 51],
+      [deadline - 1n, 1],
+    ]) {
+      const result = await at(instant);
+      assert.equal(result.status, 1);
+      assert.equal(result.out.status, 'error');
+      assert.equal(result.out.error.code, 'WAIT_REQUIRED');
+      assert.deepEqual(result.out.omissions, []);
+      assert.deepEqual(result.out.data, [
+        { readiness: 'blocked', token: 'valid', reasons: ['WAIT_REQUIRED'], retryAfterMs },
+      ]);
+    }
+    const ready = await at(deadline);
+    assert.equal(ready.status, 0);
+    assert.deepEqual(ready.out.data, [{ readiness: 'ready', token: 'valid', reasons: [] }]);
+
+    writeCooldown(now + 9007199254740991000001n);
+    const overflow = await at(now);
+    assert.equal(overflow.status, 1);
+    assert.deepEqual(overflow.out.data, [
+      { readiness: 'blocked', token: 'valid', reasons: ['WAIT_REQUIRED'] },
+    ]);
+  } finally {
+    f.close();
+  }
+});
+
 test('readiness validates cooldown records before reporting locks and retains expired records', async () => {
   for (const kind of ['malformed', 'clock', 'expired']) {
     const f = fixture();
@@ -458,6 +513,7 @@ for (const phase of ['before-list', 'after-list', 'missing-state']) {
           readiness: phase === 'missing-state' ? 'unavailable' : 'blocked',
           token: phase === 'missing-state' ? 'unknown' : 'valid',
           reasons: [code],
+          ...(phase === 'missing-state' ? {} : { retryAfterMs: 60000 }),
         },
       ]);
     } finally {

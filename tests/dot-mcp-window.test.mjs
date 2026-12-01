@@ -238,6 +238,9 @@ test('the session charges every started lookup including partial and failed resu
   );
   writeFileSync(options.launcher, `#!/bin/sh\necho '${JSON.stringify(blocked)}'; exit 1\n`);
   assert.deepEqual((await price(run.url)).response, blocked);
+  const timedWait = { ...blocked, data: [{ ...blocked.data[0], retryAfterMs: 500 }] };
+  writeFileSync(options.launcher, `#!/bin/sh\necho '${JSON.stringify(timedWait)}'; exit 1\n`);
+  assert.deepEqual((await price(run.url)).response, timedWait);
   writeFileSync(
     options.launcher,
     program.replace('readiness) echo', 'readiness) mv "$0" "$0.saved"; echo'),
@@ -337,6 +340,44 @@ test('incomplete or inconsistent readiness never admits or classifies a market q
     });
   }
   assert.deepEqual(readFileSync(trace, 'utf8').trim().split('\n'), Array(6).fill('readiness'));
+});
+
+test('readiness rejects invalid retry timing and conflicting readiness states', async (t) => {
+  const { options, trace, start } = fixture(t);
+  const run = await start();
+  const waiting = { readiness: 'blocked', token: 'valid', reasons: ['WAIT_REQUIRED'] };
+  const cases = [
+    ...[0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, '500', null].map((value) => ({
+      ...waiting,
+      retryAfterMs: value,
+    })),
+    { ...waiting, reasons: ['WAIT_REQUIRED', 'LOCK_PRESENT'], retryAfterMs: 500 },
+    { ...waiting, reasons: ['LOCK_PRESENT'], retryAfterMs: 500 },
+    { ...readyRow, retryAfterMs: 500 },
+    { readiness: 'unavailable', token: 'unknown', reasons: ['AUTH_STORAGE'], retryAfterMs: 500 },
+  ];
+  for (const row of cases) {
+    await t.test(JSON.stringify(row), async () => {
+      const exit = row.readiness === 'ready' ? 0 : 1;
+      const response = envelope(
+        'local:readiness',
+        [row],
+        exit ? { status: 'error', error: { code: row.reasons[0] } } : {},
+      );
+      writeFileSync(
+        options.launcher,
+        `#!/bin/sh\necho "$*" >> "${trace}"\necho '${JSON.stringify(response)}'\nexit ${exit}\n`,
+      );
+      assert.deepEqual(await price(run.url), {
+        stage: 'readiness',
+        error: { code: 'CLI_RESULT_UNAVAILABLE' },
+      });
+    });
+  }
+  assert.deepEqual(
+    readFileSync(trace, 'utf8').trim().split('\n'),
+    cases.map(() => 'readiness'),
+  );
 });
 
 test('a market query rejects a mismatched CLI envelope or command source', async (t) => {

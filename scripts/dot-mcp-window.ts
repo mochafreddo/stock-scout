@@ -125,7 +125,16 @@ function readinessState({ source, data, error }: CliResponse, exitCode: number) 
   const observedToken = ['missing', 'expired', 'refresh_required', 'valid'].some(
     (v) => v === row.token,
   );
-  const { reasons, readiness } = row;
+  const { reasons, readiness, retryAfterMs } = row;
+  if (
+    retryAfterMs !== undefined &&
+    (typeof retryAfterMs !== 'number' ||
+      !Number.isSafeInteger(retryAfterMs) ||
+      retryAfterMs <= 0 ||
+      reasons.length !== 1 ||
+      reasons[0] !== 'WAIT_REQUIRED')
+  )
+    return;
   if (exitCode === 0 && readiness === 'ready' && observedToken && !reasons.length) return readiness;
   if (exitCode !== 1 || !reasons.length || !record(error) || reasons[0] !== error.code) return;
   const observedReasons = ['AUTH_ISSUANCE_UNKNOWN', 'WAIT_REQUIRED', 'LOCK_PRESENT'];

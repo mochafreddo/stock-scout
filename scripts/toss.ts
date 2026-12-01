@@ -170,7 +170,7 @@ try {
               name: 'readiness',
               usage: 'node scripts/toss.ts readiness',
               semantics:
-                'Read-only local observation without HTTP, token issuance or file changes. Does not guarantee provider acceptance, account access, data availability or later query success.',
+                'Read-only local observation without HTTP, token issuance or file changes. A wait-only block can include retryAfterMs, the minimum wait after receipt. Does not guarantee provider acceptance, account access, data availability or later query success.',
             },
           ],
         },

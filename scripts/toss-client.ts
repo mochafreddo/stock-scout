@@ -113,7 +113,11 @@ function tokenStatus(token: State['token']) {
   if (remaining !== null && remaining <= 0) return 'expired';
   return (remaining ?? 0) > 15000 ? 'valid' : 'refresh_required';
 }
-type ReadinessObservation = { token: ReturnType<typeof tokenStatus>; reasons: string[] };
+type ReadinessObservation = {
+  token: ReturnType<typeof tokenStatus>;
+  reasons: string[];
+  retryAfterMs?: number;
+};
 export function readinessResult(
   observation: ReadinessObservation | Pick<TossError, 'code' | 'clockCause'>,
 ) {
@@ -128,6 +132,9 @@ export function readinessResult(
         token: failed ? 'unknown' : observation.token,
         reasons,
         ...(failed && observation.clockCause ? { clockCause: observation.clockCause } : {}),
+        ...(!failed && observation.retryAfterMs !== undefined
+          ? { retryAfterMs: observation.retryAfterMs }
+          : {}),
       },
     ],
     ...(reasons.length ? { status: 'error' as const, error: { code: reasons[0] } } : {}),
@@ -337,14 +344,20 @@ class SharedRequestCoordinator {
     const { state } = this.loadReservation();
     const reasons: string[] = [];
     if (state.pending) reasons.push('AUTH_ISSUANCE_UNKNOWN');
-    if (BigInt(state.clock.nextNs) > process.hrtime.bigint()) reasons.push('WAIT_REQUIRED');
+    const remainingNs = BigInt(state.clock.nextNs) - process.hrtime.bigint();
+    if (remainingNs > 0n) reasons.push('WAIT_REQUIRED');
     let locked = false;
     for (const name of ['client.lock', 'issuance.lock', 'account.lock'])
       if (lockPresent(join(this.directory, name))) locked = true;
     if (locked) reasons.push('LOCK_PRESENT');
+    const retryAfterMs =
+      reasons.length === 1 && remainingNs > 0n
+        ? Number((remainingNs + 999999n) / 1000000n)
+        : undefined;
     return {
       token: tokenStatus(state.token),
       reasons,
+      ...(Number.isSafeInteger(retryAfterMs) ? { retryAfterMs } : {}),
     };
   }
   withTokenIssuance(operation: () => Promise<string>) {

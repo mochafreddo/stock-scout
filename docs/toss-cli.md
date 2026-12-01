@@ -183,6 +183,8 @@ node scripts/toss.ts prices AAPL,MSFT staleAfterSeconds=300
 
 정상 상태에서 `pending:true`는 `AUTH_ISSUANCE_UNKNOWN`, 아직 지나지 않은 예약 또는 대기 기록의 마감은 `WAIT_REQUIRED`, `client.lock`·`issuance.lock`·`account.lock`의 존재는 `LOCK_PRESENT`입니다. 여러 사유가 있으면 이 순서로 함께 반환하며 기다리거나 잠금을 빼앗지 않습니다. 만료된 대기 기록도 그대로 남깁니다. `pending:true`는 유효한 캐시 토큰이 있더라도 표시하는 보수적인 점검 차단입니다. 정상 조회의 기존 토큰 선택·복구 규칙은 바꾸지 않습니다.
 
+대기만 확인되면 `data[0].reasons`는 `["WAIT_REQUIRED"]`이고, 검증된 예약·대기 기록 중 가장 늦은 마감까지 단조 시계로 남은 시간을 밀리초로 올림해 `data[0].retryAfterMs`로 반환합니다. 양의 안전한 정수로 표현할 수 있을 때만 필드가 있으며, 응답을 받은 뒤 다음 요청까지 기다릴 최소 시간입니다. 다른 호출로 공유 대기가 늘어날 수 있으므로 새 요청은 준비 상태를 다시 확인합니다.
+
 `token`은 `valid`·`missing`·`expired`·`refresh_required`·`unknown` 중 하나입니다. `valid`는 로컬 만료까지 15초를 초과해 남은 캐시입니다. `refresh_required`는 만료가 임박했거나 벽시계상 만료 전인 기존 v2 캐시에 공유 단조 시계 만료가 없어 일반 조회에서 재발급할 상태입니다. 상태 검증을 마치지 못하면 `unknown`입니다. 토큰 부재·만료·재발급 필요만으로는 로컬 차단으로 처리하지 않으므로 다른 문제가 없다면 `ready`입니다. 일반 조회는 기존 계약대로 토큰을 자동 발급할 수 있습니다. 이를 공급자의 인증 거부나 상태 전환 승인으로 해석하지 마세요.
 
 정상 예시의 자료 부분은 `"data":[{"readiness":"ready","token":"missing","reasons":[]}]`입니다. 발급 미확인·대기·잠금이 함께 있으면 `"data":[{"readiness":"blocked","token":"missing","reasons":["AUTH_ISSUANCE_UNKNOWN","WAIT_REQUIRED","LOCK_PRESENT"]}]`와 `"error":{"code":"AUTH_ISSUANCE_UNKNOWN"}`을 반환합니다.
