@@ -44,7 +44,7 @@
 6. [LaunchAgent 예시](../examples/stock-scout-dot.launchagent.plist)를 사용자의 `~/Library/LaunchAgents/`에 복사하고 `ProgramArguments`를 시작 래퍼의 절대 경로로 바꾸세요. 사본의 `StandardOutPath`와 `StandardErrorPath`에는 위에서 준비한 `stdout.log`와 `stderr.log`의 절대 경로를 각각 입력하세요. plist에 `~`나 `$HOME`을 그대로 쓰면 경로가 확장되지 않습니다. 예시는 Mac **현지 시각 20:55**에 실행되므로 Mac 시간대가 `Asia/Seoul`인지 확인하세요. 등록 전에 래퍼의 실행 권한을 확인하고, 사본의 절대 경로를 셸 변수 `plist`에 지정한 뒤 `plutil -lint "$plist"`로 검사하세요. 승인된 실행기의 `readiness`는 공급자 호출 없이 로컬 차단 사유를 점검합니다. JSON의 `data[0].readiness`가 `ready`이고 종료 코드가 0인지 확인하세요.
 7. 등록 승인 후 로그인한 사용자 세션에서 `launchctl bootstrap "gui/$(id -u)" "$plist"`로 등록하세요. `launchctl print "gui/$(id -u)/local.stock-scout.dot"`로 예시 레이블의 등록을 확인하세요. 등록 정보는 예약 실행의 증거와 다릅니다. 기존 21:00 KST Dot 예약이 승인된 비공개 연결을 사용하도록 확인하세요.
 
-첫 시작이 실패하면 두 로그를 확인하세요. 예를 들어 터널을 시작하지 못하면 표준 출력에 `session`(KST 회차 날짜), `time`(UTC 시각), `status=error`, `code=TUNNEL_START_FAILED`가 남습니다. 실행기가 예기치 않은 시작 예외를 처리하면 표준 오류에 `time`, `status=error`, `code=START_FAILED`가 남습니다. 시작 래퍼도 이 범위의 메타데이터만 기록하도록 하세요. 셸 실행 추적이나 조회 인수·금융 응답·터널 설정 덤프는 꺼 두세요.
+첫 시작이 실패하면 두 로그를 확인하세요. 예를 들어 터널을 시작하지 못하면 표준 출력에 `session`(KST 회차 날짜), `time`(UTC 시각), `status=error`, `code=TUNNEL_START_FAILED`가 남습니다. 실행기가 예기치 않은 시작 예외를 처리하면 표준 오류에 `time`, `status=error`, `code=START_FAILED`가 남습니다. 터널 시작 통지를 처리할 때 이미 21:20 KST에 도달했다면 `skipped`와 `WINDOW_CLOSED`를 기록하고 리스너와 터널을 닫습니다. 시작 래퍼도 이 범위의 메타데이터만 기록하도록 하세요. 셸 실행 추적이나 조회 인수·금융 응답·터널 설정 덤프는 꺼 두세요.
 
 ## 조회와 종료
 

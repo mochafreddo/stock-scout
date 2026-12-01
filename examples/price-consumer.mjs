@@ -17,7 +17,16 @@ requireInput(
     query.version === 1 &&
     ['success', 'partial'].includes(query.status) &&
     query.source?.endpoint === '/api/v1/prices' &&
-    Array.isArray(query.data),
+    !Object.hasOwn(query, 'error') &&
+    Array.isArray(query.data) &&
+    Array.isArray(query.omissions) &&
+    (query.status === 'success'
+      ? query.omissions.length === 0
+      : query.data.length > 0 &&
+        query.omissions.length > 0 &&
+        query.omissions.every(
+          (item) => record(item) && typeof item.reason === 'string' && item.reason.trim(),
+        )),
   'Expected a usable prices CLI response',
 );
 const prices = query.data.map((row) => {

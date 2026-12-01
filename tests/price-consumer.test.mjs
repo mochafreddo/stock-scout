@@ -117,7 +117,7 @@ test('price consumer diagnoses malformed input without echoing it', async (t) =>
     ['null response', 'null', 'Expected a usable prices CLI response'],
     [
       'null price row',
-      '{"version":1,"status":"partial","source":{"endpoint":"/api/v1/prices"},"data":[null]}',
+      '{"version":1,"status":"success","omissions":[],"source":{"endpoint":"/api/v1/prices"},"data":[null]}',
       'Expected a price row with a symbol, nonnegative decimal price and currency',
     ],
   ]) {
@@ -151,7 +151,12 @@ test('consumer rejects an invalid report instant and a failed query', () => {
 });
 
 test('consumer rejects missing or malformed price fields before emitting any analysis', async (t) => {
-  const query = { version: 1, status: 'partial', source: { endpoint: '/api/v1/prices' } };
+  const query = {
+    version: 1,
+    status: 'success',
+    omissions: [],
+    source: { endpoint: '/api/v1/prices' },
+  };
   for (const [field, value] of [
     ['symbol', undefined],
     ['lastPrice', undefined],
@@ -173,6 +178,32 @@ test('consumer rejects missing or malformed price fields before emitting any ana
   }
 });
 
+test('consumer rejects inconsistent price responses before emitting any analysis', async (t) => {
+  const success = { status: 'success', data: [priceRow], omissions: [] };
+  const partial = { status: 'partial', data: [priceRow], omissions: [{ reason: 'missing_item' }] };
+  for (const [label, fields] of [
+    ['success with error', { ...success, error: null }],
+    ['partial with error', { ...partial, error: { code: 'RESPONSE_INVALID' } }],
+    ['success without omissions', { ...success, omissions: undefined }],
+    ['partial without omissions', { ...partial, omissions: undefined }],
+    ['omissions are not an array', { ...success, omissions: {} }],
+    ['success with omissions', { ...success, omissions: partial.omissions }],
+    ['partial without an omission', { ...partial, omissions: [] }],
+    ['partial without a price', { ...partial, data: [] }],
+    ['partial with an invalid omission', { ...partial, omissions: [null] }],
+    ['partial missing one reason', { ...partial, omissions: [...partial.omissions, {}] }],
+    ['partial with a blank reason', { ...partial, omissions: [{ reason: ' ' }] }],
+  ]) {
+    await t.test(label, () => {
+      const result = runConsumer(
+        JSON.stringify({ version: 1, source: { endpoint: '/api/v1/prices' }, ...fields }),
+      );
+      assert.equal(result.status, 1, result.stderr);
+      assert.equal(result.stdout, '');
+    });
+  }
+});
+
 test('consumer preserves usable partial prices and successful empty results', () => {
   for (const query of [
     {
@@ -180,7 +211,7 @@ test('consumer preserves usable partial prices and successful empty results', ()
       data: [priceRow],
       omissions: [{ symbol: 'OTHER', reason: 'missing_item' }],
     },
-    { status: 'success', data: [] },
+    { status: 'success', data: [], omissions: [] },
   ]) {
     const input = { version: 1, source: { endpoint: '/api/v1/prices' }, ...query };
     const result = runConsumer(JSON.stringify(input));
