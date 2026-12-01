@@ -174,6 +174,28 @@ test('orders preserve current state, decimal strings and execution on the select
   }
 });
 
+for (const group of ['OPEN', 'CLOSED']) {
+  test(`regular ${group} orders preserve nonnegative quantities and omit negative quantities`, async (t) => {
+    const f = fixture();
+    t.after(f.close);
+    await select(f, ['orders']);
+    const signedZero = { ...order, orderId: 'signed-zero', quantity: '-0.00' };
+    const amountOrder = { ...order, orderId: 'amount-order', quantity: '0' };
+    const negative = { ...order, orderId: 'negative', quantity: '-0.0001' };
+    const args = ['orders', group];
+    const rows = [order, negative, signedZero, amountOrder];
+    const mixed = await runCli(f, [accounts, page('orders', rows)], args);
+    assert.equal(mixed.status, 2, mixed.stdout);
+    const output = JSON.parse(mixed.stdout);
+    assert.equal(output.status, 'partial');
+    assert.deepEqual(output.data, [order, signedZero, amountOrder]);
+    assert.deepEqual(output.omissions, [{ index: 1, reason: 'invalid_item' }]);
+    const invalid = await runCli(f, [accounts, page('orders', [negative])], args);
+    assert.equal(invalid.status, 1, invalid.stdout);
+    assert.equal(JSON.parse(invalid.stdout).error.code, 'RESPONSE_INVALID');
+  });
+}
+
 test('orders validate timestamps without date filters (characterization)', async () => {
   for (const status of ['OPEN', 'CLOSED']) {
     const f = fixture();
