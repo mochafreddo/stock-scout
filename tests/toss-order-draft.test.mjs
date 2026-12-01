@@ -237,6 +237,33 @@ test('SELL rejects missing, conflicting, unsupported and invalid share quantitie
   }
 });
 
+for (const [name, evidence] of [
+  ['top-level error', { error: { code: 'RESPONSE_INVALID' } }],
+  [
+    'regular market omission',
+    { status: 'partial', omissions: [{ field: 'today.regularMarket', reason: 'invalid_session' }] },
+  ],
+]) {
+  test(`draft rejects dated regular market times with a ${name}`, async () => {
+    const value = input();
+    Object.assign(value.sessions, evidence);
+    const result = await draft(value);
+    assert.equal(result.status, 1);
+    assert.equal(result.out.status, 'error');
+    assert.equal(result.out.error.code, 'DRAFT_SCHEDULE_MISSING');
+    assert.deepEqual(result.out.data, []);
+  });
+}
+
+test('draft uses regular market times when only the pre-market session is missing', async () => {
+  const value = input();
+  value.sessions.status = 'partial';
+  value.sessions.omissions = [{ field: 'today.preMarket', reason: 'session_unknown' }];
+  const result = await draft(value);
+  assert.equal(result.status, 2);
+  assert.deepEqual(result.out.data[0].regularMarket, regularMarket);
+});
+
 test('schedule evidence and expiry boundaries distinguish safe failure reasons', async () => {
   const cases = [
     [
