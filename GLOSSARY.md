@@ -78,4 +78,4 @@ HTTP 전송·토큰 발급·파일 변경 없이 관측 시점의 로컬 조회 
 
 ## 이전 보고서 용어 (이력)
 
-제거된 KIS·매수 후보 보고서 제품의 용어는 [이전 용어 기록](docs/glossary-history.md)에 보존한다. 현재 개별 조회의 공통 조건으로 적용하지 않는다.
+종료된 KIS·매수 후보 보고서의 용어는 [이전 용어 기록](https://github.com/mochafreddo/stock-scout/blob/e070a7ae4ce3376e71d96782536f00a318a408ed/docs/glossary-history.md)에서 찾을 수 있다.
