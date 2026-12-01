@@ -258,7 +258,7 @@ State one explicit report timestamp, then recalculate elapsed time from each ori
 
 Classify a missing, null or report-future source timestamp as a **timestamp-unknown price**, separately from a reference price. Preserve missing versus null and explain the unavailable reason. Never substitute `retrievedAt` for a source timestamp. Preserve the original response, including its `retrievedAt`, `priceAge`, decimal strings, omissions and source metadata. A price within the threshold still has no guarantee of realtime freshness, provider transport delay or a simultaneous snapshot. The agent owns report wording and classification; the CLI does not enforce report compliance.
 
-Use [the executable consumer example](../examples/price-consumer.mjs) with the same code for synthetic and approved real inputs. It reads one usable `prices` CLI JSON response from stdin and requires an explicit report timestamp with an offset. For a synthetic exercise in zsh:
+Use [the executable consumer example](../examples/price-consumer.mjs) with the same code for synthetic and approved real inputs. It reads one usable `prices` CLI JSON response from stdin and requires an explicit report timestamp with an offset. It accepts `success` with empty omissions or `partial` with valid prices and omission reasons. A top-level `error` makes the response unusable. For a synthetic exercise in zsh:
 
 ```zsh
 node tests/toss-agent-cli.mjs success prices DEMO | node examples/price-consumer.mjs 2026-11-06T15:45:00Z
