@@ -114,12 +114,12 @@ export async function runScheduledDot(options: Options) {
   if (stopping) return await finished.promise;
   const address = server.address();
   if (!address || typeof address === 'string') throw Error('LISTEN_FAILED');
-  const skipClosedWindow = () => {
-    const done = stop('WINDOW_CLOSED', 'skipped');
+  const stopStartup = (code: string, status: string) => {
+    const done = stop(code, status);
     server.closeAllConnections();
     return done;
   };
-  if (!isOpen()) return await skipClosedWindow();
+  if (!isOpen()) return await stopStartup('WINDOW_CLOSED', 'skipped');
   const url = `http://127.0.0.1:${address.port}/mcp`;
   try {
     const child = spawn(options.tunnel, [url], { stdio: ['pipe', 'ignore', 'ignore'] });
@@ -132,13 +132,11 @@ export async function runScheduledDot(options: Options) {
     });
     await Promise.race([once(child, 'spawn'), finished.promise]);
   } catch {
-    const done = stop('TUNNEL_START_FAILED', 'error');
-    server.closeAllConnections();
-    return await done;
+    return await stopStartup('TUNNEL_START_FAILED', 'error');
   }
   if (stopping) return await finished.promise;
   const startedAt = now();
-  if (!isOpen(startedAt)) return await skipClosedWindow();
+  if (!isOpen(startedAt)) return await stopStartup('WINDOW_CLOSED', 'skipped');
   tunnelSpawned = true;
   timer = setInterval(() => {
     if (!isOpen()) void stop('WINDOW_CLOSED');
