@@ -227,8 +227,11 @@ test('the scheduled connection serves prices and a failed tunnel cannot restart 
   assert.equal(logs.at(-1).code, 'SESSION_CLAIMED');
 });
 
-test('the session charges every started lookup including partial and failed results, and excludes blocked readiness', async (t) => {
+test('a readiness retry uses the same start budget and deadline as other market requests', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
   const { options, logs, trace, start } = fixture(t);
+  let time = Date.parse('2026-11-24T12:00:00Z');
+  options.now = () => time;
   const run = await start();
   const program = readFileSync(options.launcher, 'utf8');
   const blocked = envelope(
@@ -240,7 +243,10 @@ test('the session charges every started lookup including partial and failed resu
   assert.deepEqual((await price(run.url)).response, blocked);
   const timedWait = { ...blocked, data: [{ ...blocked.data[0], retryAfterMs: 500 }] };
   writeFileSync(options.launcher, `#!/bin/sh\necho '${JSON.stringify(timedWait)}'; exit 1\n`);
-  assert.deepEqual((await price(run.url)).response, timedWait);
+  const blockedRetry = await price(run.url);
+  assert.equal(blockedRetry.stage, 'readiness');
+  assert.deepEqual(blockedRetry.response, timedWait);
+  time += blockedRetry.response.data[0].retryAfterMs;
   writeFileSync(
     options.launcher,
     program.replace('readiness) echo', 'readiness) mv "$0" "$0.saved"; echo'),
@@ -285,13 +291,18 @@ test('the session charges every started lookup including partial and failed resu
   assert.doesNotMatch(JSON.stringify(logs), /synthetic-output|non-json-private-output/);
   writeFileSync(options.launcher, program);
   for (let n = 4; n < 16; n++) assert.equal((await price(run.url)).exitCode, 0);
-  assert.equal((await price(run.url)).error?.code, 'SESSION_BUDGET');
-  assert.equal(
-    readFileSync(trace, 'utf8')
-      .split('\n')
-      .filter((l) => l === 'prices DEMO').length,
-    16,
-  );
+  const beforeRejections = readFileSync(trace, 'utf8');
+  assert.deepEqual(await price(run.url), {
+    stage: 'admission',
+    error: { code: 'SESSION_BUDGET' },
+  });
+  time = Date.parse('2026-11-24T12:20:00Z');
+  assert.deepEqual(await price(run.url), {
+    stage: 'admission',
+    error: { code: 'WINDOW_CLOSED' },
+  });
+  assert.equal(readFileSync(trace, 'utf8'), beforeRejections);
+  assert.equal(beforeRejections.split('\n').filter((l) => l === 'prices DEMO').length, 16);
   assert.deepEqual(
     [...new Set(logs.map((e) => e.status))].sort(),
     [
