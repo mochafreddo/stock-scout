@@ -117,7 +117,7 @@ function parseOrder(value: unknown, conditional: boolean) {
         orderType: text,
         timeInForce: text,
         status: text,
-        quantity: decimal,
+        quantity: nonnegativeDecimal,
         currency: text,
         orderedAt: validTime,
       },

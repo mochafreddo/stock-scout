@@ -95,6 +95,9 @@ export function orderDraft(path: string | undefined, args: string[]) {
     !record(evidence) ||
     evidence.version !== 1 ||
     (evidence.status !== 'success' && evidence.status !== 'partial') ||
+    'error' in evidence ||
+    (Array.isArray(evidence.omissions) &&
+      evidence.omissions.some((item) => record(item) && item.field === 'today.regularMarket')) ||
     !record(evidence.source) ||
     evidence.source.provider !== 'tossinvest' ||
     evidence.source.endpoint !== '/api/v1/market-calendar/US' ||
