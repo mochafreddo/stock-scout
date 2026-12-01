@@ -21,12 +21,9 @@ export async function runScheduledDot(options: Options) {
   const session = new Date(time + 9 * 3600000).toISOString().slice(0, 10);
   const start = Date.parse(`${session}T20:55:00+09:00`);
   const end = Date.parse(`${session}T21:20:00+09:00`);
-  const report = (status: string, code?: string) =>
-    log({ session, time: new Date(now()).toISOString(), status, ...(code && { code }) });
-  const isOpen = () => {
-    const at = now();
-    return at >= start && at < end;
-  };
+  const report = (status: string, code?: string, at = now()) =>
+    log({ session, time: new Date(at).toISOString(), status, ...(code && { code }) });
+  const isOpen = (at = now()) => at >= start && at < end;
   if (signal?.aborted) {
     report('closed');
     return;
@@ -117,11 +114,12 @@ export async function runScheduledDot(options: Options) {
   if (stopping) return await finished.promise;
   const address = server.address();
   if (!address || typeof address === 'string') throw Error('LISTEN_FAILED');
-  if (!isOpen()) {
+  const skipClosedWindow = () => {
     const done = stop('WINDOW_CLOSED', 'skipped');
     server.closeAllConnections();
-    return await done;
-  }
+    return done;
+  };
+  if (!isOpen()) return await skipClosedWindow();
   const url = `http://127.0.0.1:${address.port}/mcp`;
   try {
     const child = spawn(options.tunnel, [url], { stdio: ['pipe', 'ignore', 'ignore'] });
@@ -139,11 +137,13 @@ export async function runScheduledDot(options: Options) {
     return await done;
   }
   if (stopping) return await finished.promise;
+  const startedAt = now();
+  if (!isOpen(startedAt)) return await skipClosedWindow();
   tunnelSpawned = true;
   timer = setInterval(() => {
     if (!isOpen()) void stop('WINDOW_CLOSED');
   }, 1000);
-  report('started');
+  report('started', undefined, startedAt);
   return { url, done: finished.promise, stop };
 }
 
