@@ -1,38 +1,11 @@
 import { type ChildProcess, execFile } from 'node:child_process';
-import { isDeepStrictEqual } from 'node:util';
-import { candleQuery } from './toss-candles.ts';
-import { discoveryQuery } from './toss-discovery.ts';
-import { priceAge, priceQuery } from './toss-prices.ts';
-import { isinPattern, marketPattern, usMarkets } from './toss-stock.ts';
-import {
-  currencyPattern,
-  laterThan,
-  nonnegativeDecimal,
-  record,
-  symbolPattern,
-  validTime,
-} from './toss-values.ts';
+import { type CliResponse, matchesListingChoices, matchesMarketQuery } from './dot-mcp-tools.ts';
+import { record, validTime } from './toss-values.ts';
 
 class CliOutputLimit extends Error {}
 
-type CliResponse = Record<string, unknown> & {
-  data: Record<string, unknown>[];
-  omissions?: Record<string, unknown>[];
-  retrievedAt: string;
-  source: Record<string, unknown>;
-};
-
 function nonempty(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
-}
-
-function matchesListing(row: Record<string, unknown>, [command, symbol, market, isin]: string[]) {
-  return (
-    row.symbol === symbol &&
-    (command !== 'stock' ||
-      ((market === undefined || row.market === market) &&
-        (isin === undefined || row.isinCode === (isin === '-' ? null : isin))))
-  );
 }
 
 function validCliError(error: unknown, args: string[]) {
@@ -49,25 +22,7 @@ function validCliError(error: unknown, args: string[]) {
     (requestId === undefined ||
       (typeof requestId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(requestId))) &&
     (choices === undefined ||
-      (code === 'IDENTITY_AMBIGUOUS' &&
-        (args[0] === 'stock' ||
-          (args[0] === 'candles' && candleQuery(args[1], args.slice(2)).date !== null)) &&
-        Array.isArray(choices) &&
-        choices.length > 1 &&
-        choices.every(
-          (choice) =>
-            record(choice) &&
-            matchesListing(choice, args) &&
-            Object.keys(choice).length === 4 &&
-            typeof choice.symbol === 'string' &&
-            symbolPattern.test(choice.symbol) &&
-            typeof choice.market === 'string' &&
-            marketPattern.test(choice.market) &&
-            (choice.name === null ||
-              (typeof choice.name === 'string' && choice.name.trim().length > 0)) &&
-            (choice.isinCode === null ||
-              (typeof choice.isinCode === 'string' && isinPattern.test(choice.isinCode))),
-        )))
+      (code === 'IDENTITY_AMBIGUOUS' && matchesListingChoices(choices, args)))
   );
 }
 
@@ -151,99 +106,6 @@ function readinessState({ source, data, error }: CliResponse, exitCode: number) 
     reasons.every((reason) => observedReasons.includes(reason))
   )
     return readiness;
-}
-
-function matchesCandlePage(response: CliResponse, before: string | null) {
-  const { page, omissions = [], status } = response;
-  if (!record(page)) return false;
-  const hasNext = omissions.some(({ reason }) => reason === 'next_page');
-  const unknown = omissions.some(({ reason }) => reason === 'pagination_unknown');
-  const { nextBefore } = page;
-  if (nextBefore === null) return !hasNext && !unknown;
-  if (status !== 'partial') return false;
-  if (nextBefore === undefined) return unknown && !hasNext;
-  return (
-    typeof nextBefore === 'string' &&
-    validTime(nextBefore) &&
-    (before === null || !laterThan(nextBefore, before)) &&
-    hasNext &&
-    !unknown
-  );
-}
-
-function matchesMarketQuery(response: CliResponse, args: string[]) {
-  const { source, data, status, omissions = [] } = response;
-  const [command, target] = args;
-  if (status === 'error') {
-    if (data.length) return false;
-    if (Object.keys(source).length === 1) return true;
-  }
-  switch (command) {
-    case 'prices': {
-      if (source.endpoint !== '/api/v1/prices') return false;
-      if (!data.length) return status !== 'partial';
-      const request = priceQuery(target, args.slice(2));
-      const remaining = new Set(request.symbols.split(','));
-      for (const { symbol, lastPrice, currency, timestamp, priceAge: reportedAge } of data) {
-        if (
-          typeof symbol !== 'string' ||
-          !remaining.delete(symbol) ||
-          !nonnegativeDecimal(lastPrice) ||
-          typeof currency !== 'string' ||
-          !currencyPattern.test(currency) ||
-          (timestamp !== undefined &&
-            timestamp !== null &&
-            (typeof timestamp !== 'string' || !validTime(timestamp)))
-        )
-          return false;
-        const [expected] = priceAge(
-          [{ symbol, lastPrice, currency, timestamp }],
-          request,
-          response.retrievedAt,
-        );
-        if (!isDeepStrictEqual(reportedAge, expected.priceAge)) return false;
-      }
-      for (const { reason, symbol } of omissions) {
-        if (reason === 'missing_item' && (typeof symbol !== 'string' || !remaining.delete(symbol)))
-          return false;
-      }
-      return remaining.size === 0;
-    }
-    case 'stock':
-      return (
-        source.endpoint === '/api/v1/stocks' &&
-        (status === 'error' || (data.length === 1 && matchesListing(data[0], args)))
-      );
-    case 'rankings': {
-      const expected = discoveryQuery(command, target, args.slice(2)).source;
-      return (
-        source.endpoint === '/api/v1/rankings' &&
-        Object.entries(expected).every(([key, value]) => source[key] === value)
-      );
-    }
-    case 'candles': {
-      const request = candleQuery(target, args.slice(2));
-      const expected: Record<string, unknown> = request.source;
-      return (
-        source.endpoint === '/api/v1/candles' &&
-        ['symbol', 'interval', 'count', 'adjusted', 'date', 'dateTimeZone', 'before'].every(
-          (key) => source[key] === expected[key],
-        ) &&
-        (status === 'error' ||
-          ((request.date === null ||
-            (typeof source.market === 'string' && usMarkets.has(source.market))) &&
-            matchesCandlePage(response, request.query.get('before'))))
-      );
-    }
-    case 'sessions':
-      return (
-        source.endpoint === '/api/v1/market-calendar/US' &&
-        source.date === target &&
-        !Object.hasOwn(source, 'symbol')
-      );
-    default:
-      return false;
-  }
 }
 
 function queryResult(payload: object, isError: boolean) {
