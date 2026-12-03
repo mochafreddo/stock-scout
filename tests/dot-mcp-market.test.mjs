@@ -200,27 +200,29 @@ test('a ranked symbol leads to a stock lookup and two daily candle pages', async
   );
 });
 
-test('sessions preserves the regular opening time and missing sessions', async (t) => {
+test('sessions preserves valid session times when another session is missing', async (t) => {
   const { call } = await marketServer(t);
   const date = '2026-11-05';
-  const regularMarket = {
-    startTime: '2026-11-05T23:30:00+09:00',
-    endTime: '2026-11-06T06:00:00+09:00',
-  };
-  const reply = await call('sessions', { date }, [
-    { path: '/api/v1/market-calendar/US', body: { result: { today: { date, regularMarket } } } },
-  ]);
-  const { stage, exitCode, response } = reply.result.structuredContent;
-  assert.deepEqual(
-    [stage, exitCode, response.status, response.data[0].today.regularMarket.startTime],
-    ['query', 2, 'partial', regularMarket.startTime],
-  );
-  assert.deepEqual(response.data[0].today, { date, regularMarket });
-  assert.ok(
-    response.omissions.some(
-      ({ field, reason }) => field === 'today.preMarket' && reason === 'session_unknown',
-    ),
-  );
+  for (const [field, interval, missing] of [
+    ['regularMarket', ['2026-11-05T23:30:00+09:00', '2026-11-06T06:00:00+09:00'], 'preMarket'],
+    ['preMarket', ['2026-11-05T18:00:00+09:00', '2026-11-05T23:30:00+09:00'], 'regularMarket'],
+  ]) {
+    const [startTime, endTime] = interval;
+    const today = { date, [field]: { startTime, endTime } };
+    const reply = await call('sessions', { date }, [
+      { path: '/api/v1/market-calendar/US', body: { result: { today } } },
+    ]);
+    const result = reply.result.structuredContent;
+    assert.deepEqual(JSON.parse(reply.result.content[0].text), result);
+    const { stage, exitCode, response } = result;
+    assert.deepEqual([stage, exitCode, response.status], ['query', 2, 'partial']);
+    assert.deepEqual(response.data[0].today, today);
+    assert.ok(
+      response.omissions.some(
+        ({ field, reason }) => field === `today.${missing}` && reason === 'session_unknown',
+      ),
+    );
+  }
 });
 
 test('market tools reject unknown commands, invalid options and selectors before starting the CLI', async (t) => {

@@ -468,7 +468,7 @@ class SharedRequestCoordinator {
       throw error;
     }
   }
-  private load(requireStoredState = false): State {
+  private load(requireStoredState = false, readState = read): State {
     const path = join(this.directory, 'state.json');
     try {
       secure(path);
@@ -485,7 +485,7 @@ class SharedRequestCoordinator {
     }
     let state: ReturnType<typeof read>;
     try {
-      state = readLatest(path);
+      state = readState(path);
     } catch (error) {
       throw error instanceof TossError ? error : new TossError('AUTH_STORAGE');
     }
@@ -548,7 +548,7 @@ class SharedRequestCoordinator {
         throw new TossError('CLOCK_UNCERTAIN', undefined, undefined, 'mismatch');
       if (record.clock.nextNs > latest) latest = record.clock.nextNs;
     }
-    const state = lockedState ?? this.load(disappeared);
+    const state = lockedState ?? this.load(disappeared, readLatest);
     if (latest > state.clock.nextNs) state.clock.nextNs = latest;
     return { state, records };
   }

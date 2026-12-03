@@ -11,7 +11,9 @@ function merge(recordPath) {
     const statePath = join(directory, 'state.json');
     const state = JSON.parse(fs.readFileSync(statePath));
     state.clock = JSON.parse(fs.readFileSync(recordPath)).clock;
-    fs.writeFileSync(statePath, JSON.stringify(state));
+    const replacement = join(directory, 'merged-state.tmp');
+    fs.writeFileSync(replacement, JSON.stringify(state), { mode: 0o600 });
+    fs.renameSync(replacement, statePath);
   }
   fs.unlinkSync(recordPath);
   fs.writeFileSync(process.env.TEST_MERGE_SNAPSHOT, serialize(snapshot(directory)));

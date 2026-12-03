@@ -605,9 +605,22 @@ const sessionRows = (...data) =>
   envelope(sessionEndpoint, data, {
     source: { provider: 'tossinvest', endpoint: sessionEndpoint, date: sessionDate },
   });
-const sessionRow = { today: { date: sessionDate } };
+const sessionDay = (date) => ({
+  date,
+  dayMarket: null,
+  preMarket: null,
+  regularMarket: null,
+  afterMarket: null,
+});
+const sessionRow = {
+  today: sessionDay(sessionDate),
+  previousBusinessDay: sessionDay('2026-11-23'),
+  nextBusinessDay: sessionDay('2026-11-25'),
+};
+const todayWithoutRegular = { ...sessionRow.today };
+delete todayWithoutRegular.regularMarket;
 const partialSession = {
-  ...sessionRows(sessionRow),
+  ...sessionRows({ ...sessionRow, today: todayWithoutRegular }),
   status: 'partial',
   omissions: [{ field: 'today.regularMarket', reason: 'session_unknown' }],
 };
@@ -642,6 +655,13 @@ const ambiguous = (other, redacted) => ({
 });
 const candleArgs = { symbol: 'DEMO', date: '2026-11-24' };
 const candleChoices = ambiguous({ market: 'NASDAQ' }, true);
+const sameMarketChoices = (response) => ({
+  ...response,
+  error: {
+    ...response.error,
+    choices: ['US0000000001', 'US0000000002'].map((isinCode) => ({ ...listing, isinCode })),
+  },
+});
 const duplicateChoices = (response) => ({
   ...response,
   error: {
@@ -651,6 +671,7 @@ const duplicateChoices = (response) => ({
 });
 checkQueryResults('candles', [
   ['matching dated choices', candleArgs, candleChoices, true],
+  ['different ISINs in one market', candleArgs, sameMarketChoices(candleChoices), true],
   ['repeated dated choices', candleArgs, duplicateChoices(candleChoices), false],
   ['another candidate symbol', candleArgs, ambiguous({ symbol: 'OTHER' }, true), false],
   ['undated choices', { symbol: 'DEMO' }, candleChoices, false],
@@ -692,6 +713,12 @@ checkQueryResults('stock', [
     'choices within market',
     { symbol: 'DEMO', market: 'NYSE' },
     ambiguous({ isinCode: 'US0000000001' }, false),
+    true,
+  ],
+  [
+    'different ISINs in one market',
+    { symbol: 'DEMO', market: 'NYSE' },
+    sameMarketChoices(ambiguous({}, false)),
     true,
   ],
   ['duplicate stock choices', { symbol: 'DEMO' }, ambiguous({}, false), false],

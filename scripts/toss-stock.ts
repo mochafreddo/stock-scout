@@ -16,6 +16,10 @@ export const isinPattern = /^[A-Z]{2}[A-Z0-9]{9}[0-9]$/;
 export const usMarkets = new Set(['NYSE', 'NASDAQ', 'AMEX', 'US_ETC']);
 export const marketPattern = /^[A-Z][A-Z0-9_]*$/;
 type StockChoice = { symbol: string; name: string | null; market: string; isinCode: string | null };
+export function listingKey(market: string, isinCode: string | null) {
+  return `${market}/${isinCode ?? ''}`;
+}
+
 export class AmbiguousStock extends TossError {
   readonly choices: StockChoice[];
   constructor(choices: StockChoice[]) {
@@ -98,7 +102,7 @@ export function stockResult(value: unknown, symbol: string, market?: string, isi
     }
     if ((market && choice.market !== market) || (isin && (choice.isinCode ?? '-') !== isin))
       continue;
-    const key = `${choice.market}/${choice.isinCode ?? ''}`;
+    const key = listingKey(choice.market, choice.isinCode);
     const listing = listings.get(key);
     if (listing) {
       listing.row = null;

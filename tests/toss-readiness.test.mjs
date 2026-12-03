@@ -590,3 +590,37 @@ test('readiness reopens a replaced shared state once and confirms its protection
     });
   }
 });
+
+test('query and account selection preserve the shared-state write path retry policy', async (t) => {
+  for (const command of ['prices', 'account-select']) {
+    await t.test(command, async () => {
+      const f = fixture();
+      try {
+        writeState(f);
+        const input = `${f.cliTrace}.selection`;
+        writeFileSync(
+          input,
+          JSON.stringify({ alias: 'primary', accountSeq: '741', scopes: ['holdings'] }),
+          { mode: 0o600 },
+        );
+        writeFileSync(`${f.cliTrace}.replace-0`, JSON.stringify(authState()), { mode: 0o600 });
+        const args = command === 'prices' ? ['prices', 'AAPL'] : ['account-select', input];
+        const account = join(f.directory, 'account.json');
+        const previous = readFileSync(account);
+        const result = await runCli(f, [], args, {
+          NODE_OPTIONS: `--import=${new URL('./toss-protected-file-replace.mjs', import.meta.url).href}`,
+          TEST_REPLACE_FILENAME: 'state.json',
+          TEST_REPLACE_COUNT: '1',
+          TEST_PLATFORM: 'darwin',
+        });
+        assert.equal(result.status, 1);
+        assert.equal(result.stderr.trim(), 'AUTH_STORAGE');
+        assert.equal(JSON.parse(result.stdout).error.code, 'AUTH_STORAGE');
+        assert.deepEqual(result.requests, []);
+        assert.deepEqual(readFileSync(account), previous);
+      } finally {
+        f.close();
+      }
+    });
+  }
+});

@@ -3,7 +3,7 @@ import { candleQuery } from './toss-candles.ts';
 import { discoveryQuery, rankingDurations, rankingTypes } from './toss-discovery.ts';
 import { priceAge, priceQuery } from './toss-prices.ts';
 import { validDate } from './toss-sessions.ts';
-import { isinPattern, marketPattern, usMarkets } from './toss-stock.ts';
+import { isinPattern, listingKey, marketPattern, usMarkets } from './toss-stock.ts';
 import {
   currencyPattern,
   laterThan,
@@ -233,7 +233,7 @@ export function matchesListingChoices(choices: unknown, args: string[]) {
       )
     )
       return false;
-    const listing = JSON.stringify([choice.market, choice.isinCode]);
+    const listing = listingKey(choice.market, choice.isinCode);
     if (listings.has(listing)) return false;
     listings.add(listing);
   }
