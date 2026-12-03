@@ -252,6 +252,21 @@ For each symbol in a weekly analysis, show **older pages** (`과거 페이지`) 
 | `partial` with `pagination_unknown`, all four required dates have usable bars | `과거 페이지 미확인 · 판단 대상 주 일봉 4/4 확보` |
 | `page.nextBefore=null`, schedule unconfirmed | `과거 페이지 없음 · 판단 대상 주 일봉 확보 여부 미확인` with the dates that can be confirmed |
 
+### Exclude daily bars retrieved before the regular close
+
+For a confirmed US listing, interpret each daily bar timestamp in `America/New_York` to identify its trade date. Apply the following cutoff to a bar whose trade date matches the New York date of its own `retrievedAt`. Use the symbol result's `retrievedAt` for a batch. Assess earlier trade dates under the [weekly coverage rules](#report-weekly-daily-bar-coverage).
+
+Use the matching trade date in the [session response](toss-cli.md#세션-응답) already obtained in this report run. Compare `retrievedAt` and the valid `regularMarket.endTime` as instants, honoring their offsets and the actual close on shortened days. Use the retrieval time for this decision even if the report is written after the close.
+
+| Evidence for the trade date | Report and weekly calculation |
+| --- | --- |
+| `retrievedAt` is earlier than the regular close | Label the bar **조회 당시 정규장 미마감** and exclude its date and values from the weekly calculation. |
+| `regularMarket` is explicitly `null` for the trade date | Label the bar **휴장** and exclude it from the weekly calculation. |
+| No matching date, or a matching date with neither explicit `null` nor a valid regular close | Label the bar **정규장 마감 시각 미확인** and withhold it from the weekly calculation. |
+| `retrievedAt` is at or after the regular close | Assess the bar under the existing weekly coverage rules. |
+
+Use these dispositions for both the report and the weekly calculation. Preserve the source's `completion` and `inProgress`. List the trade dates actually used, and report returned bars that were excluded with their reasons. Mark a week complete only when its regular sessions have ended by the report timestamp and every required trade date has a usable bar. If no usable bars remain, withhold the weekly calculation.
+
 ## Classify prices at report time
 
 Show the **retrieval time** and **provider-confirmed price session** separately. Label a US retrieval as **before the regular-session open** only when `retrievedAt` precedes the valid `regularMarket.startTime` returned by `sessions` for the retrieval's New York local date. If that opening time is unavailable, show the retrieval timestamp alone for this item. Report the price session only when the provider explicitly identifies it for that price. Keep the price session **unconfirmed** for current `prices` results with `source.session=unknown`, including when a prior-day price is retrieved before the next regular-session open. A calendar window and a price timestamp cannot establish the price's source session.
