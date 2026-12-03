@@ -86,7 +86,7 @@ Dot은 같은 일봉 조회에서 요청한 모든 경계를 기록합니다. �
 
 일봉 성공·부분 결과에서 페이지 정보가 빠지거나 상태와 맞지 않으면 어댑터는 `CLI_RESULT_UNAVAILABLE`을 반환합니다. 날짜를 지정한 일봉에는 CLI가 확인한 미국 시장 정보도 필요합니다. `nextBefore=null`인 마지막 페이지와 `pagination_unknown`인 부분 결과를 구분하세요. 같은 회차에서 `success`와 종료 코드 0으로 확인한 빈 목록은 조회 범위 안의 빈 결과로 보고하세요. 가격에는 CLI 조회 시각(`retrievedAt`)과 공급자 가격 시각(`timestamp`)을 구분해 표시하세요. 공급자 시각이 누락되거나 null이면 그 상태를 보존하고 시점 미확인 가격으로 표시하세요. 보고서 기준 시각과 실제 자료 범위, 판단을 보류한 부분을 명시하고 지난 회차의 가격이나 일봉으로 공백을 채우지 마세요. [가격 시점 판정 지침](toss-agent-usage.md#classify-prices-at-report-time)
 
-주간 일봉으로 판단하는 보고서에는 종목별 과거 페이지 유무와 판단 대상 주 일봉 확보 여부를 함께 표시하세요. [주간 일봉 확보 범위 보고 지침](toss-agent-usage.md#report-weekly-daily-bar-coverage)
+주간 일봉으로 판단하는 보고서에는 종목별 과거 페이지 유무와 판단 대상 주 일봉 확보 여부를 함께 표시하세요. 주봉을 산출할 때는 [조회 당시 정규장 미마감 일봉 판정과 제외 지침](toss-agent-usage.md#exclude-daily-bars-retrieved-before-the-regular-close)을 적용하세요. [주간 일봉 확보 범위 보고 지침](toss-agent-usage.md#report-weekly-daily-bar-coverage)
 
 어댑터는 `sessions` 성공·부분 결과에서 요청한 거래일의 일정 한 행을 확인합니다. 정규장 정보가 빠진 정상 부분 결과는 누락 정보와 함께 전달합니다. `stock`과 날짜 지정 `candles`의 모호성 응답은 시장과 ISIN의 조합이 각 선택지를 구별할 때 전달합니다. ISIN이 미확인인 선택지에도 이 규칙을 적용합니다. 일정 날짜나 선택지 검증에 실패하면 `CLI_RESULT_UNAVAILABLE`을 반환합니다.
 
