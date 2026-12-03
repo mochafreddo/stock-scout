@@ -628,13 +628,13 @@ test('order pagination validates envelopes and preserves an unavailable optional
   }
 });
 
-test('conditional decimal fields have no schema length cap while known lifecycle and leg contradictions fail', async () => {
+test('conditional decimal fields preserve sign and precision without a schema length cap while contradictions fail', async () => {
   const f = fixture();
   try {
     await select(f);
     const long = {
       ...conditional,
-      quantity: '1234567890123456789012345678901',
+      quantity: '-1234567890123456789012345678901.2500',
       first: {
         ...leg,
         triggerPrice: '1234567890123456789012345678901.50',

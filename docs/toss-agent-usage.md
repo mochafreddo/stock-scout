@@ -29,6 +29,8 @@ For example, if NYSE and NASDAQ listings share the synthetic symbol `DEMO`, `sto
 | Review settled or pending account transactions | Period-bound `transactions` | Use settlement date/status and the provider's net amount. Keep this separate from order creation and current order state. |
 | Review current general or conditional orders | `orders` or `conditional-orders` for the relevant group | Distinguish group selection from item status and order quantity from execution. Querying an order does not execute or change it. |
 
+When displaying a negative `quantity` from `conditional-orders`, preserve the original string and mark the meaning of the sign as unconfirmed. Exclude these rows from share totals by order side. Keep the minus sign in the displayed value and take the order side only from the reported side, when available. Revisit the validation rule when the provider documents sign semantics for the conditional-order list response.
+
 For account queries, use the existing approved selection and scopes. If the request needs an unapproved account or scope, report that prerequisite instead of changing selection or opening credential files. Keep arguments and response details in the approved consumer context; shared evidence should contain only the safe metadata described in [the real-data exercise](#real-data-consumer-exercise-298).
 
 Continue with [result interpretation](#interpret-query-results), [daily coverage](#choose-daily-queries-and-follow-up-pages), and [report-time price classification](#classify-prices-at-report-time). For a swing report, also [check candidate earnings releases](#check-candidate-earnings-releases). Use [the synthetic exercise](#synthetic-connection-exercise) to verify a consumer path before approved real queries.

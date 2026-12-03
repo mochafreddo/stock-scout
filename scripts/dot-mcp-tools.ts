@@ -205,26 +205,39 @@ function matchesListing(row: Record<string, unknown>, [command, symbol, market, 
 }
 
 export function matchesListingChoices(choices: unknown, args: string[]) {
-  return (
-    (args[0] === 'stock' ||
-      (args[0] === 'candles' && candleQuery(args[1], args.slice(2)).date !== null)) &&
-    Array.isArray(choices) &&
-    choices.length > 1 &&
-    choices.every(
-      (choice) =>
-        record(choice) &&
-        matchesListing(choice, args) &&
-        Object.keys(choice).length === 4 &&
-        typeof choice.symbol === 'string' &&
-        symbolPattern.test(choice.symbol) &&
-        typeof choice.market === 'string' &&
-        marketPattern.test(choice.market) &&
-        (choice.name === null ||
-          (typeof choice.name === 'string' && choice.name.trim().length > 0)) &&
-        (choice.isinCode === null ||
-          (typeof choice.isinCode === 'string' && isinPattern.test(choice.isinCode))),
+  if (
+    (args[0] !== 'stock' &&
+      !(args[0] === 'candles' && candleQuery(args[1], args.slice(2)).date !== null)) ||
+    !Array.isArray(choices) ||
+    choices.length < 2
+  )
+    return false;
+
+  const listings = new Set<string>();
+  for (const choice of choices) {
+    if (
+      !record(choice) ||
+      !matchesListing(choice, args) ||
+      Object.keys(choice).length !== 4 ||
+      typeof choice.symbol !== 'string' ||
+      !symbolPattern.test(choice.symbol) ||
+      typeof choice.market !== 'string' ||
+      !marketPattern.test(choice.market) ||
+      !(
+        choice.name === null ||
+        (typeof choice.name === 'string' && choice.name.trim().length > 0)
+      ) ||
+      !(
+        choice.isinCode === null ||
+        (typeof choice.isinCode === 'string' && isinPattern.test(choice.isinCode))
+      )
     )
-  );
+      return false;
+    const listing = JSON.stringify([choice.market, choice.isinCode]);
+    if (listings.has(listing)) return false;
+    listings.add(listing);
+  }
+  return true;
 }
 
 function matchesCandlePage(response: CliResponse, before: string | null) {
@@ -313,7 +326,9 @@ export function matchesMarketQuery(response: CliResponse, args: string[]) {
       return (
         source.endpoint === '/api/v1/market-calendar/US' &&
         source.date === target &&
-        !Object.hasOwn(source, 'symbol')
+        !Object.hasOwn(source, 'symbol') &&
+        (status === 'error' ||
+          (data.length === 1 && record(data[0].today) && data[0].today.date === target))
       );
     default:
       return false;

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, linkSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { deserialize } from 'node:v8';
@@ -483,37 +483,51 @@ for (const failure of ['lstatSync:EIO', 'openSync:ENOENT']) {
   });
 }
 
-for (const phase of ['before-list', 'after-list', 'missing-state']) {
+for (const [phase, retryAfterMs] of [
+  ['before-list', 60000],
+  ['after-list', 60000],
+  ['missing-state', null],
+  ['after-open', 60000],
+  ['after-open-later-record', 60001],
+  ['after-open-missing-state', null],
+]) {
   test(`readiness checks the shared state when a cooldown disappears (${phase})`, async () => {
     const f = fixture();
     try {
-      if (phase !== 'missing-state') writeState(f);
+      if (retryAfterMs !== null) writeState(f);
       const { fingerprint, clock } = authState();
-      writeFileSync(
-        join(f.directory, 'cooldown-11111111-1111-4111-8111-111111111111.json'),
-        JSON.stringify({
-          fingerprint,
-          clock: { ...clock, nextNs: '000000000001793977260000000000' },
-        }),
-        { mode: 0o600 },
-      );
+      const writeCooldown = (id, nextNs) =>
+        writeFileSync(
+          join(f.directory, `cooldown-${id}.json`),
+          JSON.stringify({ fingerprint, clock: { ...clock, nextNs } }),
+          { mode: 0o600 },
+        );
+      writeCooldown('22222222-2222-4222-8222-222222222222', '000000000001793977260000000000');
+      if (phase === 'after-open-later-record')
+        writeCooldown('11111111-1111-4111-8111-111111111111', '000000000001793977260000000001');
+      const clockFile = `${f.cliTrace}.clock`;
+      writeFileSync(clockFile, JSON.stringify({ nowNs: '1793977200000000000' }));
       const result = await runCli(f, [], ['readiness'], {
         TEST_PLATFORM: 'darwin',
+        TEST_REAL_CLOCK: '1',
+        TEST_SHARED_CLOCK_FILE: clockFile,
+        TEST_CLOCK_WALL_FIXED: String(Date.parse('2026-11-06T15:00:00Z')),
         NODE_OPTIONS: `--import=${new URL('./toss-readiness-merge-mock.mjs', import.meta.url).href}`,
         TEST_MERGE_PHASE: phase,
         TEST_MERGE_SNAPSHOT: `${f.cliTrace}.snapshot`,
       });
-      const code = phase === 'missing-state' ? 'AUTH_STORAGE' : 'WAIT_REQUIRED';
+      const code = retryAfterMs === null ? 'AUTH_STORAGE' : 'WAIT_REQUIRED';
       assert.deepEqual(result.requests, []);
       assert.deepEqual(snapshot(f.directory), deserialize(readFileSync(`${f.cliTrace}.snapshot`)));
       assert.equal(result.status, 1);
       assert.equal(result.stderr.trim(), code);
+      assert.equal(JSON.parse(result.stdout).error.code, code);
       assert.deepEqual(JSON.parse(result.stdout).data, [
         {
-          readiness: phase === 'missing-state' ? 'unavailable' : 'blocked',
-          token: phase === 'missing-state' ? 'unknown' : 'valid',
+          readiness: retryAfterMs === null ? 'unavailable' : 'blocked',
+          token: retryAfterMs === null ? 'unknown' : 'valid',
           reasons: [code],
-          ...(phase === 'missing-state' ? {} : { retryAfterMs: 60000 }),
+          ...(retryAfterMs === null ? {} : { retryAfterMs }),
         },
       ]);
     } finally {
@@ -521,3 +535,58 @@ for (const phase of ['before-list', 'after-list', 'missing-state']) {
     }
   });
 }
+
+test('readiness reopens a replaced shared state once and confirms its protection', async (t) => {
+  for (const [scenario, code] of [
+    ['valid', 'WAIT_REQUIRED'],
+    ['missing', 'AUTH_STORAGE'],
+    ['second replacement', 'AUTH_STORAGE'],
+    ['permissions', 'AUTH_STORAGE'],
+    ['multiple links', 'AUTH_STORAGE'],
+    ['invalid data', 'AUTH_STORAGE'],
+  ]) {
+    await t.test(scenario, async () => {
+      const f = fixture();
+      try {
+        writeState(f);
+        const { clock } = authState();
+        const value = authState({ clock: { ...clock, nextNs: '000000000001793977200050000001' } });
+        const replacement = `${f.cliTrace}.replace-0`;
+        if (scenario !== 'missing')
+          writeFileSync(replacement, JSON.stringify(scenario === 'invalid data' ? {} : value), {
+            mode: 0o600,
+          });
+        if (scenario === 'permissions') chmodSync(replacement, 0o640);
+        if (scenario === 'multiple links') linkSync(replacement, `${f.cliTrace}.hardlink`);
+        if (scenario === 'second replacement')
+          writeFileSync(`${f.cliTrace}.replace-1`, JSON.stringify(value), { mode: 0o600 });
+        const clockFile = `${f.cliTrace}.clock`;
+        writeFileSync(clockFile, JSON.stringify({ nowNs: '1793977200000000000' }));
+        const snapshotPath = `${f.cliTrace}.snapshot`;
+        const result = await runCli(f, [], ['readiness'], {
+          NODE_OPTIONS: `--import=${new URL('./toss-protected-file-replace.mjs', import.meta.url).href}`,
+          TEST_REPLACE_FILENAME: 'state.json',
+          TEST_REPLACE_COUNT: scenario === 'second replacement' ? '2' : '1',
+          TEST_REPLACE_SNAPSHOT: snapshotPath,
+          TEST_PLATFORM: 'darwin',
+          TEST_REAL_CLOCK: '1',
+          TEST_SHARED_CLOCK_FILE: clockFile,
+          TEST_CLOCK_WALL_FIXED: String(Date.parse('2026-11-06T15:00:00Z')),
+        });
+        assert.deepEqual(result.requests, []);
+        assert.deepEqual(snapshot(f.directory), deserialize(readFileSync(snapshotPath)));
+        assert.equal(result.status, 1);
+        assert.equal(result.stderr.trim(), code);
+        const response = JSON.parse(result.stdout);
+        assert.equal(response.error.code, code);
+        assert.deepEqual(response.data, [
+          scenario === 'valid'
+            ? { readiness: 'blocked', token: 'valid', reasons: [code], retryAfterMs: 51 }
+            : { readiness: 'unavailable', token: 'unknown', reasons: [code] },
+        ]);
+      } finally {
+        f.close();
+      }
+    });
+  }
+});

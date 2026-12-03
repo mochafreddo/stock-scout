@@ -29,6 +29,63 @@ const buying = {
   body: { result: { currency: 'USD', cashBuyingPower: '3500.5000' } },
 };
 
+test('account queries use the latest protected selection when an open file is replaced', async (t) => {
+  for (const [scenario, code] of [
+    ['allowed', null],
+    ['scope removed', 'ACCOUNT_SCOPE_DENIED'],
+    ['second replacement', 'ACCOUNT_SELECTION_REQUIRED'],
+  ]) {
+    await t.test(scenario, async () => {
+      const f = fixture();
+      try {
+        assert.equal((await selection(f)).status, 0);
+        const previous = JSON.parse(readFileSync(join(f.directory, 'account.json')));
+        const latest = {
+          ...previous,
+          accountSeq: '852',
+          alias: 'secondary',
+          scopes: scenario === 'scope removed' ? ['holdings'] : ['buying-power'],
+        };
+        const replacements = scenario === 'second replacement' ? 2 : 1;
+        for (let attempt = 0; attempt < replacements; attempt++)
+          writeFileSync(`${f.cliTrace}.replace-${attempt}`, JSON.stringify(latest), {
+            mode: 0o600,
+          });
+        const result = await runCli(
+          f,
+          code === null ? [accounts, buying] : [],
+          ['buying-power', 'USD'],
+          {
+            NODE_OPTIONS: `--import=${new URL('./toss-protected-file-replace.mjs', import.meta.url).href}`,
+            TEST_REPLACE_FILENAME: 'account.json',
+            TEST_REPLACE_COUNT: String(replacements),
+          },
+        );
+        const out = JSON.parse(result.stdout);
+        assert.equal(result.status, code === null ? 0 : 1, result.stdout);
+        if (code === null) {
+          assert.equal(result.stderr, '');
+          assert.equal(out.source.accountAlias, 'secondary');
+          assert.deepEqual(
+            result.requests.map(({ path, account }) => [path, account]),
+            [
+              ['/oauth2/token', undefined],
+              ['/api/v1/accounts', undefined],
+              ['/api/v1/buying-power', '852'],
+            ],
+          );
+        } else {
+          assert.equal(out.error.code, code);
+          assert.equal(result.stderr.trim(), code);
+          assert.deepEqual(result.requests, []);
+        }
+      } finally {
+        f.close();
+      }
+    });
+  }
+});
+
 test('only financial requests receive the selected account header, including auth recovery', async () => {
   const expired = { status: 401, body: { error: { code: 'expired-token' } } };
   for (const [steps, expected] of [

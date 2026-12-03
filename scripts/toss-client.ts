@@ -192,18 +192,25 @@ function parseJson(text: string, provider = false) {
     return accountId(id) ? id : null;
   });
 }
+class UnlinkedProtectedFile extends TossError {
+  constructor() {
+    super('AUTH_STORAGE');
+  }
+}
+
 function read(path: string) {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const stat = fstatSync(fd);
     if (
       !stat.isFile() ||
-      stat.nlink !== 1 ||
       stat.uid !== process.getuid?.() ||
       (stat.mode & 0o777) !== 0o600 ||
       stat.size > STORAGE_BYTES
     )
       throw new TossError('AUTH_STORAGE');
+    if (stat.nlink === 0) throw new UnlinkedProtectedFile();
+    if (stat.nlink !== 1) throw new TossError('AUTH_STORAGE');
     const text = readBoundedUtf8(fd, STORAGE_BYTES);
     if (text === undefined) throw new TossError('AUTH_STORAGE');
     return parseJson(text);
@@ -212,6 +219,14 @@ function read(path: string) {
     throw error;
   } finally {
     closeSync(fd);
+  }
+}
+function readLatest(path: string) {
+  try {
+    return read(path);
+  } catch (error) {
+    if (!(error instanceof UnlinkedProtectedFile)) throw error;
+    return read(path);
   }
 }
 function save(
@@ -470,7 +485,7 @@ class SharedRequestCoordinator {
     }
     let state: ReturnType<typeof read>;
     try {
-      state = read(path);
+      state = readLatest(path);
     } catch (error) {
       throw error instanceof TossError ? error : new TossError('AUTH_STORAGE');
     }
@@ -513,7 +528,12 @@ class SharedRequestCoordinator {
       try {
         record = read(join(this.directory, name));
       } catch (error) {
-        if (lockedState || (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        if (
+          lockedState ||
+          (!(error instanceof UnlinkedProtectedFile) &&
+            (error as NodeJS.ErrnoException).code !== 'ENOENT')
+        )
+          throw error;
         disappeared = true;
         continue;
       }
@@ -619,7 +639,12 @@ export class TossClient {
       if (!directory || !isAbsolute(directory) || realpathSync(directory) !== resolve(directory))
         throw new TossError('AUTH_STORAGE');
       for (let parent = directory; ; parent = dirname(parent)) {
-        if (existsSync(join(parent, '.git'))) throw new TossError('AUTH_STORAGE');
+        if (
+          existsSync(join(parent, '.git')) ||
+          (lstatSync(join(parent, 'HEAD'), { throwIfNoEntry: false })?.isFile() &&
+            lstatSync(join(parent, 'objects'), { throwIfNoEntry: false })?.isDirectory())
+        )
+          throw new TossError('AUTH_STORAGE');
         if (parent === dirname(parent)) break;
       }
       secure(directory, true);
@@ -739,7 +764,7 @@ export class TossClient {
   private selectedAccount(scope: AccountScope) {
     let selected: AccountSelection;
     try {
-      const value = read(join(this.directory, 'account.json'));
+      const value = readLatest(join(this.directory, 'account.json'));
       if (value?.fingerprint !== this.fingerprint)
         throw new TossError('ACCOUNT_SELECTION_REQUIRED');
       selected = accountSelection(value);

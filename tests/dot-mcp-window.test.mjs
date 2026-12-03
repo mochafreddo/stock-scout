@@ -598,6 +598,40 @@ test('readiness and market results reject an additional CLI envelope field', asy
   ]);
 });
 
+const sessionDate = '2026-11-24';
+const sessionArgs = { date: sessionDate };
+const sessionEndpoint = '/api/v1/market-calendar/US';
+const sessionRows = (...data) =>
+  envelope(sessionEndpoint, data, {
+    source: { provider: 'tossinvest', endpoint: sessionEndpoint, date: sessionDate },
+  });
+const sessionRow = { today: { date: sessionDate } };
+const partialSession = {
+  ...sessionRows(sessionRow),
+  status: 'partial',
+  omissions: [{ field: 'today.regularMarket', reason: 'session_unknown' }],
+};
+checkQueryResults('sessions', [
+  ['matching date', sessionArgs, sessionRows(sessionRow), true],
+  ['regular session missing', sessionArgs, partialSession, true],
+  ['wrong calendar row date', sessionArgs, sessionRows({ today: { date: '2026-11-25' } }), false],
+  [
+    'wrong partial calendar row date',
+    sessionArgs,
+    { ...partialSession, data: [{ today: { date: '2026-11-25' } }] },
+    false,
+  ],
+  ['missing today', sessionArgs, sessionRows({}), false],
+  ['empty calendar', sessionArgs, sessionRows(), false],
+  ['multiple calendar rows', sessionArgs, sessionRows(sessionRow, sessionRow), false],
+  [
+    'calendar error without data',
+    sessionArgs,
+    { ...sessionRows(), status: 'error', error: { code: 'NOT_FOUND' } },
+    true,
+  ],
+]);
+
 const listing = { symbol: 'DEMO', market: 'NYSE', isinCode: null, name: null };
 const listedStock = { symbol: 'DEMO', market: 'NYSE', isin: '-' };
 const stockRows = (...rows) => envelope('/api/v1/stocks', rows);
@@ -608,8 +642,16 @@ const ambiguous = (other, redacted) => ({
 });
 const candleArgs = { symbol: 'DEMO', date: '2026-11-24' };
 const candleChoices = ambiguous({ market: 'NASDAQ' }, true);
+const duplicateChoices = (response) => ({
+  ...response,
+  error: {
+    ...response.error,
+    choices: [listing, { ...listing, name: 'Another name' }, ...response.error.choices.slice(1)],
+  },
+});
 checkQueryResults('candles', [
   ['matching dated choices', candleArgs, candleChoices, true],
+  ['repeated dated choices', candleArgs, duplicateChoices(candleChoices), false],
   ['another candidate symbol', candleArgs, ambiguous({ symbol: 'OTHER' }, true), false],
   ['undated choices', { symbol: 'DEMO' }, candleChoices, false],
   ['choices with wrong endpoint', candleArgs, ambiguous({ market: 'NASDAQ' }, false), false],
@@ -651,6 +693,19 @@ checkQueryResults('stock', [
     { symbol: 'DEMO', market: 'NYSE' },
     ambiguous({ isinCode: 'US0000000001' }, false),
     true,
+  ],
+  ['duplicate stock choices', { symbol: 'DEMO' }, ambiguous({}, false), false],
+  [
+    'duplicate non-null ISIN choices',
+    { symbol: 'DEMO' },
+    {
+      ...redactedError,
+      error: {
+        code: 'IDENTITY_AMBIGUOUS',
+        choices: Array(2).fill({ ...listing, isinCode: 'US0000000001' }),
+      },
+    },
+    false,
   ],
   ['other candidate symbol', { symbol: 'DEMO' }, ambiguous({ symbol: 'OTHER' }, false), false],
   ['other redacted candidate market', listedStock, ambiguous({ market: 'NASDAQ' }, true), false],

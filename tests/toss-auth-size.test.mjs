@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fixture, price, runCli } from './toss-cli-helper.mjs';
@@ -69,6 +70,66 @@ for (const boundary of ['directory', 'worktree-file'])
       f.close();
     }
   });
+
+test('Toss CLI checks bare Git markers before opening credentials', async (t) => {
+  const monitor = `
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { join } from 'node:path';
+    const open = fs.openSync;
+    const credentials = join(process.env.TOSS_STATE_DIR, 'credentials.json');
+    fs.openSync = (path, ...args) => {
+      if (path === credentials) fs.writeFileSync(process.env.TEST_CREDENTIALS_OPENED, '');
+      return open(path, ...args);
+    };
+    syncBuiltinESMExports();
+  `;
+  for (const [kind, rejected] of [
+    ['worktree', true],
+    ['bare', true],
+    ['HEAD only', false],
+    ['objects only', false],
+    ['neither marker', false],
+  ]) {
+    await t.test(kind, async () => {
+      const f = fixture();
+      try {
+        const parent = join(f.directory, 'parent');
+        const directory = join(parent, 'nested', 'auth');
+        mkdirSync(directory, { recursive: true, mode: 0o700 });
+        if (kind === 'worktree' || kind === 'bare')
+          execFileSync('git', ['init', '-q', ...(kind === 'bare' ? ['--bare'] : []), parent]);
+        if (kind === 'HEAD only') writeFileSync(join(parent, 'HEAD'), 'ref: refs/heads/main');
+        if (kind === 'objects only') mkdirSync(join(parent, 'objects'));
+        writeFileSync(
+          join(directory, 'credentials.json'),
+          JSON.stringify({ clientId: 'synthetic-client', clientSecret: 'synthetic-secret' }),
+          { mode: 0o600 },
+        );
+        const opened = `${f.cliTrace}.credentials-opened`;
+        const result = await runCli(f, [], ['readiness'], {
+          TOSS_STATE_DIR: directory,
+          TEST_PLATFORM: 'darwin',
+          TEST_CREDENTIALS_OPENED: opened,
+          NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(monitor)}`,
+        });
+        assert.deepEqual(result.requests, []);
+        assert.equal(result.status, rejected ? 1 : 0, result.stdout + result.stderr);
+        assert.equal(existsSync(opened), !rejected);
+        const output = JSON.parse(result.stdout);
+        if (rejected) {
+          assert.equal(output.error.code, 'AUTH_STORAGE');
+          assert.equal(result.stderr.trim(), 'AUTH_STORAGE');
+        } else {
+          assert.deepEqual(output.data, [{ readiness: 'ready', token: 'missing', reasons: [] }]);
+          assert.equal(result.stderr, '');
+        }
+      } finally {
+        f.close();
+      }
+    });
+  }
+});
 
 test('Toss CLI rejects an oversized issued token and preserves unknown issuance for the next execution', async () => {
   const f = fixture();
