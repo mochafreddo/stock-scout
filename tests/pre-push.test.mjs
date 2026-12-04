@@ -416,6 +416,20 @@ for (const mode of ['docs', 'staged', 'push']) {
     });
   }
 
+  test(`${mode} preserves Setext anchors formed after removing inline HTML`, (t) => {
+    const { root, base } = fixture(t);
+    const body = 'Projected title\n<em></em>===\n\n';
+    for (const [target, diagnostic] of [
+      ['#projected-title', null],
+      ['#missing', /missing heading #missing/],
+      ['missing.md', /missing local target missing\.md/],
+    ]) {
+      const result = checkReadme(root, base, `${body}[jump](${target})\n`);
+      assert.equal(result.status, diagnostic ? 1 : 0, result.stderr);
+      if (diagnostic) assert.match(result.stderr, diagnostic);
+    }
+  });
+
   const anchorDocument = [
     'Use `<Tag>`',
     '===',

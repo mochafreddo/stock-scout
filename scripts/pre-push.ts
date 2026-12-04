@@ -155,21 +155,27 @@ function htmlBlockEnd(line: string, paragraph: boolean) {
   if (/^ {0,3}<![A-Z]/.test(line)) return />/;
 }
 
-function startsBlock(line: string) {
-  return (
-    quotePrefix.test(line) ||
-    listPrefix.test(line) ||
-    atxHeading.test(line) ||
-    thematicBreak.test(line) ||
-    openingFence(line) ||
-    htmlBlockEnd(line, true)
-  );
+const atxHeading = /^ {0,3}#{1,6}(?=[ \t]|$)/;
+const setextUnderline = /^ {0,3}(?:=+|-+)[ \t]*$/;
+
+function classifyBlockLine(line: string) {
+  const atxMarkerLength = atxHeading.exec(line)?.[0].length ?? 0;
+  const setext = setextUnderline.test(line);
+  const thematic = thematicBreak.test(line);
+  return {
+    atxMarkerLength,
+    setext,
+    thematic,
+    blank: !line.trim(),
+    breaksInline: !!atxMarkerLength || setext || thematic,
+  };
 }
 
 function markdownText(path: string) {
   const source = readFileSync(path, 'utf8').replace(/\t/g, '    ').split(/\r?\n/);
   const containers: (number | 'quote')[] = [];
   const lines: string[] = [];
+  const blocks = new Map<string, ReturnType<typeof classifyBlockLine>>();
   const references = new Map<number, RegExpExecArray>();
   const definition = new RegExp(referenceDefinition, 'my');
   let offset = 0;
@@ -178,6 +184,24 @@ function markdownText(path: string) {
   let htmlEnd: RegExp | undefined;
   const htmlLines: string[] = [];
 
+  function blockFor(line: string) {
+    const existing = blocks.get(line);
+    if (existing) return existing;
+    const block = classifyBlockLine(line);
+    blocks.set(line, block);
+    return block;
+  }
+  function startsBlock(line: string) {
+    const block = blockFor(line);
+    return (
+      quotePrefix.test(line) ||
+      listPrefix.test(line) ||
+      block.atxMarkerLength ||
+      block.thematic ||
+      openingFence(line) ||
+      htmlBlockEnd(line, true)
+    );
+  }
   function append(line: string) {
     lines.push(line);
     offset += line.length + 1;
@@ -206,9 +230,10 @@ function markdownText(path: string) {
   for (let i = 0; i < source.length; i++) {
     const current = continuation(source[i]);
     let line = current.line;
+    let block = blockFor(line);
     if (current.depth < containers.length) {
-      if (paragraph && line.trim() && !startsBlock(line)) {
-        append(setextUnderline.test(line) ? `    ${line}` : line);
+      if (paragraph && !block.blank && !startsBlock(line)) {
+        append(block.setext ? `    ${line}` : line);
         continue;
       }
       if (htmlEnd) finishHtml();
@@ -217,13 +242,14 @@ function markdownText(path: string) {
       paragraph = false;
       append('');
     }
-    while (!htmlEnd && !fence && !thematicBreak.test(line)) {
+    while (!htmlEnd && !fence && !block.thematic) {
       const quote = quotePrefix.exec(line)?.[0];
       const list = !paragraph || paragraphListStart.test(line) ? listPrefix.exec(line)?.[0] : null;
       const prefix = quote ?? list;
       if (!prefix) break;
       containers.push(quote ? 'quote' : prefix.length);
       line = line.slice(prefix.length);
+      block = blockFor(line);
       paragraph = false;
     }
     if (containers.length > current.depth) append('');
@@ -254,7 +280,8 @@ function markdownText(path: string) {
       const candidate = [line];
       for (let j = i + 1; j < source.length; j++) {
         const next = continuation(source[j]);
-        if (next.depth !== containers.length || !next.line.trim() || startsBlock(next.line)) break;
+        if (next.depth !== containers.length || blockFor(next.line).blank || startsBlock(next.line))
+          break;
         candidate.push(next.line);
       }
       const text = candidate.join('\n');
@@ -275,32 +302,26 @@ function markdownText(path: string) {
     }
     append(line);
     paragraph =
-      !!line.trim() &&
-      !atxHeading.test(line) &&
-      !(paragraph && setextUnderline.test(line)) &&
-      !thematicBreak.test(line);
+      !block.blank && !block.atxMarkerLength && !(paragraph && block.setext) && !block.thematic;
   }
   if (htmlEnd) finishHtml();
-  return { text: lines.join('\n'), references };
+  return { text: lines.join('\n'), references, blockFor };
 }
 
 const inlineCodeOrEscape = /\\[\\<`]|(?<!`)(`+)(?!`)(?:[^\n]|\n(?![ \t]*\n))*?(?<!`)\1(?!`)/g;
-const atxHeading = /^ {0,3}#{1,6}(?=[ \t]|$)/;
-const setextUnderline = /^ {0,3}(?:=+|-+)[ \t]*$/;
 const markdownInline = new RegExp(
   [
     inlineCodeOrEscape.source,
     /<!--(?:[^\n]|\n(?![ \t]*\n))*?-->/.source,
     htmlTag.source,
     inlineLink.source,
-    `(?<atx>${atxHeading.source})`,
-    `(?<blockBreak>${setextUnderline.source}|${thematicBreak.source})`,
     /\\[[\]]|\[|\]|\n(?:[ \t]*\n)?/.source,
+    /(?<blockStart>^[^\r\n\u2028\u2029]+)/.source,
   ].join('|'),
   'gim',
 );
 
-function* markdownMatches({ text, references }: ReturnType<typeof markdownText>) {
+function* markdownMatches({ text, references, blockFor }: ReturnType<typeof markdownText>) {
   const pattern = new RegExp(markdownInline);
   let labels = 0;
   let heading = false;
@@ -311,25 +332,24 @@ function* markdownMatches({ text, references }: ReturnType<typeof markdownText>)
       yield reference;
       pattern.lastIndex = reference.index + reference[0].length;
       labels = 0;
-    } else if (match.groups?.atx) {
-      labels = 0;
-      heading = true;
+    } else if (match.groups?.blockStart) {
+      const block = blockFor(token);
+      if (block.breaksInline) labels = 0;
+      else pattern.lastIndex = match.index + 1;
+      if (block.atxMarkerLength) {
+        heading = true;
+        pattern.lastIndex = match.index + block.atxMarkerLength;
+      }
     } else if (token.startsWith('\n')) {
       if (heading || token.length > 1) labels = 0;
       heading = false;
-    } else if (match.groups?.blockBreak) {
-      labels = 0;
     } else if (token === '[') labels++;
     else if (token === ']') labels = Math.max(0, labels - 1);
     else if (match.groups?.inlineTarget) {
       const continuation = token.split('\n').slice(1);
       const crossesBlock =
         continuation.length > 0 &&
-        (heading ||
-          continuation.some(
-            (line) =>
-              atxHeading.test(line) || setextUnderline.test(line) || thematicBreak.test(line),
-          ));
+        (heading || continuation.some((line) => blockFor(line).breaksInline));
       if (labels && !crossesBlock) yield match;
       else pattern.lastIndex = match.index + 1;
       labels = Math.max(0, labels - 1);
@@ -428,7 +448,7 @@ const headingReference = new RegExp(
 );
 
 function headingIds(document: ReturnType<typeof markdownText>) {
-  const { text } = document;
+  const { text, blockFor } = document;
   const anchors = new Set<string>();
   const referenceLabels = new Set<string>();
   const pieces: string[] = [];
@@ -470,10 +490,12 @@ function headingIds(document: ReturnType<typeof markdownText>) {
   const ids = new Set<string>();
   const paragraph: string[] = [];
   for (const line of visible.split('\n')) {
-    const atx = /^ {0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/.exec(line);
-    const underline = setextUnderline.test(line);
-    const title = atx?.[1] ?? (underline ? paragraph.join(' ') : '');
-    if (atx || underline || thematicBreak.test(line) || !line.trim()) paragraph.length = 0;
+    const block = blockFor(line);
+    const atx = block.atxMarkerLength
+      ? /^[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/.exec(line.slice(block.atxMarkerLength))
+      : null;
+    const title = atx?.[1] ?? (block.setext ? paragraph.join(' ') : '');
+    if (atx || block.setext || block.thematic || block.blank) paragraph.length = 0;
     else paragraph.push(line.trim());
     if (!title) continue;
     const labelText = title.replace(headingReference, (token, _ticks, label, reference) =>
