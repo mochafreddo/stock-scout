@@ -4,9 +4,9 @@ import { TossError } from './toss-client.ts';
 import { parseSessionInterval, validDate } from './toss-sessions.ts';
 import { isinPattern, usMarkets } from './toss-stock.ts';
 import {
-  decimal,
   laterThan,
   nonnegativeDecimal,
+  positiveDecimal,
   record,
   symbolPattern,
   validTime,
@@ -30,10 +30,6 @@ const fields = [
   'sessions',
   'referencePrice',
 ];
-function positiveDecimal(value: unknown): value is string {
-  return decimal(value) && !value.startsWith('-') && /[1-9]/.test(value);
-}
-
 export function orderDraft(path: string | undefined, args: string[]) {
   if (!path || args.length) throw new TossError('INPUT_INVALID');
   let input: unknown;

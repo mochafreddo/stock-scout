@@ -39,6 +39,10 @@ export function decimal(value: unknown, maxLength = 30): value is string {
   return typeof value === 'string' && value.length <= maxLength && /^-?\d+(?:\.\d+)?$/.test(value);
 }
 
+export function positiveDecimal(value: unknown): value is string {
+  return decimal(value) && !value.startsWith('-') && /[1-9]/.test(value);
+}
+
 export function nonnegativeDecimal(value: unknown): value is string {
   return decimal(value) && (!value.startsWith('-') || !/[1-9]/.test(value));
 }
