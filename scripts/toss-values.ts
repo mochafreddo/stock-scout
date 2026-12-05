@@ -17,7 +17,7 @@ export function laterThan(left: string, right: string, seconds = 0) {
   return a.padEnd(length, '0') > b.padEnd(length, '0');
 }
 
-export function validTime(value: unknown) {
+export function validTime(value: unknown): value is string {
   if (
     typeof value !== 'string' ||
     !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value) ||

@@ -17,13 +17,7 @@ export function parseSessionInterval(
 ): SessionInterval | 'invalid_time' | 'invalid_interval' {
   if (!record(value)) return 'invalid_time';
   const { startTime, endTime } = value;
-  if (
-    typeof startTime !== 'string' ||
-    typeof endTime !== 'string' ||
-    !validTime(startTime) ||
-    !validTime(endTime)
-  )
-    return 'invalid_time';
+  if (!validTime(startTime) || !validTime(endTime)) return 'invalid_time';
 
   const earliestOpeningDate =
     name === 'dayMarket'

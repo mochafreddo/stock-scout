@@ -446,8 +446,6 @@ test('an offline draft preserves the regular interval from a partial sessions re
   assert.deepEqual(result.out.data[0].regularMarket, interval);
 });
 
-// Regression: ISSUE-001 order draft blocks on a FIFO input
-// Found by qa-loop on 2026-11-20
 test('order draft rejects a FIFO without waiting for a writer', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'stock-scout-draft-fifo-'));
   try {

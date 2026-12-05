@@ -1,7 +1,13 @@
 import { type AccountScope, TossError } from './toss-client.ts';
 import { orderQuery, orderResult } from './toss-orders.ts';
 import { transactionQuery, transactionResult } from './toss-transactions.ts';
-import { decimal, nonnegativeDecimal, record, symbolPattern } from './toss-values.ts';
+import {
+  currencyPattern,
+  decimal,
+  nonnegativeDecimal,
+  record,
+  symbolPattern,
+} from './toss-values.ts';
 
 export function accountQuery(command: AccountScope, firstArg: string | undefined, args: string[]) {
   if (command === 'transactions') {
@@ -23,7 +29,7 @@ export function accountQuery(command: AccountScope, firstArg: string | undefined
     };
   }
   if (command === 'buying-power') {
-    if (!firstArg || !/^[A-Z]{3}$/.test(firstArg) || args.length)
+    if (!firstArg || !currencyPattern.test(firstArg) || args.length)
       throw new TossError('INPUT_INVALID');
     return {
       query: new URLSearchParams({ currency: firstArg }),

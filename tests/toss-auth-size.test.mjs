@@ -307,7 +307,7 @@ for (const source of ['credentials', 'selection'])
         } else {
           const code = source === 'selection' ? 'ACCOUNT_SELECTION_REQUIRED' : 'AUTH_STORAGE';
           assert.equal(result.status, 1);
-          assert.equal(result.stderr, code + '\n');
+          assert.equal(result.stderr, `${code}\n`);
           assert.equal(JSON.parse(result.stdout).error.code, code);
           assert.equal(result.requests.length, 0);
         }

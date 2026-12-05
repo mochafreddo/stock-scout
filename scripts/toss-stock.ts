@@ -1,5 +1,5 @@
 import { type TossClient, TossError } from './toss-client.ts';
-import { decimal, record, symbolPattern } from './toss-values.ts';
+import { currencyPattern, decimal, record, symbolPattern } from './toss-values.ts';
 
 export const securityTypes = new Set([
   'STOCK',
@@ -54,7 +54,7 @@ function stockInfo(row: Record<string, unknown>, choice: StockChoice) {
     typeof row.securityType !== 'string' ||
     typeof row.isCommonShare !== 'boolean' ||
     typeof row.currency !== 'string' ||
-    !/^[A-Z]{3}$/.test(row.currency) ||
+    !currencyPattern.test(row.currency) ||
     !decimal(row.sharesOutstanding)
   )
     return;

@@ -42,29 +42,22 @@ export function priceResult(value: unknown, { symbols }: ReturnType<typeof price
     if (count !== undefined) counts.set(row.symbol, count + 1);
   }
   const { data, omissions } = items<Price>(rows, (row) => {
-    const timestamp =
-      row && typeof row === 'object' && 'timestamp' in row ? row.timestamp : undefined;
+    if (!record(row)) return;
+    const { symbol, lastPrice, currency, timestamp } = row;
     if (
-      !row ||
-      typeof row !== 'object' ||
-      !('symbol' in row) ||
-      typeof row.symbol !== 'string' ||
-      !('lastPrice' in row) ||
-      !('currency' in row) ||
-      counts.get(row.symbol) !== 1 ||
-      !nonnegativeDecimal(row.lastPrice) ||
-      typeof row.currency !== 'string' ||
-      !currencyPattern.test(row.currency) ||
-      (timestamp !== undefined &&
-        timestamp !== null &&
-        (typeof timestamp !== 'string' || !validTime(timestamp)))
+      typeof symbol !== 'string' ||
+      counts.get(symbol) !== 1 ||
+      !nonnegativeDecimal(lastPrice) ||
+      typeof currency !== 'string' ||
+      !currencyPattern.test(currency) ||
+      (timestamp !== undefined && timestamp !== null && !validTime(timestamp))
     )
       return;
-    counts.delete(row.symbol);
+    counts.delete(symbol);
     return {
-      symbol: row.symbol,
-      lastPrice: row.lastPrice,
-      currency: row.currency,
+      symbol,
+      lastPrice,
+      currency,
       ...('timestamp' in row ? { timestamp } : {}),
     };
   });

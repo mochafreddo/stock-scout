@@ -824,10 +824,7 @@ export class TossClient {
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, this.signal]);
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let rejectDeadline: (error: Error) => void = () => {};
-    const deadline = new Promise<never>((_, reject) => {
-      rejectDeadline = reject;
-    });
+    const { promise: deadline, reject: rejectDeadline } = Promise.withResolvers<never>();
     void deadline.catch(() => {});
     const abort = () =>
       rejectDeadline(new TossError(this.signal.aborted ? 'INTERRUPTED' : 'TIMEOUT'));

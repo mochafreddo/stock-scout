@@ -81,7 +81,6 @@ export function orderDraft(path: string | undefined, args: string[]) {
     (isinCode !== null && (typeof isinCode !== 'string' || !isinPattern.test(isinCode))) ||
     !positiveDecimal(side === 'BUY' ? amount : quantity) ||
     !validDate(tradeDate) ||
-    typeof expiresAt !== 'string' ||
     !validTime(expiresAt)
   )
     throw new TossError('INPUT_INVALID');
@@ -127,7 +126,6 @@ export function orderDraft(path: string | undefined, args: string[]) {
       Object.keys(reference).some((key) => !['price', 'currency', 'timestamp'].includes(key)) ||
       !nonnegativeDecimal(reference.price) ||
       reference.currency !== 'USD' ||
-      typeof reference.timestamp !== 'string' ||
       !validTime(reference.timestamp) ||
       laterThan(reference.timestamp, now)
     )

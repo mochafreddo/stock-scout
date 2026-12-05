@@ -250,7 +250,6 @@ function matchesCandlePage(response: CliResponse, before: string | null) {
   if (status !== 'partial') return false;
   if (nextBefore === undefined) return unknown && !hasNext;
   return (
-    typeof nextBefore === 'string' &&
     validTime(nextBefore) &&
     (before === null || !laterThan(nextBefore, before)) &&
     hasNext &&
@@ -278,9 +277,7 @@ export function matchesMarketQuery(response: CliResponse, args: string[]) {
           !nonnegativeDecimal(lastPrice) ||
           typeof currency !== 'string' ||
           !currencyPattern.test(currency) ||
-          (timestamp !== undefined &&
-            timestamp !== null &&
-            (typeof timestamp !== 'string' || !validTime(timestamp)))
+          (timestamp !== undefined && timestamp !== null && !validTime(timestamp))
         )
           return false;
         const [expected] = priceAge(

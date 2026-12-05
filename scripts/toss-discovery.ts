@@ -1,7 +1,8 @@
 import { TossError } from './toss-client.ts';
-import { isinPattern, securityTypes } from './toss-stock.ts';
+import { isinPattern, securityTypes, usMarkets } from './toss-stock.ts';
 import {
   compareNonnegativeDecimals,
+  currencyPattern,
   decimal,
   items,
   nonnegativeDecimal,
@@ -63,7 +64,7 @@ function rankingItem(row: unknown) {
     typeof row.symbol !== 'string' ||
     !symbolPattern.test(row.symbol) ||
     typeof row.currency !== 'string' ||
-    !/^[A-Z]{3}$/.test(row.currency) ||
+    !currencyPattern.test(row.currency) ||
     !nonnegativeDecimal(row.tradingVolume) ||
     !nonnegativeDecimal(row.tradingAmount) ||
     !record(row.price)
@@ -107,8 +108,7 @@ function rankingResult(value: unknown, count: number) {
 }
 
 function tradableQuery(market: string | undefined, args: string[]) {
-  if (!market || !['NYSE', 'NASDAQ', 'AMEX', 'US_ETC'].includes(market))
-    throw new TossError('INPUT_INVALID');
+  if (!market || !usMarkets.has(market)) throw new TossError('INPUT_INVALID');
   const query = new URLSearchParams({ market });
   for (const arg of args) {
     const [key, value, ...extra] = arg.split('=');

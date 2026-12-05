@@ -47,7 +47,6 @@ function isCliResponse(
     !response.data.every(record) ||
     !record(response.source) ||
     response.source.provider !== 'tossinvest' ||
-    typeof response.retrievedAt !== 'string' ||
     !validTime(response.retrievedAt)
   )
     return false;

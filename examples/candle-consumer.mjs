@@ -1,3 +1,4 @@
+import { usMarkets } from '../scripts/toss-stock.ts';
 import {
   compareNonnegativeDecimals,
   decimal,
@@ -142,8 +143,7 @@ const data = rows.map((row) => {
     );
   requireInput(row.source != null, 'daily candle row source required');
   const knownMarket =
-    ['NYSE', 'NASDAQ', 'AMEX', 'US_ETC'].includes(row.source.market) &&
-    row.source.dateTimeZone === 'America/New_York';
+    usMarkets.has(row.source.market) && row.source.dateTimeZone === 'America/New_York';
   requireInput(Array.isArray(row.data), 'CLI data must be an array');
   const bars = row.data.map((bar) => {
     requireInput(

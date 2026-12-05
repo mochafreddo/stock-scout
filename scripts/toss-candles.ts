@@ -142,8 +142,7 @@ export async function queryCandleBatch(
     try {
       const result = await queryCandlePage(client, request);
       const latestTimestamp = result.data[0]?.timestamp ?? null;
-      const tradeDateKnown =
-        result.source.market !== undefined && request.source.dateTimeZone === 'America/New_York';
+      const tradeDateKnown = result.source.market !== undefined;
       data.push({
         symbol: request.symbol,
         status: result.omissions.length ? 'partial' : 'success',
@@ -213,7 +212,6 @@ export function candleResult(value: unknown, { query, date }: ReturnType<typeof 
   const result = items(value.candles, (row) => {
     if (
       !record(row) ||
-      typeof row.timestamp !== 'string' ||
       !validTime(row.timestamp) ||
       (date !== null && !isNewYorkMidnight(row.timestamp)) ||
       !nonnegativeDecimal(row.openPrice) ||
@@ -253,9 +251,7 @@ export function candleResult(value: unknown, { query, date }: ReturnType<typeof 
   if (
     value.nextBefore !== null &&
     value.nextBefore !== undefined &&
-    (typeof value.nextBefore !== 'string' ||
-      !validTime(value.nextBefore) ||
-      (before !== null && laterThan(value.nextBefore, before)))
+    (!validTime(value.nextBefore) || (before !== null && laterThan(value.nextBefore, before)))
   )
     throw new TossError('RESPONSE_INVALID');
   if (value.nextBefore === undefined) result.omissions.push({ reason: 'pagination_unknown' });
