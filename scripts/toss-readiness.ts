@@ -13,10 +13,7 @@ export function classifyReadiness(token: unknown, reasons: string[]) {
     return reasons.length ? 'blocked' : 'ready';
 }
 
-export function validReadinessWait(
-  reasons: string[],
-  milliseconds: unknown,
-): milliseconds is number {
+export function validReadinessWait(reasons: string[], milliseconds: unknown): boolean {
   return (
     reasons.length === 1 &&
     reasons[0] === 'WAIT_REQUIRED' &&
