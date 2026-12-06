@@ -247,6 +247,19 @@ test('a readiness retry uses the same start budget and deadline as other market 
   assert.equal(blockedRetry.stage, 'readiness');
   assert.deepEqual(blockedRetry.response, timedWait);
   time += blockedRetry.response.data[0].retryAfterMs;
+  const reasons = ['LOCK_PRESENT', 'WAIT_REQUIRED', 'LOCK_PRESENT'];
+  const combined = envelope(
+    'local:readiness',
+    [{ readiness: 'blocked', token: 'expired', reasons }],
+    { status: 'error', error: { code: 'LOCK_PRESENT' } },
+  );
+  writeFileSync(options.launcher, `#!/bin/sh\necho '${JSON.stringify(combined)}'; exit 1\n`);
+  assert.deepEqual(await price(run.url), { stage: 'readiness', exitCode: 1, response: combined });
+  writeFileSync(options.launcher, `#!/bin/sh\necho '${JSON.stringify(combined)}'; exit 0\n`);
+  assert.deepEqual(await price(run.url), {
+    stage: 'readiness',
+    error: { code: 'CLI_RESULT_UNAVAILABLE' },
+  });
   writeFileSync(
     options.launcher,
     program.replace('readiness) echo', 'readiness) mv "$0" "$0.saved"; echo'),

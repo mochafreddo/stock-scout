@@ -21,6 +21,7 @@ import {
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { readBoundedUtf8 } from './read-bounded.ts';
 import { accountCursorPayload } from './toss-account-pagination.ts';
+import { classifyReadiness, validReadinessWait } from './toss-readiness.ts';
 
 const STORAGE_BYTES = 16384;
 const TERMINAL_ERRORS = [
@@ -121,13 +122,14 @@ export function readinessResult(
 ) {
   const failed = 'code' in observation;
   const reasons = failed ? [observation.code] : observation.reasons;
-  let readiness = reasons.length ? 'blocked' : 'ready';
-  if (failed && observation.code !== 'AUTH_STATE_TRANSITION_REQUIRED') readiness = 'unavailable';
+  const token = failed ? 'unknown' : observation.token;
+  const readiness = classifyReadiness(token, reasons);
+  if (!readiness) throw new Error('Invalid readiness observation');
   return {
     data: [
       {
         readiness,
-        token: failed ? 'unknown' : observation.token,
+        token,
         reasons,
         ...(failed && observation.clockCause ? { clockCause: observation.clockCause } : {}),
         ...(!failed && observation.retryAfterMs !== undefined
@@ -363,14 +365,11 @@ class SharedRequestCoordinator {
     for (const name of ['client.lock', 'issuance.lock', 'account.lock'])
       if (lockPresent(join(this.directory, name))) locked = true;
     if (locked) reasons.push('LOCK_PRESENT');
-    const retryAfterMs =
-      reasons.length === 1 && remainingNs > 0n
-        ? Number((remainingNs + 999999n) / 1000000n)
-        : undefined;
+    const retryAfterMs = Number((remainingNs + 999999n) / 1000000n);
     return {
       token: tokenStatus(state.token),
       reasons,
-      ...(Number.isSafeInteger(retryAfterMs) ? { retryAfterMs } : {}),
+      ...(validReadinessWait(reasons, retryAfterMs) ? { retryAfterMs } : {}),
     };
   }
   withTokenIssuance(operation: () => Promise<string>) {

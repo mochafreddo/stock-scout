@@ -1,5 +1,6 @@
 import { type ChildProcess, execFile } from 'node:child_process';
 import { type CliResponse, matchesListingChoices, matchesMarketQuery } from './dot-mcp-tools.ts';
+import { classifyReadiness, validReadinessWait } from './toss-readiness.ts';
 import { record, validTime } from './toss-values.ts';
 
 class CliOutputLimit extends Error {}
@@ -76,35 +77,12 @@ function readinessState({ source, data, error }: CliResponse, exitCode: number) 
     !row.reasons.every(nonempty)
   )
     return;
-  const observedToken = ['missing', 'expired', 'refresh_required', 'valid'].some(
-    (v) => v === row.token,
-  );
-  const { reasons, readiness, retryAfterMs } = row;
-  if (
-    retryAfterMs !== undefined &&
-    (typeof retryAfterMs !== 'number' ||
-      !Number.isSafeInteger(retryAfterMs) ||
-      retryAfterMs <= 0 ||
-      reasons.length !== 1 ||
-      reasons[0] !== 'WAIT_REQUIRED')
-  )
-    return;
-  if (exitCode === 0 && readiness === 'ready' && observedToken && !reasons.length) return readiness;
-  if (exitCode !== 1 || !reasons.length || !record(error) || reasons[0] !== error.code) return;
-  const observedReasons = ['AUTH_ISSUANCE_UNKNOWN', 'WAIT_REQUIRED', 'LOCK_PRESENT'];
-  if (
-    row.token === 'unknown' &&
-    reasons.length === 1 &&
-    !observedReasons.includes(reasons[0]) &&
-    readiness === (error.code === 'AUTH_STATE_TRANSITION_REQUIRED' ? 'blocked' : 'unavailable')
-  )
-    return readiness;
-  if (
-    observedToken &&
-    readiness === 'blocked' &&
-    reasons.every((reason) => observedReasons.includes(reason))
-  )
-    return readiness;
+  const { reasons, retryAfterMs } = row;
+  if (retryAfterMs !== undefined && !validReadinessWait(reasons, retryAfterMs)) return;
+  const readiness = classifyReadiness(row.token, reasons);
+  if (!readiness || row.readiness !== readiness) return;
+  if (readiness === 'ready') return exitCode === 0 ? readiness : undefined;
+  if (exitCode === 1 && record(error) && error.code === reasons[0]) return readiness;
 }
 
 function queryResult(payload: object, isError: boolean) {
