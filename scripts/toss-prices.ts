@@ -12,30 +12,25 @@ import {
 
 type Price = { symbol: string; lastPrice: string; currency: string; timestamp?: string | null };
 
-export function priceQuery(symbols: string | undefined, args: string[]) {
-  if (
-    !symbols ||
-    symbols.split(',').length > 200 ||
-    !symbols.split(',').every((symbol) => symbolPattern.test(symbol))
-  )
+export function priceQuery(rawSymbols: string | undefined, args: string[]) {
+  if (!rawSymbols) throw new TossError('INPUT_INVALID');
+  const symbols = rawSymbols.split(',');
+  if (symbols.length > 200 || !symbols.every((symbol) => symbolPattern.test(symbol)))
     throw new TossError('INPUT_INVALID');
   let staleAfterSeconds = 900;
   if (args.length) {
-    if (
-      args.length !== 1 ||
-      !/^staleAfterSeconds=(?:0|[1-9]\d*)$/.test(args[0]) ||
-      !Number.isSafeInteger(Number(args[0].slice('staleAfterSeconds='.length)))
-    )
-      throw new TossError('INPUT_INVALID');
-    staleAfterSeconds = Number(args[0].slice('staleAfterSeconds='.length));
+    const match = /^staleAfterSeconds=(0|[1-9]\d*)$/.exec(args[0]);
+    if (args.length !== 1 || !match) throw new TossError('INPUT_INVALID');
+    staleAfterSeconds = Number(match[1]);
+    if (!Number.isSafeInteger(staleAfterSeconds)) throw new TossError('INPUT_INVALID');
   }
-  return { query: new URLSearchParams({ symbols }), symbols, staleAfterSeconds };
+  return { query: new URLSearchParams({ symbols: rawSymbols }), symbols, staleAfterSeconds };
 }
 
 export function priceResult(value: unknown, { symbols }: ReturnType<typeof priceQuery>) {
   if (!Array.isArray(value)) throw new TossError('RESPONSE_INVALID');
   const rows: unknown[] = value;
-  const counts = new Map(symbols.split(',').map((symbol) => [symbol, 0]));
+  const counts = new Map(symbols.map((symbol) => [symbol, 0]));
   for (const row of rows) {
     if (!record(row) || typeof row.symbol !== 'string') continue;
     const count = counts.get(row.symbol);
@@ -67,39 +62,30 @@ export function priceResult(value: unknown, { symbols }: ReturnType<typeof price
   return { data, omissions: [...omissions, ...missing] };
 }
 export function priceAge(
-  data: ReturnType<typeof priceResult>['data'],
-  { staleAfterSeconds }: ReturnType<typeof priceQuery>,
+  timestamp: Price['timestamp'],
+  thresholdSeconds: number,
   retrievedAt: string,
 ) {
-  return data.map((row) => {
-    const { timestamp } = row;
-    if (timestamp === undefined || timestamp === null || laterThan(timestamp, retrievedAt))
-      return {
-        ...row,
-        priceAge: {
-          seconds: null,
-          thresholdSeconds: staleAfterSeconds,
-          exceedsThreshold: null,
-          unavailableReason:
-            timestamp === undefined
-              ? 'timestamp_missing'
-              : timestamp === null
-                ? 'timestamp_null'
-                : 'timestamp_future',
-        },
-      };
-    const fraction = (value: string) => Number(`0.${/\.(\d+)/.exec(value)?.[1] ?? '0'}`);
-    const seconds =
-      (wholeSecondMillis(retrievedAt) - wholeSecondMillis(timestamp)) / 1000 +
-      fraction(retrievedAt) -
-      fraction(timestamp);
+  if (timestamp === undefined || timestamp === null || laterThan(timestamp, retrievedAt))
     return {
-      ...row,
-      priceAge: {
-        seconds,
-        thresholdSeconds: staleAfterSeconds,
-        exceedsThreshold: laterThan(retrievedAt, timestamp, staleAfterSeconds),
-      },
+      seconds: null,
+      thresholdSeconds,
+      exceedsThreshold: null,
+      unavailableReason:
+        timestamp === undefined
+          ? 'timestamp_missing'
+          : timestamp === null
+            ? 'timestamp_null'
+            : 'timestamp_future',
     };
-  });
+  const fraction = (value: string) => Number(`0.${/\.(\d+)/.exec(value)?.[1] ?? '0'}`);
+  const seconds =
+    (wholeSecondMillis(retrievedAt) - wholeSecondMillis(timestamp)) / 1000 +
+    fraction(retrievedAt) -
+    fraction(timestamp);
+  return {
+    seconds,
+    thresholdSeconds,
+    exceedsThreshold: laterThan(retrievedAt, timestamp, thresholdSeconds),
+  };
 }

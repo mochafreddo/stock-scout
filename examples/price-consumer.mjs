@@ -46,13 +46,14 @@ const prices = query.data.map((row) => {
       (row.timestamp === undefined || row.timestamp === null || validTime(row.timestamp)),
     'Expected the query threshold and a valid source timestamp',
   );
-  const [price] = priceAge([row], { staleAfterSeconds: threshold }, asOf);
+  const age = priceAge(row.timestamp, threshold, asOf);
   return {
-    ...price,
+    ...row,
+    priceAge: age,
     classification:
-      price.priceAge.exceedsThreshold === null
+      age.exceedsThreshold === null
         ? 'timestamp_unknown'
-        : price.priceAge.exceedsThreshold
+        : age.exceedsThreshold
           ? 'reference_price'
           : 'within_threshold',
   };

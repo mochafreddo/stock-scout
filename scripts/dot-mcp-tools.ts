@@ -269,7 +269,7 @@ export function matchesMarketQuery(response: CliResponse, args: string[]) {
       if (source.endpoint !== '/api/v1/prices') return false;
       if (!data.length) return status !== 'partial';
       const request = priceQuery(target, args.slice(2));
-      const remaining = new Set(request.symbols.split(','));
+      const remaining = new Set(request.symbols);
       for (const { symbol, lastPrice, currency, timestamp, priceAge: reportedAge } of data) {
         if (
           typeof symbol !== 'string' ||
@@ -280,12 +280,13 @@ export function matchesMarketQuery(response: CliResponse, args: string[]) {
           (timestamp !== undefined && timestamp !== null && !validTime(timestamp))
         )
           return false;
-        const [expected] = priceAge(
-          [{ symbol, lastPrice, currency, timestamp }],
-          request,
-          response.retrievedAt,
-        );
-        if (!isDeepStrictEqual(reportedAge, expected.priceAge)) return false;
+        if (
+          !isDeepStrictEqual(
+            reportedAge,
+            priceAge(timestamp, request.staleAfterSeconds, response.retrievedAt),
+          )
+        )
+          return false;
       }
       for (const { reason, symbol } of omissions) {
         if (reason === 'missing_item' && (typeof symbol !== 'string' || !remaining.delete(symbol)))

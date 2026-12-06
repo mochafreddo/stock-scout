@@ -243,8 +243,11 @@ try {
       return stockResult(await read(request.query), request.symbol, request.market, request.isin);
     }
     if (command === 'prices') {
-      const priceRequest = priceQuery(symbols, rest);
-      return { ...priceResult(await read(priceRequest.query), priceRequest), priceRequest };
+      const request = priceQuery(symbols, rest);
+      return {
+        ...priceResult(await read(request.query), request),
+        staleAfterSeconds: request.staleAfterSeconds,
+      };
     }
     throw new TossError('INPUT_INVALID');
   }
@@ -274,7 +277,12 @@ try {
       {
         status,
         data:
-          'priceRequest' in result ? priceAge(result.data, result.priceRequest, retrievedAt) : data,
+          'staleAfterSeconds' in result
+            ? result.data.map((row) => ({
+                ...row,
+                priceAge: priceAge(row.timestamp, result.staleAfterSeconds, retrievedAt),
+              }))
+            : data,
         omissions,
         ...('error' in result ? { error: result.error } : {}),
         ...('page' in result ? { page: result.page } : {}),

@@ -66,12 +66,10 @@ function contains(json: string, values: Set<string>) {
   return false;
 }
 function accountId(value: unknown): value is string {
-  return (
-    typeof value === 'string' &&
-    /^(?:-[1-9]\d{0,18}|0|[1-9]\d{0,18})$/.test(value) &&
-    BigInt(value) >= -9223372036854775808n &&
-    BigInt(value) <= 9223372036854775807n
-  );
+  if (typeof value !== 'string' || !/^(?:-[1-9]\d{0,18}|0|[1-9]\d{0,18})$/.test(value))
+    return false;
+  const id = BigInt(value);
+  return id >= -9223372036854775808n && id <= 9223372036854775807n;
 }
 function accountSelection(value: unknown): AccountSelection {
   if (
@@ -742,13 +740,14 @@ export class TossClient {
       )
     )
       throw new TossError('RESPONSE_INVALID');
+    let matches = 0;
     for (const row of accounts) {
       this.secrets.add(row.accountNo);
       this.accountIdentifiers.add(row.accountSeq);
+      if (row.accountSeq === account.accountSeq) matches++;
     }
-    const matches = accounts.filter((row) => row.accountSeq === account.accountSeq);
-    if (!matches.length) throw new TossError('ACCOUNT_SELECTION_REQUIRED');
-    if (matches.length !== 1) throw new TossError('RESPONSE_INVALID');
+    if (matches === 0) throw new TossError('ACCOUNT_SELECTION_REQUIRED');
+    if (matches !== 1) throw new TossError('RESPONSE_INVALID');
     const result = parse(await this.request(`${endpoint}?${query}`, account.accountSeq));
     const cursor = result.page?.nextCursor;
     if (typeof cursor !== 'string') return result;

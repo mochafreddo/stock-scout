@@ -12,8 +12,8 @@ const priceRow = {
   priceAge: { thresholdSeconds: 900 },
 };
 
-function runConsumer(input) {
-  return spawnSync(process.execPath, ['examples/price-consumer.mjs', reportAsOf], {
+function runConsumer(input, args = [reportAsOf]) {
+  return spawnSync(process.execPath, ['examples/price-consumer.mjs', ...args], {
     input,
     encoding: 'utf8',
     timeout: 10000,
@@ -136,12 +136,7 @@ test('consumer rejects an invalid report instant and a failed query', () => {
     [['not-a-time'], '{}'],
     [[reportAsOf], '{"version":1,"status":"error","data":[]}'],
   ]) {
-    const result = spawnSync(process.execPath, ['examples/price-consumer.mjs', ...args], {
-      input,
-      encoding: 'utf8',
-      timeout: 10000,
-      env: { PATH: process.env.PATH },
-    });
+    const result = runConsumer(input, args);
     assert.equal(result.status, 1);
     assert.equal(result.stdout, '');
     if (args[0] === reportAsOf)

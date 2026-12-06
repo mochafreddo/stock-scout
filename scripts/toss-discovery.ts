@@ -129,6 +129,8 @@ function tradableQuery(market: string | undefined, args: string[]) {
 }
 function tradableResult(value: unknown, query: URLSearchParams) {
   if (!Array.isArray(value)) throw new TossError('RESPONSE_INVALID');
+  const requestedType = query.get('securityType');
+  const requestedCommonShare = query.get('commonShare');
   return items(value, (row) => {
     if (!record(row)) return;
     const { symbol, name, securityType, isCommonShare, isinCode } = row;
@@ -142,8 +144,8 @@ function tradableResult(value: unknown, query: URLSearchParams) {
       typeof isCommonShare !== 'boolean' ||
       typeof isinCode !== 'string' ||
       (isinCode !== '' && !isinPattern.test(isinCode)) ||
-      (query.has('securityType') && securityType !== query.get('securityType')) ||
-      (query.has('commonShare') && String(isCommonShare) !== query.get('commonShare'))
+      (requestedType !== null && securityType !== requestedType) ||
+      (requestedCommonShare !== null && String(isCommonShare) !== requestedCommonShare)
     )
       return;
     return { symbol, name, securityType, isCommonShare, isinCode };
