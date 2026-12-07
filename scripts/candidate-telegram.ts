@@ -12,21 +12,10 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
-import type { candidateReport } from './candidate-report.ts';
+import type { enrichEarnings } from './candidate-earnings.ts';
 import { record } from './toss-values.ts';
 
-type BaseReport = ReturnType<typeof candidateReport>;
-type Report = Omit<BaseReport, 'candidates'> & {
-  reason?: string;
-  candidates: (BaseReport['candidates'][number] & {
-    earnings?: {
-      status: 'inside' | 'outside' | 'unknown';
-      reason: string;
-      when: string | null;
-      sources: string[];
-    };
-  })[];
-};
+type Report = Awaited<ReturnType<typeof enrichEarnings>> & { reason?: string };
 type Outcome = 'accepted' | 'rejected' | 'unknown';
 
 function privateStateDirectory(directory: string) {
@@ -98,20 +87,16 @@ function message(report: Report) {
     lines.push(
       '',
       `${candidate.rank}위 ${symbol} · ${short(candidate.name, 100)}`,
-      `주봉 수정 종가 2회 연속 상승 · ${candidate.closes.join(' → ')} ${candidate.currency}`,
+      `주봉 수정 종가 2회 연속 상승 · ${candidate.closes.join(' → ')} ${short(candidate.currency, 16)}`,
       `일봉 조회 ${short(candidate.retrievedAt, 80)}`,
     );
-    if (earnings) {
-      const label = { inside: '구간 내 확인', outside: '구간 밖 확인', unknown: '미확인' }[
-        earnings.status
-      ];
-      lines.push(
-        `실적 발표 ${label}${earnings.when ? ` · ${short(earnings.when, 100)}` : ''} · ${short(earnings.reason, 120)}`,
-      );
-      for (const url of earnings.sources) sources.push(`${symbol} 근거 ${url}`);
-    } else {
-      lines.push('실적 발표 미확인');
-    }
+    const label = { inside: '구간 내 확인', outside: '구간 밖 확인', unknown: '미확인' }[
+      earnings.status
+    ];
+    lines.push(
+      `실적 발표 ${label}${earnings.when ? ` · ${short(earnings.when, 100)}` : ''} · ${short(earnings.reason, 120)}`,
+    );
+    for (const url of earnings.sources) sources.push(`${symbol} 근거 ${url}`);
   }
   let text = lines.join('\n');
   let omitted = 0;

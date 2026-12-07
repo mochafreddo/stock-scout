@@ -41,7 +41,7 @@ function fixture(t) {
             const price = String((week+1)*10);
             bars.push({timestamp:'2026-11-'+String(d).padStart(2,'0')+'T00:00:00-05:00',
               openPrice:price, closePrice:price, lowPrice:price, highPrice:price, volume:'1',
-              currency:'USD', completion:'unknown', inProgress:'unknown'});
+              currency:process.env.CURRENCY ?? 'USD', completion:'unknown', inProgress:'unknown'});
           }
         }
         data = [{symbol:'UP', status:'success', data:bars.reverse(), source:{symbol:'UP',market:'NYSE',interval:'1d', adjusted:true},
@@ -134,7 +134,6 @@ function fixture(t) {
   return {
     run,
     state,
-    market,
     requests: () => readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse),
   };
 }
@@ -249,6 +248,15 @@ test('private message distinguishes an empty evaluation from partial coverage an
     '미확인',
   ])
     assert.ok(text.includes(term), term);
+  assert.ok(text.length <= 4096);
+});
+
+test('a long provider currency keeps the private candidate message within the Telegram limit', async (t) => {
+  const f = fixture(t);
+  await f.run({ MARKET: 'candidates', CURRENCY: 'USD'.repeat(1500) });
+  const text = f.requests()[0].body.text;
+  assert.match(text, /10 → 20 → 30 USD/);
+  assert.match(text, /실적 발표 미확인/);
   assert.ok(text.length <= 4096);
 });
 
