@@ -26,14 +26,23 @@ function fixture(t) {
     const scenario = process.env.MARKET;
     let data = [{today}], source = {provider:'tossinvest'}, omissions = [];
     if (scenario === 'closed') today.regularMarket = null;
-    if (scenario === 'empty' || scenario === 'candidates') {
+    if (['empty','candidates','timestamp'].includes(scenario)) {
       if (command === 'sessions')
         today.regularMarket = {startTime:date+'T09:30:00-05:00', endTime:date+'T16:00:00-05:00'};
       if (command === 'rankings') {
-        data = scenario === 'empty' ? [] : [{rank:1, symbol:'UP'}, {rank:2, symbol:'HOLD'}];
-        source.rankedAt = scenario === 'empty' ? null : '2026-11-27T11:50:00Z';
+        if (scenario === 'timestamp') {
+          data = Array.from({length:20}, (_,i) => ({rank:i+1, symbol:'ETF'+i}));
+          omissions = [{reason:'ranked_at_missing'}];
+        } else if (scenario === 'empty') {
+          data = [];
+          source.rankedAt = null;
+        } else {
+          data = [{rank:1, symbol:'UP'}, {rank:2, symbol:'GAP'}, {rank:3, symbol:'HOLD'}];
+          source.rankedAt = '2026-11-27T11:50:00Z';
+          omissions = [{reason:'fewer_than_requested'}];
+        }
       }
-      if (command === 'stock') data = [{ symbol:date, name:date, securityType:'STOCK', market:'NYSE', isinCode:null, status:'ACTIVE' }];
+      if (command === 'stock') data = [{ symbol:date, name:date, securityType:scenario === 'timestamp' ? 'ETF' : 'STOCK', market:'NYSE', isinCode:null, status:'ACTIVE' }];
       if (command === 'candles-batch') {
         const bars = [];
         for (const [week, friday] of [6,13,20].entries()) {
@@ -45,10 +54,15 @@ function fixture(t) {
           }
         }
         data = [{symbol:'UP', status:'success', data:bars.reverse(), source:{symbol:'UP',market:'NYSE',interval:'1d', adjusted:true},
-          retrievedAt:'2026-11-27T11:54:00Z', omissions:[]}, {symbol:'HOLD', status:'not_queried',reason:'REQUEST_LIMIT'}];
+          retrievedAt:'2026-11-27T11:54:00Z', omissions:[], page:{nextBefore:null}},
+          {symbol:'GAP', status:'success', data:bars.slice(1), source:{symbol:'GAP',market:'NYSE',interval:'1d', adjusted:true},
+            retrievedAt:'2026-11-27T11:54:00Z', omissions:[], page:{nextBefore:null}},
+          {symbol:'HOLD', status:'not_queried',reason:'REQUEST_LIMIT'}];
       }
     }
-    console.log(JSON.stringify({ version: 1, status: 'success', data, omissions, source, retrievedAt:'2026-11-27T11:55:00Z' }));
+    const partial = omissions.length > 0 || (command === 'candles-batch' && data.some(item => item.status === 'not_queried'));
+    console.log(JSON.stringify({ version: 1, status: partial ? 'partial' : 'success', data, omissions, source, retrievedAt:'2026-11-27T11:55:00Z' }));
+    process.exitCode = partial ? 2 : 0;
   `,
   );
   writeFileSync(
@@ -235,6 +249,13 @@ test('private message distinguishes an empty evaluation from partial coverage an
   const partialReport = await partial.run({ MARKET: 'candidates' });
   assert.equal(partialReport.report.candidates[0]?.symbol, 'UP');
   const text = partial.requests()[0].body.text;
+  assert.equal(partialReport.code, 2);
+  assert.match(text, /순위 자료 3\/20/);
+  assert.match(text, /뉴욕 주봉 마감 거래일 2026-11-06 · 2026-11-13 · 2026-11-20/);
+  assert.match(text, /UP 15\/15/);
+  assert.match(text, /GAP 14\/15/);
+  assert.match(text, /HOLD 0\/15/);
+  assert.doesNotMatch(text, /순위 누락 항목/);
   for (const term of [
     'UP',
     '주봉',
@@ -249,6 +270,15 @@ test('private message distinguishes an empty evaluation from partial coverage an
   ])
     assert.ok(text.includes(term), term);
   assert.ok(text.length <= 4096);
+});
+
+test('a missing ranking timestamp keeps full ranking coverage visible', async (t) => {
+  const f = fixture(t);
+  await f.run({ MARKET: 'timestamp' });
+  const text = f.requests()[0].body.text;
+  assert.match(text, /순위 자료 20\/20/);
+  assert.match(text, /순위 집계 미확인/);
+  assert.doesNotMatch(text, /순위 누락|일부 평가 보류/);
 });
 
 test('a long provider currency keeps the private candidate message within the Telegram limit', async (t) => {

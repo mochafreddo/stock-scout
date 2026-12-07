@@ -113,6 +113,7 @@ type CandleCoverage = {
   olderPages: 'yes' | 'no' | 'unknown';
   required: number;
   secured: number;
+  providerFinality: { date: string; completion: unknown; inProgress: unknown }[];
   omissions: Row[];
 };
 
@@ -133,6 +134,7 @@ function evaluateBars(
     olderPages: 'unknown',
     required: required.length,
     secured: 0,
+    providerFinality: [],
     omissions: Array.isArray(item?.omissions) ? item.omissions.filter(record) : [],
   };
   coverage.push(observation);
@@ -166,6 +168,11 @@ function evaluateBars(
     if (!record(row) || !validTime(row.timestamp)) return hold('INVALID_BAR');
     const date = newYork.format(new Date(row.timestamp));
     if (!required.includes(date)) continue;
+    observation.providerFinality.push({
+      date,
+      completion: row.completion,
+      inProgress: row.inProgress,
+    });
     const scheduled = sessions.get(date);
     if (!scheduled || laterThan(scheduled.endTime, retrievedAt)) {
       unclosedDates.add(date);
@@ -222,6 +229,7 @@ export function candidateReport(reportAt: string) {
     candidates: [] as Candidate[],
     held: [] as Held[],
     rankingOmissions: [] as Row[],
+    rankingUsableCount: 0,
     evaluatedCount: 0,
     candleCoverage: [] as CandleCoverage[],
   };
@@ -287,6 +295,7 @@ export function candidateReport(reportAt: string) {
     return { ...report, status: 'deferred', reason: rankings.error ?? 'RANKINGS_UNAVAILABLE' };
   report.rankedAt = validTime(rankings.source.rankedAt) ? rankings.source.rankedAt : null;
   report.rankingOmissions = rankings.omissions;
+  report.rankingUsableCount = rankings.data.length;
   const eligible: Listing[] = [];
   const seen = new Set<string>();
   const duplicates = new Set<string>();

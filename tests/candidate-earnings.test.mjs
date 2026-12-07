@@ -100,9 +100,9 @@ function sources(notices) {
     recent.accessionNumber.push(f.accession);
     recent.acceptanceDateTime.push('2026-11-' + String(24 + i).padStart(2, '0') + 'T20:00:00.000Z');
     pages[f.url] =
-      '<DOCUMENT>\n<TYPE>8-K\n<FILENAME>current.htm\n<TEXT><html>See exhibit.</html></TEXT>\n</DOCUMENT>\n<DOCUMENT>\n<TYPE>EX-99.1\n<FILENAME>results.htm\n<TEXT><html><p>' +
+      '<DOCUMENT>\n<TYPE>8-K\n<FILENAME>current.htm\n<TEXT><html>See exhibit.</html></TEXT>\n</DOCUMENT>\n<DOCUMENT>\n<TYPE>EX-99.1\n<FILENAME>results.htm\n<TEXT><html><body>' +
       notice +
-      '</p></html></TEXT>\n</DOCUMENT>';
+      '</body></html></TEXT>\n</DOCUMENT>';
   }
   return pages;
 }
@@ -158,6 +158,39 @@ const release = 'Example Industries will release its third quarter 2026 financia
 const initial =
   release +
   'at 1:00 p.m. Eastern Time on Friday, November 27, 2026. The conference call begins at 2:00 p.m. Eastern Time.';
+test('an EDGAR exhibit can establish a release alongside a title, call notice and company description', (t) => {
+  const exhibit = [
+    '<h1>Third Quarter Results Announcement</h1>',
+    '<p>Example <strong>Industries</strong> will release its third quarter 2026 financial results at 1:00 p.m. Eastern Time on Friday, November 27, 2026.</p>',
+    '<p>The conference call begins at 2:00 p.m. Eastern Time.</p>',
+    '<p>About Example Industries</p><p>The company supplies equipment for manufacturers.</p>',
+  ].join('\n');
+  assert.equal(run(t, sources([exhibit])).report.candidates[0].earnings.status, 'inside');
+  for (const qualified of [
+    '<p>Subject to approval by the board.</p>' + exhibit,
+    exhibit + '<p>This date is no longer valid.</p>',
+  ])
+    assert.equal(run(t, sources([qualified])).report.candidates[0].earnings.status, 'unknown');
+});
+test('a release must be an unconditional statement by the exact issuer and still valid', (t) => {
+  const changed =
+    'Example Industries has rescheduled the release of its third quarter 2026 financial results from 1:00 p.m. Eastern Time on Friday, November 27, 2026 to 2:00 p.m. Eastern Time on Friday, November 27, 2026.';
+  for (const notices of [
+    ['New ' + initial],
+    [initial, 'New ' + changed],
+    ['If the audit finishes, ' + initial],
+    [initial.replace('2026. The conference', '2026, subject to board approval. The conference')],
+    [initial + ' This date is no longer valid.'],
+    [initial, 'This date is no longer valid.'],
+    [initial, changed + ' This schedule is conditional on audit approval.'],
+  ]) {
+    assert.equal(
+      run(t, sources(notices)).report.candidates[0].earnings.status,
+      'unknown',
+      notices.join(' '),
+    );
+  }
+});
 test('a verified issuer announcement at the actual early close is inside; only finalists enter discovery', (t) => {
   const { report, calls } = run(t, sources([initial]), {
     symbols: ['ONE', 'TWO', 'THREE', 'FOUR'],

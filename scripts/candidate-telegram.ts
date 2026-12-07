@@ -64,21 +64,28 @@ function message(report: Report) {
     return lines.join('\n');
   }
   lines.push(
+    `순위 자료 ${report.rankingUsableCount}/20행 사용 가능`,
     `순위 집계 ${short(report.rankedAt ?? '미확인', 80)}`,
-    `주봉 마감 거래일 ${report.weeks.map((week) => week.at(-1)).join(' · ')}`,
+    `뉴욕 주봉 마감 거래일 ${report.weeks.map((week) => week.at(-1)).join(' · ')}`,
     `실적 확인 구간 종료 ${short(report.nextRegularClose ?? '미확인', 80)}`,
   );
-  if (report.held.length || report.rankingOmissions.length) {
+  const partialCoverage =
+    report.held.length > 0 ||
+    report.rankingOmissions.some(({ reason }) => reason !== 'ranked_at_missing');
+  if (partialCoverage) {
     lines.push(
-      `일부 평가 보류 · 평가 ${report.evaluatedCount}종목, 보류 ${report.held.length}종목, 순위 누락 항목 ${report.rankingOmissions.length}개`,
+      `일부 평가 보류 · 평가 ${report.evaluatedCount}종목, 보류 ${report.held.length}종목`,
     );
   }
   if (!report.candidates.length) {
-    lines.push(
-      report.held.length || report.rankingOmissions.length
-        ? '평가 완료 범위에서 통과 종목 없음'
-        : '통과 종목 없음',
-    );
+    lines.push(partialCoverage ? '평가 완료 범위에서 통과 종목 없음' : '통과 종목 없음');
+  }
+  if (report.candleCoverage.length) {
+    lines.push('판단 대상 3주 일봉 확보');
+    for (const { symbol, secured, required, olderPages } of report.candleCoverage) {
+      const page = { yes: '있음', no: '없음', unknown: '미확인' }[olderPages];
+      lines.push(`${short(symbol, 24)} ${secured}/${required} · 과거 페이지 ${page}`);
+    }
   }
   const sources: string[] = [];
   for (const candidate of report.candidates) {

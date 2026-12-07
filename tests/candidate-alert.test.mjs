@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { readRequests, fixture as tossFixture } from './toss-cli-helper.mjs';
 
 const alert = new URL('../scripts/candidate-alert.ts', import.meta.url);
 const friday = '2026-11-27T21:00:00+09:00';
@@ -47,6 +48,40 @@ test('21:00 KST maps to the requested New York date and an explicit closed day s
   assert.equal(out.report.status, 'closed');
   assert.equal(out.report.tradeDate, '2026-11-26');
   assert.deepEqual(out.calls, [['sessions', '2026-11-26']]);
+});
+
+test('the alert consumes a partial closed-day calendar from the real Toss CLI', (t) => {
+  const f = tossFixture();
+  t.after(f.close);
+  const at = '2026-11-26T21:00:00+09:00';
+  const date = '2026-11-26';
+  const today = { date, dayMarket: null, preMarket: null, regularMarket: null, afterMarket: null };
+  const result = spawnSync(process.execPath, [alert.pathname, '--at', at], {
+    encoding: 'utf8',
+    env: {
+      PATH: process.env.PATH,
+      TOSS_STATE_DIR: f.directory,
+      NODE_OPTIONS: '--import=' + new URL('./toss-http-mock.mjs', import.meta.url).href,
+      TEST_STEPS: JSON.stringify([
+        { path: '/api/v1/market-calendar/US', body: { result: { today } } },
+      ]),
+      TEST_TRACE: f.trace,
+      TEST_CLI_TRACE: f.cliTrace,
+    },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).status, 'closed');
+  assert.deepEqual(readRequests(f.cliTrace), [
+    ['--at', at],
+    ['sessions', date],
+  ]);
+  assert.deepEqual(
+    readRequests(f.trace).map(({ method, path, query }) => [method, path, query]),
+    [
+      ['POST', '/oauth2/token', ''],
+      ['GET', '/api/v1/market-calendar/US', '?date=' + date],
+    ],
+  );
 });
 
 function marketAnswer([command, target, ...options], fixture) {
@@ -221,8 +256,17 @@ test('at the shortened Friday close the current week qualifies only for bars ret
   ]);
   assert.equal(before.report.held[0].reason, 'UNCLOSED_AT_RETRIEVAL');
   assert.deepEqual(before.report.held[0].unclosedDates, ['2026-11-27']);
+  const observed = { date: '2026-11-27', completion: 'unknown', inProgress: 'unknown' };
+  assert.deepEqual(
+    before.report.candleCoverage[0].providerFinality.find((row) => row.date === observed.date),
+    observed,
+  );
   assert.deepEqual(before.report.candidates, []);
   const closed = run(t, at, marketAnswer, { symbols: ['UP'], retrievedAt: at });
+  assert.deepEqual(
+    closed.report.candleCoverage[0].providerFinality.find((row) => row.date === observed.date),
+    observed,
+  );
   assert.deepEqual(
     closed.report.candidates.map((c) => c.symbol),
     ['UP'],

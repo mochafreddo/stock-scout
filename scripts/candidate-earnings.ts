@@ -81,10 +81,10 @@ const period = '(?:first|second|third|fourth) quarter (?:19|20)\\d\\d';
 const dateText =
   '(?:(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday),? )?([A-Za-z]+) (\\d{1,2}), (\\d{4})';
 const precise = new RegExp(
-  '^at (\\d{1,2}):(\\d{2}) ([ap])\\.?m\\.? Eastern Time on ' + dateText + '(?=\\.(?:\\s|$)|$)',
+  '^at (\\d{1,2}):(\\d{2}) ([ap])\\.?m\\.? Eastern Time on ' + dateText + '\\.?$',
   'i',
 );
-const dayOnly = new RegExp('^on ' + dateText + '(?=\\.(?:\\s|$)|$)', 'i');
+const dayOnly = new RegExp('^on ' + dateText + '\\.?$', 'i');
 
 function releaseTime(text: string) {
   const match = precise.exec(text);
@@ -134,20 +134,16 @@ function announcements(raw: string, base: string, name: string, accepted: string
   let readable = false;
   const actor = name.replace(/[.*+?^$()|[\]\\]/g, '\\$&');
   const release = new RegExp(
-    '(?<![\\w-])' +
+    '^' +
       actor +
       '(?: issued a news release announcing that it| announced that it)? will release its (' +
       period +
       ') financial results ',
-    'gi',
+    'i',
   );
   const change = new RegExp(
-    '(?<![\\w-])' +
-      actor +
-      ' has rescheduled the release of its (' +
-      period +
-      ') financial results from ',
-    'gi',
+    '^' + actor + ' has rescheduled the release of its (' + period + ') financial results from ',
+    'i',
   );
   for (const doc of raw.matchAll(/<DOCUMENT>([\s\S]*?)<\/DOCUMENT>/gi)) {
     const type = /^<TYPE>([^\r\n<]+)/im.exec(doc[1])?.[1].trim();
@@ -156,35 +152,49 @@ function announcements(raw: string, base: string, name: string, accepted: string
     const html = /<TEXT>([\s\S]*?)<\/TEXT>/i.exec(doc[1])?.[1];
     if (!file || !html) return;
     readable = true;
-    const text = html
+    const blocks = html
       .replace(/<!--[\s\S]*?-->|<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
-      .replace(/<[^>]*>/g, ' ')
-      .replace(/&nbsp;|&#160;|&#xA0;/gi, ' ')
-      .replace(/&amp;/gi, '&')
-      .replace(/\s+/g, ' ');
-    for (const match of text.matchAll(release)) {
-      const when = releaseTime(text.slice(match.index + match[0].length));
+      .split(/<\/(?:p|div|h[1-6]|li|tr)\s*>/i)
+      .map((part) =>
+        part
+          .replace(/<[^>]*>/g, ' ')
+          .replace(/&nbsp;|&#160;|&#xA0;/gi, ' ')
+          .replace(/&amp;/gi, '&')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .replace(
+            /\. The conference call begins at \d{1,2}:\d{2} [ap]\.?m\.? Eastern Time\.$/i,
+            '.',
+          ),
+      );
+    for (const block of blocks) {
+      const releaseMatch = release.exec(block);
+      const changeMatch = change.exec(block);
+      const match = releaseMatch ?? changeMatch;
+      if (!match) continue;
+      const tail = block.slice(match[0].length);
+      let when: string | undefined;
+      let previous: string | undefined;
+      if (changeMatch) {
+        const split = tail.indexOf(' to ');
+        if (split >= 0) {
+          previous = releaseTime('at ' + tail.slice(0, split));
+          if (previous) when = releaseTime('at ' + tail.slice(split + 4));
+        }
+      } else {
+        when = releaseTime(tail);
+      }
       found.push({
         when: when ?? null,
-        period: match[1].toLowerCase(),
-        source: base + file,
-        accepted,
-      });
-    }
-    for (const match of text.matchAll(change)) {
-      const tail = text.slice(match.index + match[0].length, match.index + match[0].length + 240);
-      const split = tail.indexOf(' to ');
-      const previous = split < 0 ? undefined : releaseTime('at ' + tail.slice(0, split) + '.');
-      const when = split < 0 ? undefined : releaseTime('at ' + tail.slice(split + 4));
-      found.push({
-        when: previous && when ? when : null,
         previous,
         period: match[1].toLowerCase(),
         source: base + file,
         accepted,
       });
     }
-    const unmatched = text.replace(release, ' ').replace(change, ' ');
+    const unmatched = blocks
+      .map((block) => block.replace(release, ' ').replace(change, ' '))
+      .join(' ');
     if (
       /\b(?:will|plans? to|expects? to) (?:publish|release|report|announce)\b[^.;!?]{0,100}\b(?:results|earnings)\b/i.test(
         unmatched,
@@ -192,6 +202,12 @@ function announcements(raw: string, base: string, name: string, accepted: string
     )
       found.push({ when: null, period: '', source: base + file, accepted });
     if (
+      blocks.some((block) =>
+        /^(?:if |unless |subject to |contingent on |conditional on |pending (?:approval|completion|confirmation))/i.test(
+          block,
+        ),
+      ) ||
+      /\b(?:this|that|previously announced) (?:date|schedule|timing)\b/i.test(unmatched) ||
       /\b(?:postpon\w*|reschedul\w*|cancel\w*|delay\w*)\b.{0,120}\b(?:financial results|earnings release)\b|\b(?:financial results|earnings release)\b.{0,100}\b(?:postpon\w*|reschedul\w*|cancel\w*)\b/i.test(
         unmatched,
       )
