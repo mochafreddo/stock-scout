@@ -1,0 +1,301 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+
+const alert = new URL('../scripts/candidate-alert.ts', import.meta.url);
+const friday = '2026-11-27T21:00:00+09:00';
+
+function run(t, at, answer, fixture = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'candidate-alert-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const cli = join(dir, 'market.mjs');
+  const log = join(dir, 'argv.jsonl');
+  writeFileSync(log, '');
+  writeFileSync(
+    cli,
+    `
+    import { appendFileSync } from 'node:fs';
+    const args = process.argv.slice(2);
+    appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + '\\n');
+    const answer = (${answer.toString()})(args, ${JSON.stringify(fixture)});
+    const { status = 'success', exitCode, ...body } = answer;
+    console.log(JSON.stringify({ version: 1, status, data: [], omissions: [], source: {provider: 'tossinvest'}, retrievedAt: '2026-11-27T18:15:00Z', ...body }));
+    process.exitCode = exitCode ?? {success:0, error:1, partial:2}[status];
+  `,
+  );
+  const result = spawnSync(process.execPath, [alert.pathname, '--at', at], {
+    encoding: 'utf8',
+    env: { PATH: process.env.PATH, STOCK_SCOUT_MARKET_CLI: cli },
+  });
+  assert.equal(result.signal, null);
+  assert.ok(result.stdout.trim(), result.stderr);
+  return {
+    code: result.status,
+    report: JSON.parse(result.stdout),
+    calls: readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse),
+  };
+}
+
+test('21:00 KST maps to the requested New York date and an explicit closed day stops the round', (t) => {
+  const out = run(t, '2026-11-26T21:00:00+09:00', () => ({
+    data: [{ today: { date: '2026-11-26', regularMarket: null } }],
+  }));
+  assert.equal(out.code, 0);
+  assert.equal(out.report.status, 'closed');
+  assert.equal(out.report.tradeDate, '2026-11-26');
+  assert.deepEqual(out.calls, [['sessions', '2026-11-26']]);
+});
+
+function marketAnswer([command, target, ...options], fixture) {
+  function day(date) {
+    const regularMarket =
+      date === (fixture.closedFriday ? '2026-11-27' : '2026-11-26')
+        ? null
+        : {
+            startTime: date + 'T09:30:00-05:00',
+            endTime: date + (date === '2026-11-27' ? 'T13:00:00' : 'T16:00:00') + '-05:00',
+          };
+    return date === fixture.unknownDate ? { date } : { date, regularMarket };
+  }
+  if (command === 'sessions') {
+    return { data: [{ today: day(target) }] };
+  }
+  if (
+    command === 'rankings' &&
+    target === 'MARKET_TRADING_AMOUNT' &&
+    options.join(' ') === '1d 20'
+  ) {
+    const symbols = fixture.symbols ?? [];
+    return {
+      data: symbols.map((symbol, i) => ({ symbol, rank: fixture.ranks?.[i] ?? i + 1 })),
+      source: { provider: 'tossinvest', rankedAt: fixture.rankedAt },
+      status: symbols.length ? 'partial' : 'success',
+      omissions: symbols.length ? [{ reason: 'fewer_than_requested' }] : [],
+    };
+  }
+  if (command === 'stock') {
+    if (target === 'AMB') return { status: 'error', error: { code: 'IDENTITY_AMBIGUOUS' } };
+    return {
+      data: [
+        {
+          symbol: target,
+          name: target + ' Inc',
+          market: target === 'KOR' ? 'KOSPI' : 'NYSE',
+          status: fixture.listingStatus?.[target] ?? 'ACTIVE',
+          isinCode: null,
+          securityType: target === 'ETF' ? 'ETF' : target === 'ADR' ? 'FOREIGN_STOCK' : 'STOCK',
+        },
+      ],
+    };
+  }
+  if (command === 'candles-batch') {
+    const data = target.split(',').map((symbol) => {
+      if (symbol === 'BUDGET') return { symbol, status: 'not_queried', reason: 'REQUEST_LIMIT' };
+      const rows = [];
+      for (const [week, friday] of [6, 13, 20, 27].entries()) {
+        for (let d = friday; d > friday - 5; d--) {
+          const date = '2026-11-' + String(d).padStart(2, '0');
+          if ((fixture.closedFriday ? d === 27 : d === 26) || (symbol === 'GAP' && d === 11))
+            continue;
+          const tiny = [
+            '1.00000000000000001',
+            '1.00000000000000002',
+            '1.00000000000000003',
+            '1.00000000000000004',
+          ];
+          const price =
+            symbol === 'FLAT' ? '10' : symbol === 'DOWN' ? String(9 - week) : tiny[week];
+          const row = {
+            timestamp: date + 'T00:00:00-05:00',
+            closePrice: price,
+            openPrice: price,
+            lowPrice: price,
+            highPrice: price,
+            volume: '0',
+            currency: 'USD',
+            completion: 'unknown',
+            inProgress: 'unknown',
+          };
+          rows.push(row);
+          if (symbol === 'CONFLICT' && d === 11) rows.push({ ...row, highPrice: '99' });
+          if (symbol === 'DUP' && d === 11) rows.push({ ...row, volume: '0.000' });
+        }
+      }
+      const through = options.find((arg) => arg.startsWith('date=')).slice(5);
+      const data = rows
+        .filter((row) => row.timestamp.slice(0, 10) <= through)
+        .sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+      return {
+        symbol,
+        status: 'partial',
+        data,
+        retrievedAt: fixture.retrievedAt ?? '2026-11-27T18:00:00Z',
+        omissions: [{ reason: 'next_page' }],
+        page: { nextBefore: '2026-11-01T00:00:00-04:00' },
+        source: { symbol, market: 'NYSE', interval: '1d', adjusted: true },
+      };
+    });
+    return { data, status: 'partial' };
+  }
+  throw new Error('unexpected market request');
+}
+
+test('Friday before its early close uses the preceding three weeks and preserves an empty ranking', (t) => {
+  const out = run(t, friday, marketAnswer);
+  assert.equal(out.code, 0);
+  assert.equal(out.report.status, 'evaluated');
+  assert.deepEqual(out.report.candidates, []);
+  assert.deepEqual(
+    out.report.weeks.map((week) => week.at(-1)),
+    ['2026-11-06', '2026-11-13', '2026-11-20'],
+  );
+  assert.equal(out.report.nextRegularClose, '2026-11-27T13:00:00-05:00');
+  assert.deepEqual(
+    out.calls.filter(([cmd]) => cmd === 'rankings'),
+    [['rankings', 'MARKET_TRADING_AMOUNT', '1d', '20']],
+  );
+});
+
+test('original rank and decimal closes choose three, while conflicting, missing and unqueried rows stay visible', (t) => {
+  const symbols = [
+    'ETF',
+    'UP',
+    'ADR',
+    'DUP',
+    'FOURTH',
+    'FLAT',
+    'DOWN',
+    'GAP',
+    'CONFLICT',
+    'BUDGET',
+    'AMB',
+    'KOR',
+  ];
+  const out = run(t, friday, marketAnswer, { symbols, rankedAt: '2026-11-27T10:59:00Z' });
+  assert.equal(out.code, 2);
+  assert.equal(out.report.status, 'evaluated');
+  assert.equal(out.report.rankedAt, '2026-11-27T10:59:00Z');
+  assert.equal(out.report.evaluatedCount, 6);
+  assert.deepEqual(
+    out.report.candidates.map(({ symbol, rank }) => [symbol, rank]),
+    [
+      ['UP', 2],
+      ['ADR', 3],
+      ['DUP', 4],
+    ],
+  );
+  assert.deepEqual(out.report.candidates[0].closes, [
+    '1.00000000000000001',
+    '1.00000000000000002',
+    '1.00000000000000003',
+  ]);
+  assert.deepEqual(out.report.held.map(({ symbol, reason }) => [symbol, reason]).sort(), [
+    ['AMB', 'IDENTITY_AMBIGUOUS'],
+    ['BUDGET', 'REQUEST_LIMIT'],
+    ['CONFLICT', 'CONFLICTING_BAR'],
+    ['GAP', 'MISSING_BAR'],
+  ]);
+  assert.deepEqual(out.report.held.find((h) => h.symbol === 'GAP').missingDates, ['2026-11-11']);
+  assert.deepEqual(out.report.rankingOmissions, [{ reason: 'fewer_than_requested' }]);
+  const batches = out.calls.filter(([cmd]) => cmd === 'candles-batch');
+  assert.equal(batches.length, 1);
+  assert.equal(batches[0][1], 'UP,ADR,DUP,FOURTH,FLAT,DOWN,GAP,CONFLICT,BUDGET');
+  assert.ok(batches[0].includes('adjusted=true'));
+  assert.ok(batches[0].includes('date=2026-11-20'));
+});
+
+test('at the shortened Friday close the current week qualifies only for bars retrieved at or after close', (t) => {
+  const at = '2026-11-27T18:00:00Z';
+  const before = run(t, at, marketAnswer, {
+    symbols: ['UP'],
+    retrievedAt: '2026-11-27T12:59:59.999999-05:00',
+  });
+  assert.deepEqual(before.report.weeks[2], [
+    '2026-11-23',
+    '2026-11-24',
+    '2026-11-25',
+    '2026-11-27',
+  ]);
+  assert.equal(before.report.held[0].reason, 'UNCLOSED_AT_RETRIEVAL');
+  assert.deepEqual(before.report.held[0].unclosedDates, ['2026-11-27']);
+  assert.deepEqual(before.report.candidates, []);
+  const closed = run(t, at, marketAnswer, { symbols: ['UP'], retrievedAt: at });
+  assert.deepEqual(
+    closed.report.candidates.map((c) => c.symbol),
+    ['UP'],
+  );
+  assert.equal(closed.report.rankedAt, null);
+});
+
+test('an explicit Friday holiday completes the week at Thursday close and uses the observed Thursday bar', (t) => {
+  const out = run(t, '2026-11-26T21:00:00Z', marketAnswer, { closedFriday: true, symbols: ['UP'] });
+  assert.equal(out.report.status, 'evaluated');
+  assert.deepEqual(out.report.weeks[2], ['2026-11-23', '2026-11-24', '2026-11-25', '2026-11-26']);
+  assert.equal(
+    out.calls.filter(([cmd, date]) => cmd === 'sessions' && date === '2026-11-27').length,
+    1,
+  );
+  assert.deepEqual(
+    out.report.candidates.map((c) => c.symbol),
+    ['UP'],
+  );
+});
+
+test('missing target or intervening session defers the round without substituting an older week', (t) => {
+  for (const date of ['2026-11-27', '2026-11-11']) {
+    const out = run(t, friday, marketAnswer, { unknownDate: date });
+    assert.equal(out.code, 2);
+    assert.equal(out.report.status, 'deferred');
+    assert.equal(out.report.date, date);
+    assert.ok(!out.calls.some(([cmd]) => cmd === 'rankings'));
+  }
+});
+
+test('failed or contradictory CLI responses cannot produce a normal round', (t) => {
+  for (const answer of [
+    () => {
+      throw new Error('fixture unavailable');
+    },
+    () => ({ exitCode: 2, data: [{ today: { date: '2026-11-27', regularMarket: null } }] }),
+    () => ({
+      error: { code: 'PERMISSION_DENIED' },
+      data: [{ today: { date: '2026-11-27', regularMarket: null } }],
+    }),
+  ]) {
+    const result = run(t, friday, answer);
+    assert.equal(result.code, 2);
+    assert.equal(result.report.status, 'deferred');
+    assert.equal(result.report.reason, 'CLI_RESULT_UNAVAILABLE');
+  }
+});
+
+test('equal and falling closes are evaluated without producing a candidate', (t) => {
+  const out = run(t, friday, marketAnswer, { symbols: ['FLAT', 'DOWN'] });
+  assert.equal(out.report.evaluatedCount, 2);
+  assert.deepEqual(out.report.candidates, []);
+  assert.deepEqual(out.report.held, []);
+});
+
+test('active US listings are selected by numeric rank even when the input order differs', (t) => {
+  const out = run(t, friday, marketAnswer, {
+    symbols: ['LATER', 'UNKNOWN', 'UP', 'ADR', 'DEAD', 'NEW', 'DUP', 'EXTRA'],
+    ranks: [9, 8, 1, 2, 3, 4, 6, 21],
+    listingStatus: { UNKNOWN: 'NEW_STATUS', DEAD: 'DELISTED', NEW: 'SCHEDULED' },
+  });
+  assert.deepEqual(
+    out.report.candidates.map((c) => c.symbol),
+    ['UP', 'ADR', 'DUP'],
+  );
+  assert.deepEqual(
+    out.report.held.map((h) => [h.symbol, h.reason]),
+    [['UNKNOWN', 'LISTING_STATUS_UNKNOWN']],
+  );
+  assert.deepEqual(
+    out.calls.filter(([c]) => c === 'candles-batch').map(([, symbols]) => symbols),
+    ['UP,ADR,DUP,LATER'],
+  );
+  assert.ok(!out.calls.some(([cmd, symbol]) => cmd === 'stock' && symbol === 'EXTRA'));
+});
