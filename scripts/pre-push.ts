@@ -563,20 +563,14 @@ function checkDocuments(root: string, paths: string[]) {
     throw new Error('Usage: --docs FILE.md ...');
   const files = [...new Set(paths.map((path) => relative(root, resolve(path))))];
   for (const file of files) {
-    if (
-      !file.endsWith('.md') ||
-      file === '..' ||
-      file.startsWith('../') ||
-      isAbsolute(file) ||
-      !realpathSync(join(root, file)).startsWith(`${root}/`) ||
-      !lstatSync(realpathSync(join(root, file))).isFile()
-    )
+    if (!file.endsWith('.md') || file === '..' || file.startsWith('../') || isAbsolute(file))
       throw new Error('Documentation must be Markdown files inside the repository');
-    const check = spawnSync(
-      'git',
-      ['diff', '--no-index', '--check', '--', '/dev/null', realpathSync(join(root, file))],
-      { encoding: 'utf8' },
-    );
+    const realPath = realpathSync(join(root, file));
+    if (!realPath.startsWith(`${root}/`) || !lstatSync(realPath).isFile())
+      throw new Error('Documentation must be Markdown files inside the repository');
+    const check = spawnSync('git', ['diff', '--no-index', '--check', '--', '/dev/null', realPath], {
+      encoding: 'utf8',
+    });
     if (check.error) throw check.error;
     if (check.status !== 0 && check.status !== 1)
       throw new Error(check.stderr || check.stdout || 'Git whitespace check failed');

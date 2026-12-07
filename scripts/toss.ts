@@ -18,6 +18,11 @@ const interrupt = () => interruption.abort();
 process.on('SIGINT', interrupt);
 process.on('SIGTERM', interrupt);
 let client: TossClient | undefined;
+function openClient(mode?: 'batch') {
+  client = new TossClient(process.env.TOSS_STATE_DIR, interruption.signal, mode);
+  return client;
+}
+
 function errorDetail(error: unknown) {
   const code = error instanceof TossError ? error.code : 'INTERNAL_ERROR';
   let detail = {
@@ -179,20 +184,17 @@ try {
     process.exit(0);
   }
   function read(query: URLSearchParams) {
-    client = new TossClient(process.env.TOSS_STATE_DIR, interruption.signal);
-    return client.get(`${source.endpoint}?${query}`);
+    return openClient().get(`${source.endpoint}?${query}`);
   }
   async function lookup() {
     if (command === 'order-draft') return orderDraft(symbols, rest);
     if (command === 'readiness') {
       if (symbols !== undefined) throw new TossError('INPUT_INVALID');
-      client = new TossClient(process.env.TOSS_STATE_DIR, interruption.signal);
-      return client.readiness();
+      return openClient().readiness();
     }
     if (isAccountScope(command)) {
       const request = accountQuery(command, symbols, rest);
-      client = new TossClient(process.env.TOSS_STATE_DIR, interruption.signal);
-      return client.queryAccount(
+      return openClient().queryAccount(
         {
           scope: command,
           endpoint: endpoints[command],
@@ -215,14 +217,14 @@ try {
     }
     if (command === 'candles-batch') {
       const requests = candleBatchQuery(symbols, rest);
-      client = new TossClient(process.env.TOSS_STATE_DIR, interruption.signal, 'batch');
-      return queryCandleBatch(client, requests, source, errorDetail, (code) => console.error(code));
+      return queryCandleBatch(openClient('batch'), requests, source, errorDetail, (code) =>
+        console.error(code),
+      );
     }
     if (command === 'candles') {
       const request = candleQuery(symbols, rest);
       Object.assign(source, request.source);
-      client = new TossClient(process.env.TOSS_STATE_DIR, interruption.signal);
-      const result = await queryCandlePage(client, request);
+      const result = await queryCandlePage(openClient(), request);
       Object.assign(source, result.source);
       return result;
     }
@@ -261,8 +263,7 @@ try {
   }
   if (command === 'account-select') {
     if (!symbols || rest.length) throw new TossError('INPUT_INVALID');
-    client = new TossClient(process.env.TOSS_STATE_DIR, interruption.signal);
-    const { output, lockCleanupFailed } = await client.selectAccount(symbols, (selection) =>
+    const { output, lockCleanupFailed } = await openClient().selectAccount(symbols, (selection) =>
       serializeResult({ status: 'success', data: [selection], omissions: [] }),
     );
     console.log(output);

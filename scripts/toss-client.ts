@@ -24,6 +24,8 @@ import { accountCursorPayload } from './toss-account-pagination.ts';
 import { classifyReadiness, validReadinessWait } from './toss-readiness.ts';
 
 const STORAGE_BYTES = 16384;
+const bearerTokenPattern = /^[A-Za-z0-9._~+/-]+=*$/;
+const clockNanosecondsPattern = /^\d{30}$/;
 const TERMINAL_ERRORS = [
   'AUTH_FAILED',
   'AUTH_STORAGE',
@@ -492,11 +494,11 @@ class SharedRequestCoordinator {
       typeof state.pending !== 'boolean' ||
       (state.token !== undefined &&
         (typeof state.token?.value !== 'string' ||
-          !/^[A-Za-z0-9._~+/-]+=*$/.test(state.token.value) ||
+          !bearerTokenPattern.test(state.token.value) ||
           !Number.isFinite(state.token.expiresAt) ||
           (state.token.expiresNs !== undefined &&
             (typeof state.token.expiresNs !== 'string' ||
-              !/^\d{30}$/.test(state.token.expiresNs)))))
+              !clockNanosecondsPattern.test(state.token.expiresNs)))))
     )
       throw new TossError('AUTH_STORAGE');
     if (state.version === undefined && Number.isFinite(state.nextAt) && state.nextAt >= 0)
@@ -506,7 +508,7 @@ class SharedRequestCoordinator {
       state.nextAt !== null ||
       typeof state.clock?.id !== 'string' ||
       typeof state.clock?.nextNs !== 'string' ||
-      !/^\d{30}$/.test(state.clock.nextNs)
+      !clockNanosecondsPattern.test(state.clock.nextNs)
     )
       throw new TossError('AUTH_STORAGE');
     if (state.clock.id !== this.clockId)
@@ -538,7 +540,7 @@ class SharedRequestCoordinator {
         record?.fingerprint !== this.fingerprint ||
         typeof record.clock?.id !== 'string' ||
         typeof record.clock?.nextNs !== 'string' ||
-        !/^\d{30}$/.test(record.clock.nextNs)
+        !clockNanosecondsPattern.test(record.clock.nextNs)
       )
         throw new TossError('AUTH_STORAGE');
       if (record.clock.id !== this.clockId)
@@ -991,7 +993,7 @@ export class TossClient {
           !('expires_in' in body) ||
           typeof body.expires_in !== 'number' ||
           typeof body.access_token !== 'string' ||
-          !/^[A-Za-z0-9._~+/-]+=*$/.test(body.access_token) ||
+          !bearerTokenPattern.test(body.access_token) ||
           body.token_type !== 'Bearer' ||
           !Number.isSafeInteger(body.expires_in) ||
           body.expires_in <= 0 ||
