@@ -13,6 +13,7 @@
 | Codex·dots의 명령 발견과 사용 | [에이전트 사용 지침](toss-agent-usage.md) |
 | 로컬 준비 점검과 승인 후 복구 인계 | [준비 점검 구현 기록](auth-readiness.md), [인증 상태 복구 안내](auth-recovery.md) |
 | 허용·권한·접근 준비 | [접근 준비와 사용자 재결정](toss-access-readiness.md) |
+| OCI 주봉 후보 알림 예약·운영 인수 | [OCI 알림 운영 안내](oci-candidate-alert.md) |
 | 로컬 검사와 Git 훅 | [개발 안내](development.md) |
 | 요청 흐름·모듈 경계·공유 상태의 소유권 | [구조 설명](architecture.md) |
 | 현재 설계와 대체 관계 | [ADR 목록](adr/README.md) |
