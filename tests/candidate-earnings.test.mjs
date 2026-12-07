@@ -191,6 +191,18 @@ test('a release must be an unconditional statement by the exact issuer and still
     );
   }
 });
+for (const qualification of [
+  'The release is subject to board approval.',
+  'The release has been cancelled.',
+  'The scheduled release remains tentative.',
+  'Management notes that the schedule is contingent upon board approval.',
+]) {
+  test('a separate release qualification leaves the timing unconfirmed: ' + qualification, (t) => {
+    const notice = '<p>' + initial + '</p><p>' + qualification + '</p>';
+    const earnings = run(t, sources([notice])).report.candidates[0].earnings;
+    assert.deepEqual([earnings.status, earnings.reason], ['unknown', 'RELEASE_TIMING_UNCONFIRMED']);
+  });
+}
 test('a verified issuer announcement at the actual early close is inside; only finalists enter discovery', (t) => {
   const { report, calls } = run(t, sources([initial]), {
     symbols: ['ONE', 'TWO', 'THREE', 'FOUR'],

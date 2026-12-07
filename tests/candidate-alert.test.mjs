@@ -323,10 +323,10 @@ test('equal and falling closes are evaluated without producing a candidate', (t)
   assert.deepEqual(out.report.held, []);
 });
 
-test('active US listings are selected by numeric rank even when the input order differs', (t) => {
+test('active US listings are selected by numeric rank, preserving input order for ties', (t) => {
   const out = run(t, friday, marketAnswer, {
     symbols: ['LATER', 'UNKNOWN', 'UP', 'ADR', 'DEAD', 'NEW', 'DUP', 'EXTRA'],
-    ranks: [9, 8, 1, 2, 3, 4, 6, 21],
+    ranks: [9, 8, 1, 1, 3, 4, 6, 21],
     listingStatus: { UNKNOWN: 'NEW_STATUS', DEAD: 'DELISTED', NEW: 'SCHEDULED' },
   });
   assert.deepEqual(

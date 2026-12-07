@@ -26,13 +26,16 @@ function fixture(t) {
     const scenario = process.env.MARKET;
     let data = [{today}], source = {provider:'tossinvest'}, omissions = [];
     if (scenario === 'closed') today.regularMarket = null;
-    if (['empty','candidates','timestamp'].includes(scenario)) {
+    if (['empty','candidates','timestamp','shifted'].includes(scenario)) {
       if (command === 'sessions')
         today.regularMarket = {startTime:date+'T09:30:00-05:00', endTime:date+'T16:00:00-05:00'};
       if (command === 'rankings') {
         if (scenario === 'timestamp') {
           data = Array.from({length:20}, (_,i) => ({rank:i+1, symbol:'ETF'+i}));
           omissions = [{reason:'ranked_at_missing'}];
+        } else if (scenario === 'shifted') {
+          data = Array.from({length:20}, (_,i) => ({rank:i+2, symbol:i === 19 ? 'OUT' : 'ETF'+i}));
+          source.rankedAt = '2026-11-27T11:50:00Z';
         } else if (scenario === 'empty') {
           data = [];
           source.rankedAt = null;
@@ -42,7 +45,7 @@ function fixture(t) {
           omissions = [{reason:'fewer_than_requested'}];
         }
       }
-      if (command === 'stock') data = [{ symbol:date, name:date, securityType:scenario === 'timestamp' ? 'ETF' : 'STOCK', market:'NYSE', isinCode:null, status:'ACTIVE' }];
+      if (command === 'stock') data = [{ symbol:date, name:date, securityType:date.startsWith('ETF') ? 'ETF' : 'STOCK', market:'NYSE', isinCode:null, status:'ACTIVE' }];
       if (command === 'candles-batch') {
         const bars = [];
         for (const [week, friday] of [6,13,20].entries()) {
@@ -239,11 +242,12 @@ test('an explicit holiday, invalid destination or unavailable state never sends'
 test('private message distinguishes an empty evaluation from partial coverage and carries candidate evidence', async (t) => {
   const empty = fixture(t);
   const emptyReport = await empty.run({ MARKET: 'empty' });
+  assert.equal(emptyReport.code, 0);
   assert.equal(emptyReport.report.delivery.status, 'accepted');
   const emptyText = empty.requests()[0].body.text;
   assert.match(emptyText, /통과 종목 없음/);
   assert.match(emptyText, /순위 집계 미확인/);
-  assert.doesNotMatch(emptyText, /회차 평가 보류/);
+  assert.doesNotMatch(emptyText, /평가 보류/);
 
   const partial = fixture(t);
   const partialReport = await partial.run({ MARKET: 'candidates' });
@@ -279,6 +283,24 @@ test('a missing ranking timestamp keeps full ranking coverage visible', async (t
   assert.match(text, /순위 자료 20\/20/);
   assert.match(text, /순위 집계 미확인/);
   assert.doesNotMatch(text, /순위 누락|일부 평가 보류/);
+});
+
+test('a successful page of ranks 2 to 21 reports nineteen usable rows and partial coverage', async (t) => {
+  const f = fixture(t);
+  const { code, report } = await f.run({ MARKET: 'shifted' });
+  assert.equal(report.evaluatedCount, 0);
+  assert.deepEqual(report.candleCoverage, []);
+  assert.deepEqual(report.held, []);
+  const text = f.requests()[0].body.text;
+  assert.deepEqual(
+    [
+      report.rankingUsableCount,
+      code,
+      text.includes('순위 자료 19/20'),
+      text.includes('일부 평가 보류'),
+    ],
+    [19, 2, true, true],
+  );
 });
 
 test('a long provider currency keeps the private candidate message within the Telegram limit', async (t) => {

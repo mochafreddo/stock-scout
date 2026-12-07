@@ -295,16 +295,9 @@ export function candidateReport(reportAt: string) {
     return { ...report, status: 'deferred', reason: rankings.error ?? 'RANKINGS_UNAVAILABLE' };
   report.rankedAt = validTime(rankings.source.rankedAt) ? rankings.source.rankedAt : null;
   report.rankingOmissions = rankings.omissions;
-  report.rankingUsableCount = rankings.data.length;
-  const eligible: Listing[] = [];
+  const ranked: { rank: number; symbol: string }[] = [];
   const seen = new Set<string>();
   const duplicates = new Set<string>();
-  for (const { symbol } of rankings.data) {
-    if (typeof symbol !== 'string') continue;
-    const key = symbol.toUpperCase();
-    if (seen.has(key)) duplicates.add(key);
-    seen.add(key);
-  }
   for (const { rank, symbol } of rankings.data) {
     if (
       typeof rank !== 'number' ||
@@ -314,7 +307,18 @@ export function candidateReport(reportAt: string) {
       !symbolPattern.test(symbol)
     )
       return { ...report, status: 'deferred', reason: 'INVALID_RANKING' };
-    if (rank > 20) continue;
+    if (rank > 20) {
+      report.rankingOmissions.push({ reason: 'rank_outside_requested_range', rank });
+      continue;
+    }
+    ranked.push({ rank, symbol });
+    const key = symbol.toUpperCase();
+    if (seen.has(key)) duplicates.add(key);
+    seen.add(key);
+  }
+  report.rankingUsableCount = ranked.length;
+  const eligible: Listing[] = [];
+  for (const { rank, symbol } of ranked) {
     if (duplicates.has(symbol.toUpperCase())) {
       report.held.push({ rank, symbol, reason: 'DUPLICATE_SYMBOL' });
       continue;

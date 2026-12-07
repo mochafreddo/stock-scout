@@ -85,6 +85,12 @@ const precise = new RegExp(
   'i',
 );
 const dayOnly = new RegExp('^on ' + dateText + '\\.?$', 'i');
+const qualifiedRelease = new RegExp(
+  '\\b(?:release(?: date| schedule| timing)?|announcement(?: date)?|(?:the|this|that) (?:schedule|timing|date)) ' +
+    '(?:is|was|remains|has been|will be|may be|will occur) (?:now |subsequently )?' +
+    '(?:subject to|contingent (?:on|upon)|conditional on|pending|only if|tentative|unconfirmed|no longer valid|postponed|rescheduled|cancell?ed|delayed|withdrawn)\\b',
+  'i',
+);
 
 function releaseTime(text: string) {
   const match = precise.exec(text);
@@ -208,6 +214,10 @@ function announcements(raw: string, base: string, name: string, accepted: string
         ),
       ) ||
       /\b(?:this|that|previously announced) (?:date|schedule|timing)\b/i.test(unmatched) ||
+      qualifiedRelease.test(unmatched) ||
+      /\b(?:postponed|rescheduled|cancell?ed|delayed|withdrew) (?:the|its|this|that) (?:scheduled )?release\b/i.test(
+        unmatched,
+      ) ||
       /\b(?:postpon\w*|reschedul\w*|cancel\w*|delay\w*)\b.{0,120}\b(?:financial results|earnings release)\b|\b(?:financial results|earnings release)\b.{0,100}\b(?:postpon\w*|reschedul\w*|cancel\w*)\b/i.test(
         unmatched,
       )
