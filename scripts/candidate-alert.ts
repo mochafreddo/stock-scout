@@ -1,3 +1,4 @@
+import { enrichEarnings } from './candidate-earnings.ts';
 import { candidateReport } from './candidate-report.ts';
 import { validTime } from './toss-values.ts';
 
@@ -7,7 +8,7 @@ if ((args.length !== 0 && (args.length !== 2 || args[0] !== '--at')) || !validTi
   console.log(JSON.stringify({ status: 'error', reason: 'INPUT_INVALID' }));
   process.exitCode = 1;
 } else {
-  const report = candidateReport(at);
+  const report = await enrichEarnings(candidateReport(at));
   console.log(JSON.stringify(report));
   process.exitCode =
     report.status === 'deferred' || report.held.length || report.rankingOmissions.length ? 2 : 0;

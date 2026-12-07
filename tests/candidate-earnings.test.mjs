@@ -1,0 +1,251 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+
+const alert = new URL('../scripts/candidate-alert.ts', import.meta.url);
+const index = 'https://www.sec.gov/files/company_tickers_exchange.json';
+const identity = 'https://data.sec.gov/submissions/CIK0000000123.json';
+const archive = 'https://www.sec.gov/Archives/edgar/data/123/';
+const at = '2026-11-27T12:00:00Z';
+const earlyClose = '2026-11-27T13:00:00-05:00';
+
+function market(symbols, [command, target]) {
+  const date = (day) => '2026-11-' + String(day).padStart(2, '0');
+  let data;
+  if (command === 'sessions')
+    data = [
+      {
+        today: {
+          date: target,
+          regularMarket: {
+            startTime: target + 'T09:30:00-05:00',
+            endTime: target + (target === '2026-11-27' ? 'T13:00:00' : 'T16:00:00') + '-05:00',
+          },
+        },
+      },
+    ];
+  else if (command === 'rankings') data = symbols.map((symbol, i) => ({ symbol, rank: i + 1 }));
+  else if (command === 'stock')
+    data = [
+      {
+        symbol: target,
+        name: target,
+        market: 'NYSE',
+        status: 'ACTIVE',
+        securityType: 'STOCK',
+        isinCode: null,
+      },
+    ];
+  else if (command === 'candles-batch')
+    data = symbols.map((symbol) => ({
+      symbol,
+      status: 'success',
+      retrievedAt: '2026-11-27T18:00:00Z',
+      source: { symbol, market: 'NYSE', interval: '1d', adjusted: true },
+      data: [6, 13, 20, 27].flatMap((friday, week) =>
+        [4, 3, 2, 1, 0].map((offset) => ({
+          timestamp: date(friday - offset) + 'T00:00:00-05:00',
+          currency: 'USD',
+          volume: '0',
+          openPrice: '1',
+          lowPrice: '1',
+          highPrice: '4',
+          closePrice: String(week + 1),
+        })),
+      ),
+    }));
+  else throw new Error('unexpected market command');
+  console.log(
+    JSON.stringify({
+      version: 1,
+      status: 'success',
+      retrievedAt: '2026-11-27T18:00:00Z',
+      source: { provider: 'tossinvest' },
+      omissions: [],
+      data,
+    }),
+  );
+}
+
+function filing(i) {
+  const accession = '0000000123-26-' + String(i + 1).padStart(6, '0');
+  const base = archive + accession.replaceAll('-', '') + '/';
+  return { accession, url: base + accession + '.txt', exhibit: base + 'results.htm' };
+}
+
+function sources(notices) {
+  const recent = { form: [], accessionNumber: [], acceptanceDateTime: [] };
+  const pages = {
+    [index]: {
+      fields: ['cik', 'name', 'ticker', 'exchange'],
+      data: [
+        [123, 'Example Industries', 'ONE', 'NYSE'],
+        [456, 'Fourth Company', 'FOUR', 'NYSE'],
+      ],
+    },
+    [identity]: {
+      cik: '0000000123',
+      name: 'Example Industries',
+      tickers: ['ONE'],
+      exchanges: ['NYSE'],
+      filings: { recent },
+    },
+  };
+  for (const [i, notice] of notices.entries()) {
+    const f = filing(i);
+    recent.form.push('8-K');
+    recent.accessionNumber.push(f.accession);
+    recent.acceptanceDateTime.push('2026-11-' + String(24 + i).padStart(2, '0') + 'T20:00:00.000Z');
+    pages[f.url] =
+      '<DOCUMENT>\n<TYPE>8-K\n<FILENAME>current.htm\n<TEXT><html>See exhibit.</html></TEXT>\n</DOCUMENT>\n<DOCUMENT>\n<TYPE>EX-99.1\n<FILENAME>results.htm\n<TEXT><html><p>' +
+      notice +
+      '</p></html></TEXT>\n</DOCUMENT>';
+  }
+  return pages;
+}
+
+function run(
+  t,
+  pages,
+  { symbols = ['ONE'], reportAt = at, contact = 'Stock Scout test contact@example.invalid' } = {},
+) {
+  const dir = mkdtempSync(join(tmpdir(), 'earnings-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const cli = join(dir, 'market.mjs'),
+    log = join(dir, 'requests.jsonl'),
+    preload = join(dir, 'external.mjs');
+  writeFileSync(log, '');
+  writeFileSync(
+    cli,
+    '(' + market.toString() + ')(' + JSON.stringify(symbols) + ',process.argv.slice(2));',
+  );
+  writeFileSync(
+    preload,
+    `
+    import { appendFileSync } from 'node:fs';
+    const pages = ${JSON.stringify(pages)};
+    globalThis.fetch = async (input, init) => {
+      const url=String(input);
+      appendFileSync(${JSON.stringify(log)}, JSON.stringify({url,agent:new Headers(init?.headers).get('user-agent')})+'\\n');
+      if (!Object.hasOwn(pages,url)) throw new Error('unexpected request');
+      return new Response(typeof pages[url] === 'string' ? pages[url] : JSON.stringify(pages[url]));
+    };
+  `,
+  );
+  const child = spawnSync(
+    process.execPath,
+    ['--import', preload, alert.pathname, '--at', reportAt],
+    {
+      encoding: 'utf8',
+      env: {
+        PATH: process.env.PATH,
+        STOCK_SCOUT_MARKET_CLI: cli,
+        STOCK_SCOUT_SEC_USER_AGENT: contact,
+      },
+    },
+  );
+  assert.equal(child.status, 0, child.stderr);
+  return {
+    report: JSON.parse(child.stdout),
+    calls: readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse),
+  };
+}
+
+const release = 'Example Industries will release its third quarter 2026 financial results ';
+const initial =
+  release +
+  'at 1:00 p.m. Eastern Time on Friday, November 27, 2026. The conference call begins at 2:00 p.m. Eastern Time.';
+test('a verified issuer announcement at the actual early close is inside; only finalists enter discovery', (t) => {
+  const { report, calls } = run(t, sources([initial]), {
+    symbols: ['ONE', 'TWO', 'THREE', 'FOUR'],
+  });
+  assert.equal(report.nextRegularClose, earlyClose);
+  assert.deepEqual(
+    report.candidates.map((c) => [c.symbol, c.earnings?.status]),
+    [
+      ['ONE', 'inside'],
+      ['TWO', 'unknown'],
+      ['THREE', 'unknown'],
+    ],
+  );
+  const earnings = report.candidates[0].earnings;
+  assert.equal(Date.parse(earnings.when), Date.parse(earlyClose));
+  assert.deepEqual(earnings.sources, [filing(0).exhibit]);
+  assert.deepEqual(
+    calls.map((c) => c.url),
+    [index, identity, filing(0).url],
+  );
+  assert.ok(calls.every((c) => c.agent === 'Stock Scout test contact@example.invalid'));
+  assert.deepEqual(run(t, {}, { symbols: [] }).calls, []);
+});
+
+test('an explicit replacement identifies the prior release; a later conflicting announcement alone cannot replace it', (t) => {
+  const original = '1:00 p.m. Eastern Time on Friday, November 27, 2026';
+  const replacement = '2:00 p.m. Eastern Time on Friday, November 27, 2026';
+  const changed =
+    'Example Industries has rescheduled the release of its third quarter 2026 financial results from ' +
+    original +
+    ' to ' +
+    replacement +
+    '.';
+  const revised = run(t, sources([initial, changed])).report.candidates[0].earnings;
+  assert.equal(revised.status, 'outside');
+  assert.equal(Date.parse(revised.when), Date.parse('2026-11-27T19:00:00Z'));
+  assert.deepEqual(revised.sources, [filing(0).exhibit, filing(1).exhibit]);
+  const conflict = run(t, sources([initial, release + 'at ' + replacement + '.'])).report
+    .candidates[0].earnings;
+  assert.equal(conflict.reason, 'CONFLICTING_ANNOUNCEMENTS');
+  assert.deepEqual(conflict.sources, [filing(0).exhibit, filing(1).exhibit]);
+  const withdrawn = run(
+    t,
+    sources([
+      initial,
+      'Example Industries has postponed its third quarter 2026 financial results release until further notice.',
+    ]),
+  ).report.candidates[0].earnings;
+  assert.equal(withdrawn.status, 'unknown');
+  const cancelled = changed + ' The earnings release was subsequently cancelled.';
+  assert.equal(
+    run(t, sources([initial, cancelled])).report.candidates[0].earnings.status,
+    'unknown',
+  );
+});
+
+test('a calendar date is conclusive only if its whole range is on one side; missing session keeps the verified timing', (t) => {
+  const partial = run(t, sources([release + 'on November 27, 2026.'])).report.candidates[0]
+    .earnings;
+  assert.deepEqual(
+    [partial.status, partial.reason, partial.when],
+    ['unknown', 'DATE_STRADDLES_WINDOW', '2026-11-27'],
+  );
+  const outside = run(t, sources([release + 'on December 2, 2026.'])).report.candidates[0].earnings;
+  assert.deepEqual([outside.status, outside.when], ['outside', '2026-12-02']);
+  const missing = run(t, sources([initial]), { reportAt: '2026-11-27T18:00:00Z' }).report;
+  assert.equal(missing.nextRegularClose, null);
+  assert.deepEqual(
+    [missing.candidates[0].earnings.reason, Date.parse(missing.candidates[0].earnings.when)],
+    ['MARKET_WINDOW_UNKNOWN', Date.parse(earlyClose)],
+  );
+});
+
+test('unreadable disclosures, unrecognized updates and a prior release cannot confirm the upcoming schedule', (t) => {
+  const prior = run(t, sources([release + 'on November 19, 2026.'])).report.candidates[0].earnings;
+  assert.equal(prior.reason, 'NO_UPCOMING_RELEASE_CONFIRMED');
+  const pages = sources([initial, 'Example Industries will publish earnings results next week.']);
+  assert.equal(run(t, pages).report.candidates[0].earnings.status, 'unknown');
+  pages[filing(1).url] = pages[filing(1).url].replace('results.htm', 'results.pdf');
+  assert.equal(
+    run(t, pages).report.candidates[0].earnings.reason,
+    'SEC_FILING_COVERAGE_INCOMPLETE',
+  );
+  for (const sentence of [
+    'Example Industries will hold a call about its third quarter 2026 financial results at 1:00 p.m. Eastern Time on Friday, November 27, 2026.',
+    initial.replace('Example Industries', 'Different Company'),
+    initial.replace('November 27', 'November 31'),
+    initial.replace('Eastern Time', 'local time'),
+  ])
+    assert.equal(run(t, sources([sentence])).report.candidates[0].earnings.status, 'unknown');
+});
