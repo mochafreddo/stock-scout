@@ -489,6 +489,23 @@ Object.assign(rankingResponse.source, rankingArgs, {
 });
 checkQueryResults('rankings', [
   ['US rankings', rankingArgs, rankingResponse, true],
+  ['provider-only error', rankingArgs, redactedError, true],
+  [
+    'matching query error',
+    rankingArgs,
+    { ...redactedError, source: rankingResponse.source, error: { code: 'PERMISSION_DENIED' } },
+    true,
+  ],
+  [
+    'different query error',
+    rankingArgs,
+    {
+      ...redactedError,
+      source: { ...rankingResponse.source, count: '10' },
+      error: { code: 'PERMISSION_DENIED' },
+    },
+    false,
+  ],
   ...[
     ['another country', { marketCountry: 'KR' }],
     ['another aggregation', { aggregation: 'all_markets' }],

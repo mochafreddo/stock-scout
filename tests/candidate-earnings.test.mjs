@@ -15,6 +15,7 @@ const earlyClose = '2026-11-27T13:00:00-05:00';
 function market(symbols, [command, target]) {
   const date = (day) => '2026-11-' + String(day).padStart(2, '0');
   let data;
+  const source = { provider: 'tossinvest' };
   if (command === 'sessions')
     data = [
       {
@@ -27,8 +28,17 @@ function market(symbols, [command, target]) {
         },
       },
     ];
-  else if (command === 'rankings') data = symbols.map((symbol, i) => ({ symbol, rank: i + 1 }));
-  else if (command === 'stock')
+  else if (command === 'rankings') {
+    Object.assign(source, {
+      endpoint: '/api/v1/rankings',
+      type: 'MARKET_TRADING_AMOUNT',
+      duration: '1d',
+      count: '20',
+      marketCountry: 'US',
+      aggregation: 'US_market',
+    });
+    data = symbols.map((symbol, i) => ({ symbol, rank: i + 1 }));
+  } else if (command === 'stock')
     data = [
       {
         symbol: target,
@@ -63,7 +73,7 @@ function market(symbols, [command, target]) {
       version: 1,
       status: 'success',
       retrievedAt: '2026-11-27T18:00:00Z',
-      source: { provider: 'tossinvest' },
+      source,
       omissions: [],
       data,
     }),

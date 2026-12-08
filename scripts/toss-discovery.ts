@@ -11,6 +11,7 @@ import {
   validTime,
 } from './toss-values.ts';
 
+export const rankingsEndpoint = '/api/v1/rankings';
 export const rankingTypes = [
   'MARKET_TRADING_AMOUNT',
   'MARKET_TRADING_VOLUME',
@@ -39,6 +40,18 @@ export function discoveryQuery(
     source: Object.fromEntries(query),
     parse: (value: unknown) => tradableResult(value, query),
   };
+}
+
+export function matchesRankingSource(
+  source: Record<string, unknown>,
+  type: string,
+  args: string[],
+) {
+  const expected = discoveryQuery('rankings', type, args).source;
+  return (
+    source.endpoint === rankingsEndpoint &&
+    Object.entries(expected).every(([key, value]) => source[key] === value)
+  );
 }
 
 function rankingQuery(type: string | undefined, args: string[]) {

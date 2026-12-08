@@ -26,10 +26,12 @@ function fixture(t) {
     const scenario = process.env.MARKET;
     let data = [{today}], source = {provider:'tossinvest'}, omissions = [];
     if (scenario === 'closed') today.regularMarket = null;
-    if (['empty','candidates','timestamp','shifted'].includes(scenario)) {
+    if (['empty','candidates','timestamp','shifted','wrong-ranking'].includes(scenario)) {
       if (command === 'sessions')
         today.regularMarket = {startTime:date+'T09:30:00-05:00', endTime:date+'T16:00:00-05:00'};
       if (command === 'rankings') {
+        Object.assign(source, {endpoint:'/api/v1/rankings', type:'MARKET_TRADING_AMOUNT',
+          duration:scenario === 'wrong-ranking' ? '1w' : '1d', count:'20', marketCountry:'US', aggregation:'US_market'});
         if (scenario === 'timestamp') {
           data = Array.from({length:20}, (_,i) => ({rank:i+1, symbol:'ETF'+i}));
           omissions = [{reason:'ranked_at_missing'}];
@@ -189,6 +191,21 @@ test('explicit rejection and missing confirmations keep their outcome and never 
       previouslyAttempted: true,
     });
     assert.equal(f.requests().length, 1);
+  }
+});
+
+test('a mismatched ranking sends a deferral and a rejected send takes exit-code priority', async (t) => {
+  for (const [reply, delivery, code] of [
+    ['accepted', 'accepted', 2],
+    ['rejected', 'rejected', 1],
+  ]) {
+    const f = fixture(t);
+    const sent = await f.run({ MARKET: 'wrong-ranking', TELEGRAM_REPLY: reply });
+    assert.deepEqual(
+      [sent.report.status, sent.report.reason, sent.report.delivery.status, sent.code],
+      ['deferred', 'CLI_RESULT_UNAVAILABLE', delivery, code],
+    );
+    assert.match(f.requests()[0].body.text, /회차 평가 보류/);
   }
 });
 

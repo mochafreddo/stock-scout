@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { matchesRankingSource } from './toss-discovery.ts';
 import { parseSessionInterval, validDate } from './toss-sessions.ts';
 import { usMarkets } from './toss-stock.ts';
 import {
@@ -44,7 +45,10 @@ function market(...args: string[]): MarketResult {
       value.source.provider !== 'tossinvest' ||
       !validTime(value.retrievedAt) ||
       (value.status !== 'error' &&
-        (value.error !== undefined || !Array.isArray(value.omissions))) ||
+        (value.error !== undefined ||
+          !Array.isArray(value.omissions) ||
+          (args[0] === 'rankings' &&
+            !matchesRankingSource(value.source, args[1], args.slice(2))))) ||
       (value.status === 'error' &&
         value.data.length > 0 &&
         (args[0] !== 'candles-batch' ||

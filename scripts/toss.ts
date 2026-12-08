@@ -6,7 +6,7 @@ import {
   queryCandlePage,
 } from './toss-candles.ts';
 import { isAccountScope, readinessResult, TossClient, TossError } from './toss-client.ts';
-import { discoveryQuery } from './toss-discovery.ts';
+import { discoveryQuery, rankingsEndpoint } from './toss-discovery.ts';
 import { marketQuery } from './toss-market.ts';
 import { orderDraft } from './toss-order-draft.ts';
 import { priceAge, priceQuery, priceResult } from './toss-prices.ts';
@@ -45,7 +45,7 @@ const [command, symbols, ...rest] = process.argv.slice(2);
 const endpoints: Record<string, string> = {
   stock: '/api/v1/stocks',
   prices: '/api/v1/prices',
-  rankings: '/api/v1/rankings',
+  rankings: rankingsEndpoint,
   tradable: '/api/v1/stocks/all',
   orderbook: '/api/v1/orderbook',
   trades: '/api/v1/trades',

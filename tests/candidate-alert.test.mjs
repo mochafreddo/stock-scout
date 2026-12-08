@@ -103,10 +103,21 @@ function marketAnswer([command, target, ...options], fixture) {
     target === 'MARKET_TRADING_AMOUNT' &&
     options.join(' ') === '1d 20'
   ) {
+    if (fixture.rankingError) return { status: 'error', error: { code: fixture.rankingError } };
     const symbols = fixture.symbols ?? [];
     return {
       data: symbols.map((symbol, i) => ({ symbol, rank: fixture.ranks?.[i] ?? i + 1 })),
-      source: { provider: 'tossinvest', rankedAt: fixture.rankedAt },
+      source: fixture.rankingSource ?? {
+        provider: 'tossinvest',
+        endpoint: '/api/v1/rankings',
+        type: 'MARKET_TRADING_AMOUNT',
+        duration: '1d',
+        count: '20',
+        marketCountry: 'US',
+        aggregation: 'US_market',
+        rankedAt: fixture.rankedAt,
+        ...fixture.rankingOverrides,
+      },
       status: symbols.length ? 'partial' : 'success',
       omissions: symbols.length ? [{ reason: 'fewer_than_requested' }] : [],
     };
@@ -177,6 +188,35 @@ function marketAnswer([command, target, ...options], fixture) {
   }
   throw new Error('unexpected market request');
 }
+
+for (const [label, fields] of [
+  [
+    'a partial weekly volume ranking',
+    { symbols: ['UP'], rankingOverrides: { type: 'MARKET_TRADING_VOLUME', duration: '1w' } },
+  ],
+  ['an empty ranking with no query metadata', { rankingSource: { provider: 'tossinvest' } }],
+  ['an empty ranking for a different count', { rankingOverrides: { count: '10' } }],
+]) {
+  test(label + ' defers the report before any stock or candle query', (t) => {
+    const out = run(t, friday, marketAnswer, fields);
+    assert.deepEqual(
+      [out.report.status, out.report.reason, out.code],
+      ['deferred', 'CLI_RESULT_UNAVAILABLE', 2],
+    );
+    assert.deepEqual(
+      out.calls.filter(([cmd]) => ['stock', 'candles-batch'].includes(cmd)),
+      [],
+    );
+  });
+}
+
+test('a ranking CLI error retains its reason when query metadata is unavailable', (t) => {
+  const out = run(t, friday, marketAnswer, { rankingError: 'PERMISSION_DENIED' });
+  assert.deepEqual(
+    [out.report.status, out.report.reason, out.code],
+    ['deferred', 'PERMISSION_DENIED', 2],
+  );
+});
 
 test('Friday before its early close uses the preceding three weeks and preserves an empty ranking', (t) => {
   const out = run(t, friday, marketAnswer);

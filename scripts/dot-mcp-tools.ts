@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { candleQuery } from './toss-candles.ts';
-import { discoveryQuery, rankingDurations, rankingTypes } from './toss-discovery.ts';
+import { matchesRankingSource, rankingDurations, rankingTypes } from './toss-discovery.ts';
 import { priceAge, priceQuery } from './toss-prices.ts';
 import { validDate } from './toss-sessions.ts';
 import { isinPattern, listingKey, marketPattern, usMarkets } from './toss-stock.ts';
@@ -299,13 +299,8 @@ export function matchesMarketQuery(response: CliResponse, args: string[]) {
         source.endpoint === '/api/v1/stocks' &&
         (status === 'error' || (data.length === 1 && matchesListing(data[0], args)))
       );
-    case 'rankings': {
-      const expected = discoveryQuery(command, target, args.slice(2)).source;
-      return (
-        source.endpoint === '/api/v1/rankings' &&
-        Object.entries(expected).every(([key, value]) => source[key] === value)
-      );
-    }
+    case 'rankings':
+      return matchesRankingSource(source, target, args.slice(2));
     case 'candles': {
       const request = candleQuery(target, args.slice(2));
       const expected: Record<string, unknown> = request.source;
