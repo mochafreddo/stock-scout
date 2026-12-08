@@ -10,7 +10,7 @@ import { discoveryQuery, rankingsEndpoint } from './toss-discovery.ts';
 import { marketQuery } from './toss-market.ts';
 import { orderDraft } from './toss-order-draft.ts';
 import { priceAge, priceQuery, priceResult } from './toss-prices.ts';
-import { sessionQuery } from './toss-sessions.ts';
+import { sessionQuery, usCalendarEndpoint } from './toss-sessions.ts';
 import { AmbiguousStock, stockQuery, stockResult } from './toss-stock.ts';
 
 const interruption = new AbortController();
@@ -51,8 +51,8 @@ const endpoints: Record<string, string> = {
   trades: '/api/v1/trades',
   candles: '/api/v1/candles',
   'candles-batch': '/api/v1/candles',
-  sessions: '/api/v1/market-calendar/US',
-  constraints: '/api/v1/market-calendar/US',
+  sessions: usCalendarEndpoint,
+  constraints: usCalendarEndpoint,
   'account-select': 'local:account-selection',
   readiness: 'local:readiness',
   'order-draft': 'local:order-draft',

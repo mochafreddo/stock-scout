@@ -1,7 +1,7 @@
 import { closeSync, constants, fstatSync, openSync } from 'node:fs';
 import { readBoundedUtf8 } from './read-bounded.ts';
 import { TossError } from './toss-client.ts';
-import { parseSessionInterval, validDate } from './toss-sessions.ts';
+import { parseSessionInterval, usCalendarEndpoint, validDate } from './toss-sessions.ts';
 import { isinPattern, usMarkets } from './toss-stock.ts';
 import {
   laterThan,
@@ -95,7 +95,7 @@ export function orderDraft(path: string | undefined, args: string[]) {
       evidence.omissions.some((item) => record(item) && item.field === 'today.regularMarket')) ||
     !record(evidence.source) ||
     evidence.source.provider !== 'tossinvest' ||
-    evidence.source.endpoint !== '/api/v1/market-calendar/US' ||
+    evidence.source.endpoint !== usCalendarEndpoint ||
     evidence.source.dateTimeZone !== 'America/New_York'
   )
     throw new TossError('DRAFT_SCHEDULE_MISSING');

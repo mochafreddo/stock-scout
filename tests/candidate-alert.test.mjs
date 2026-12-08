@@ -42,12 +42,59 @@ function run(t, at, answer, fixture = {}) {
 
 test('21:00 KST maps to the requested New York date and an explicit closed day stops the round', (t) => {
   const out = run(t, '2026-11-26T21:00:00+09:00', () => ({
+    source: { provider: 'tossinvest', endpoint: '/api/v1/market-calendar/US', date: '2026-11-26' },
     data: [{ today: { date: '2026-11-26', regularMarket: null } }],
   }));
   assert.equal(out.code, 0);
   assert.equal(out.report.status, 'closed');
   assert.equal(out.report.tradeDate, '2026-11-26');
   assert.deepEqual(out.calls, [['sessions', '2026-11-26']]);
+});
+
+test('an unverified closed day defers the requested date before any market follow-up', (t) => {
+  const out = run(t, friday, () => ({
+    data: [{ today: { date: '2026-11-27', regularMarket: null } }],
+  }));
+  assert.deepEqual(
+    [out.report.status, out.report.reason, out.report.date, out.code],
+    ['deferred', 'CLI_RESULT_UNAVAILABLE', '2026-11-27', 2],
+  );
+  assert.deepEqual(out.calls, [['sessions', '2026-11-27']]);
+});
+
+test('mismatched session evidence cannot establish a holiday', (t) => {
+  const date = '2026-11-27';
+  const source = { provider: 'tossinvest', endpoint: '/api/v1/market-calendar/US', date };
+  const row = { today: { date, regularMarket: null } };
+  for (const fields of [
+    { source: null },
+    { source: { ...source, endpoint: '/api/v1/prices' } },
+    { source: { ...source, date: '2026-11-26' } },
+    { source: { ...source, symbol: null } },
+    { data: [row, row] },
+    { data: [{ today: { date: '2026-11-26', regularMarket: null }, nextBusinessDay: row.today }] },
+  ]) {
+    const out = run(
+      t,
+      friday,
+      (_args, fixture) => ({ ...fixture, source: fixture.source ?? undefined }),
+      { source, data: [row], ...fields },
+    );
+    assert.deepEqual(
+      [out.report.status, out.report.reason, out.report.date, out.code],
+      ['deferred', 'CLI_RESULT_UNAVAILABLE', date, 2],
+    );
+    assert.deepEqual(out.calls, [['sessions', date]]);
+  }
+});
+
+test('a session CLI error retains its reason with provider-only evidence', (t) => {
+  const out = run(t, friday, () => ({ status: 'error', error: { code: 'PERMISSION_DENIED' } }));
+  assert.deepEqual(
+    [out.report.status, out.report.reason, out.report.date, out.code],
+    ['deferred', 'PERMISSION_DENIED', '2026-11-27', 2],
+  );
+  assert.deepEqual(out.calls, [['sessions', '2026-11-27']]);
 });
 
 test('the alert consumes a partial closed-day calendar from the real Toss CLI', (t) => {
@@ -96,7 +143,19 @@ function marketAnswer([command, target, ...options], fixture) {
     return date === fixture.unknownDate ? { date } : { date, regularMarket };
   }
   if (command === 'sessions') {
-    return { data: [{ today: day(target) }] };
+    const source = { provider: 'tossinvest', endpoint: '/api/v1/market-calendar/US', date: target };
+    if (target === fixture.wrongSourceDate) source.date = '2026-11-01';
+    return {
+      source,
+      status: 'partial',
+      omissions: [
+        {
+          field: target === fixture.unknownDate ? 'today.regularMarket' : 'today.preMarket',
+          reason: 'session_unknown',
+        },
+      ],
+      data: [{ today: day(target) }],
+    };
   }
   if (
     command === 'rankings' &&
@@ -328,13 +387,29 @@ test('an explicit Friday holiday completes the week at Thursday close and uses t
   );
 });
 
+test('a mismatched calendar for a past or remaining weekday stops evaluation at that date', (t) => {
+  for (const [at, date, closedFriday] of [
+    [friday, '2026-11-11', false],
+    ['2026-11-26T21:00:00Z', '2026-11-27', true],
+  ]) {
+    const out = run(t, at, marketAnswer, { wrongSourceDate: date, closedFriday });
+    assert.deepEqual(
+      [out.report.status, out.report.reason, out.report.date, out.code],
+      ['deferred', 'SCHEDULE_UNKNOWN', date, 2],
+    );
+    assert.equal(out.calls.at(-1)[1], date);
+    assert.ok(out.calls.every(([cmd]) => cmd === 'sessions'));
+  }
+});
+
 test('missing target or intervening session defers the round without substituting an older week', (t) => {
   for (const date of ['2026-11-27', '2026-11-11']) {
     const out = run(t, friday, marketAnswer, { unknownDate: date });
     assert.equal(out.code, 2);
     assert.equal(out.report.status, 'deferred');
     assert.equal(out.report.date, date);
-    assert.ok(!out.calls.some(([cmd]) => cmd === 'rankings'));
+    assert.equal(out.report.reason, 'SCHEDULE_UNKNOWN');
+    assert.ok(out.calls.every(([cmd]) => cmd === 'sessions'));
   }
 });
 

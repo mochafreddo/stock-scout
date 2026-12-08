@@ -16,7 +16,8 @@ function market(symbols, [command, target]) {
   const date = (day) => '2026-11-' + String(day).padStart(2, '0');
   let data;
   const source = { provider: 'tossinvest' };
-  if (command === 'sessions')
+  if (command === 'sessions') {
+    Object.assign(source, { endpoint: '/api/v1/market-calendar/US', date: target });
     data = [
       {
         today: {
@@ -28,7 +29,7 @@ function market(symbols, [command, target]) {
         },
       },
     ];
-  else if (command === 'rankings') {
+  } else if (command === 'rankings') {
     Object.assign(source, {
       endpoint: '/api/v1/rankings',
       type: 'MARKET_TRADING_AMOUNT',

@@ -1,6 +1,23 @@
 import { TossError } from './toss-client.ts';
 import { laterThan, record, symbolPattern, validTime, wholeSecondMillis } from './toss-values.ts';
 
+export const usCalendarEndpoint = '/api/v1/market-calendar/US';
+
+export function matchesSessionQuery(
+  source: Record<string, unknown>,
+  data: Record<string, unknown>[],
+  status: unknown,
+  date: string,
+) {
+  return (
+    source.endpoint === usCalendarEndpoint &&
+    source.date === date &&
+    !Object.hasOwn(source, 'symbol') &&
+    (status === 'error' ||
+      (data.length === 1 && record(data[0].today) && data[0].today.date === date))
+  );
+}
+
 const sessions = ['dayMarket', 'preMarket', 'regularMarket', 'afterMarket'] as const;
 type SessionName = (typeof sessions)[number];
 type SessionInterval = { startTime: string; endTime: string };

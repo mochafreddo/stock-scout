@@ -25,7 +25,10 @@ function fixture(t) {
     const today = { date };
     const scenario = process.env.MARKET;
     let data = [{today}], source = {provider:'tossinvest'}, omissions = [];
-    if (scenario === 'closed') today.regularMarket = null;
+    if (command === 'sessions')
+      Object.assign(source, {endpoint:'/api/v1/market-calendar/US', date});
+    if (scenario === 'wrong-calendar') source.date = '2026-11-26';
+    if (scenario === 'closed' || scenario === 'wrong-calendar') today.regularMarket = null;
     if (['empty','candidates','timestamp','shifted','wrong-ranking'].includes(scenario)) {
       if (command === 'sessions')
         today.regularMarket = {startTime:date+'T09:30:00-05:00', endTime:date+'T16:00:00-05:00'};
@@ -65,6 +68,7 @@ function fixture(t) {
           {symbol:'HOLD', status:'not_queried',reason:'REQUEST_LIMIT'}];
       }
     }
+    if (scenario === 'closed' && command === 'sessions') omissions.push({field:'today.preMarket',reason:'session_unknown'});
     const partial = omissions.length > 0 || (command === 'candles-batch' && data.some(item => item.status === 'not_queried'));
     console.log(JSON.stringify({ version: 1, status: partial ? 'partial' : 'success', data, omissions, source, retrievedAt:'2026-11-27T11:55:00Z' }));
     process.exitCode = partial ? 2 : 0;
@@ -194,20 +198,25 @@ test('explicit rejection and missing confirmations keep their outcome and never 
   }
 });
 
-test('a mismatched ranking sends a deferral and a rejected send takes exit-code priority', async (t) => {
-  for (const [reply, delivery, code] of [
-    ['accepted', 'accepted', 2],
-    ['rejected', 'rejected', 1],
-  ]) {
-    const f = fixture(t);
-    const sent = await f.run({ MARKET: 'wrong-ranking', TELEGRAM_REPLY: reply });
-    assert.deepEqual(
-      [sent.report.status, sent.report.reason, sent.report.delivery.status, sent.code],
-      ['deferred', 'CLI_RESULT_UNAVAILABLE', delivery, code],
-    );
-    assert.match(f.requests()[0].body.text, /회차 평가 보류/);
-  }
-});
+for (const scenario of ['wrong-ranking', 'wrong-calendar']) {
+  test(`${scenario} sends a deferral and a rejected send takes exit-code priority`, async (t) => {
+    for (const [reply, delivery, code] of [
+      ['accepted', 'accepted', 2],
+      ['rejected', 'rejected', 1],
+    ]) {
+      const f = fixture(t);
+      const sent = await f.run({ MARKET: scenario, TELEGRAM_REPLY: reply });
+      assert.deepEqual(
+        [sent.report.status, sent.report.reason, sent.report.delivery.status, sent.code],
+        ['deferred', 'CLI_RESULT_UNAVAILABLE', delivery, code],
+      );
+      assert.match(f.requests()[0].body.text, /회차 평가 보류/);
+      const again = await f.run({ MARKET: scenario });
+      assert.deepEqual(again.report.delivery, { status: delivery, previouslyAttempted: true });
+      assert.equal(f.requests().length, 1);
+    }
+  });
+}
 
 test('concurrent manual and scheduled sends share one attempt for the New York date', async (t) => {
   const f = fixture(t);

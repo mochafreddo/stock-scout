@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { candleQuery } from './toss-candles.ts';
 import { matchesRankingSource, rankingDurations, rankingTypes } from './toss-discovery.ts';
 import { priceAge, priceQuery } from './toss-prices.ts';
-import { validDate } from './toss-sessions.ts';
+import { matchesSessionQuery, validDate } from './toss-sessions.ts';
 import { isinPattern, listingKey, marketPattern, usMarkets } from './toss-stock.ts';
 import {
   currencyPattern,
@@ -316,13 +316,7 @@ export function matchesMarketQuery(response: CliResponse, args: string[]) {
       );
     }
     case 'sessions':
-      return (
-        source.endpoint === '/api/v1/market-calendar/US' &&
-        source.date === target &&
-        !Object.hasOwn(source, 'symbol') &&
-        (status === 'error' ||
-          (data.length === 1 && record(data[0].today) && data[0].today.date === target))
-      );
+      return matchesSessionQuery(source, data, status, target);
     default:
       return false;
   }

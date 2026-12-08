@@ -656,6 +656,16 @@ const partialSession = {
 };
 checkQueryResults('sessions', [
   ['matching date', sessionArgs, sessionRows(sessionRow), true],
+  ...[{ date: '2026-11-25' }, { symbol: 'DEMO' }].map((fields) => {
+    const response = sessionRows(sessionRow);
+    return [
+      'wrong session source ' + Object.keys(fields)[0],
+      sessionArgs,
+      { ...response, source: { ...response.source, ...fields } },
+      false,
+    ];
+  }),
+  ['provider-only calendar error', sessionArgs, redactedError, true],
   ['regular session missing', sessionArgs, partialSession, true],
   ['wrong calendar row date', sessionArgs, sessionRows({ today: { date: '2026-11-25' } }), false],
   [

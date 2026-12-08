@@ -342,6 +342,13 @@ test('schedule evidence and expiry boundaries distinguish safe failure reasons',
       },
     ],
     [
+      'DRAFT_SCHEDULE_MISSING',
+      (v) => {
+        v.sessions.source.dateTimeZone = 'UTC';
+        v.sessions.source.date = '2026-11-05';
+      },
+    ],
+    [
       'DRAFT_MARKET_CLOSED',
       (v) => {
         v.sessions.data[0].today.regularMarket = null;
