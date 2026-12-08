@@ -197,7 +197,7 @@ for (const [label, fields] of [
   ['an empty ranking with no query metadata', { rankingSource: { provider: 'tossinvest' } }],
   ['an empty ranking for a different count', { rankingOverrides: { count: '10' } }],
 ]) {
-  test(label + ' defers the report before any stock or candle query', (t) => {
+  test(`${label} defers the report before any stock or candle query`, (t) => {
     const out = run(t, friday, marketAnswer, fields);
     assert.deepEqual(
       [out.report.status, out.report.reason, out.code],
