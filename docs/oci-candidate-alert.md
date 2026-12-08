@@ -6,14 +6,17 @@
 
 조회 CLI와 알림 작업을 함께 검증한 **같은 커밋**을 읽기 전용 체크아웃으로 준비하세요. 아래 `FULL_SHA`를 그 커밋의 전체 SHA로, `/opt/node/bin/node`를 [저장소 지정 버전](../mise.toml)의 실제 실행 파일 절대 경로로 바꾸세요. 작업 디렉터리에서 `git rev-parse HEAD`와 `git status --porcelain`으로 SHA 일치와 변경 없음, 절대 경로의 `node --version`으로 버전을 확인하세요.
 
-OCI 호스트 작업 승인을 받은 뒤 실제 타이머와 같은 시간대·서비스 사용자·작업 디렉터리·Node 경로에서 **합성 전용 서비스**를 한 번 예약하세요. 운영 비밀 파일이나 운영 상태 디렉터리를 연결하지 말고 외부 네트워크를 차단하세요. 아래 두 줄을 합성 서비스의 `Type=oneshot`에 순서대로 지정하세요. 첫 줄에는 서비스 사용자 소유의 저장소 밖 합성 `TOSS_STATE_DIR`(0700)과 더미 `clientId`·`clientSecret`만 담은 `credentials.json`(0600)을 준비합니다. 두 번째 줄은 시장 CLI와 텔레그램 응답을 대체하고 발송 시도까지 자체 임시 디렉터리에 격리합니다.
+OCI 호스트 작업 승인을 받은 뒤 실제 타이머와 같은 시간대·서비스 사용자·작업 디렉터리·Node 경로에서 **합성 전용 서비스**를 한 번 예약하세요. 운영 비밀 파일이나 운영 상태 디렉터리를 연결하지 말고 외부 네트워크를 차단하세요. 아래 세 줄을 합성 서비스의 `Type=oneshot`에 순서대로 지정하세요. 준비 점검용으로 서비스 사용자 소유의 저장소 밖 합성 `TOSS_STATE_DIR`(0700)과 더미 `clientId`·`clientSecret`만 담은 `credentials.json`(0600)을 준비하세요. 마지막 테스트는 시장 CLI와 텔레그램 응답을 대체하고 발송 시도를 자체 임시 디렉터리에 격리합니다.
 
 ```ini
+ExecStart=/opt/node/bin/node --input-type=commonjs -e "process.exitCode = require('node:child_process').spawnSync(process.execPath, ['--version'], {env: {}, stdio: 'inherit'}).status ?? 1"
 ExecStart=/opt/node/bin/node scripts/toss.ts readiness
 ExecStart=/opt/node/bin/node --test "--test-name-pattern=private message distinguishes an empty evaluation" tests/candidate-telegram.test.mjs
 ```
 
-예약 발동 시각, 실제 Node 버전과 SHA, 첫 명령의 `ready`와 종료 코드 0, 둘째 명령의 지정한 테스트 통과를 확인하세요. Linux 부팅 정보와 시간 네임스페이스를 서비스에서 읽지 못해 `CLOCK_UNCERTAIN`이 나오면 [준비 점검](toss-cli.md#로컬-조회-준비-점검)의 원인부터 확인하세요. 운영 명령에서 `--send`만 빼도 시장 조회와 실적 탐색은 실행되므로 합성 점검에는 위 명령을 사용하세요.
+첫 명령은 같은 Node 실행 파일을 빈 환경으로 자식 프로세스에서 구동합니다. 자식이 시작되지 않거나 동적 라이브러리 오류가 나면, 서비스 안에서 필요한 라이브러리를 찾을 수 있는지 확인하세요. 예를 들어 Linux ARM64에서 `libatomic.so.1`을 찾지 못했다면 부모의 `LD_LIBRARY_PATH`에만 의존하는 설정을 점검하세요.
+
+예약 발동 시각과 SHA를 대조하고, 자식 Node의 버전 출력과 종료 코드 0, 준비 점검의 `ready`와 종료 코드 0, 마지막 테스트 통과를 확인하세요. Linux 부팅 정보와 시간 네임스페이스를 서비스에서 읽지 못해 `CLOCK_UNCERTAIN`이 나오면 [준비 점검](toss-cli.md#로컬-조회-준비-점검)의 원인부터 확인하세요. 운영 명령에서 `--send`만 빼도 시장 조회와 실적 탐색은 실행되므로 합성 점검에는 위 명령을 사용하세요.
 
 ## 2. 운영 승인과 Mac 인계
 
@@ -21,6 +24,11 @@ ExecStart=/opt/node/bin/node --test "--test-name-pattern=private message disting
 2. 그때까지 Mac의 기존 이용을 유지하세요. 전환 시각에는 같은 토스 클라이언트를 쓰는 Mac의 Dot 예약·터널·수동 조회 등 새 호출을 멈추고 진행 중인 조회와 토큰 갱신이 끝났는지 확인하세요. 이후 OCI 한 곳에서만 실조회·갱신을 시작하세요. Mac의 토큰·잠금·부팅 시계 상태를 OCI로 복제하지 마세요. 기존 발급 결과 미확인이나 호출 대기가 남았으면 [인증 상태 복구 안내](auth-recovery.md)에 따라 해소할 때까지 전환을 보류하세요.
 3. OCI 서비스 계정에 승인된 저장소 밖 비동기화 경로를 준비하세요. `TOSS_STATE_DIR`와 `STOCK_SCOUT_ALERT_STATE_DIR`는 서비스 계정 소유의 0700 영구 디렉터리이며 심볼릭 링크를 거치지 않는 절대 경로여야 합니다. 토스 디렉터리의 `credentials.json`은 0600으로 보관하세요. 알림 디렉터리는 거래일별 발송 시도 기록을 보존하므로 재시작·배포 때도 같은 경로를 사용하세요.
 4. 예시의 `EnvironmentFile`에는 `TELEGRAM_BOT_TOKEN`, 지정한 개인 채팅의 양의 정수 `TELEGRAM_CHAT_ID`, SEC 요청에 사용할 승인된 `STOCK_SCOUT_SEC_USER_AGENT`를 설정하세요. 연락처 설정이 없으면 실적 일정은 `SEC_CONTACT_UNCONFIGURED`로 남습니다. 이 파일은 저장소 밖에서 서비스 관리자만 읽는 0600으로 두세요. 키·토큰·채팅 ID·연락처를 유닛 본문, 명령 인수, 운영 기록이나 공유 로그에 넣지 마세요. 운영 환경에서 합성 CLI 경로(`STOCK_SCOUT_MARKET_CLI`)와 테스트용 `NODE_OPTIONS`가 설정되지 않았는지 확인하세요.
+
+### 기존 텔레그램 봇 연결
+
+1. 사용자가 [BotFather](https://t.me/BotFather)의 `/mybots`에서 지정한 봇을 선택하고 기존 API Token을 열었다고 알려주면, 보안 입력란으로 토큰만 받으세요. 입력 시간이 만료되면 사용자가 다시 준비됐다고 알린 뒤 새 입력란을 여세요. [`getMe`](https://core.telegram.org/bots/api#getme)로 확인한 봇의 `@username`이 사용자가 지정한 봇과 일치할 때 기존 보호 파일에 토큰을 저장하세요.
+2. 사용자가 알림을 받을 봇과의 개인 채팅에 이번에 만든 일회용 확인 문구를 한 번 보내게 하세요. 봇이 받은 메시지 중 `chat.type`이 `private`이고 본문이 확인 문구와 정확히 일치하는 메시지 하나를 확인한 뒤 같은 보호 파일에 그 채팅 ID를 저장하세요. 일치하는 메시지가 없거나 여러 건이면 설정을 보류하세요. 수신 웹훅이 활성화된 봇은 기존 수신 경로에서 확인하세요. [Telegram 업데이트 수신 안내](https://core.telegram.org/bots/api#getting-updates)
 
 ## 3. 예약과 수동 실행
 
