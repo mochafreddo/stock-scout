@@ -28,6 +28,8 @@ mise exec -- pnpm install --offline --frozen-lockfile --ignore-scripts
 
 저장소 루트에서 실행하세요. 명령 정의와 검사 대상은 [package.json](../package.json)의 `scripts`를 기준으로 합니다.
 
+작업 중인 Markdown의 링크·제목 앵커·공백은 [문서 검사 명령](#커밋푸시-검사)으로 확인하세요.
+
 ```sh
 mise exec -- pnpm run check
 mise exec -- pnpm run typecheck
