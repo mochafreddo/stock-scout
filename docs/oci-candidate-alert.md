@@ -95,6 +95,8 @@ WantedBy=timers.target
 
 `stock-scout-candidate-alert.service`와 `stock-scout-investment-report.service`를 같은 커밋으로 갱신하세요. 타이머의 실행 상태와 부팅 시 활성화 설정을 유지하세요. 운영 상태 디렉터리와 자격 증명 설정은 그대로 사용하세요.
 
+보호된 릴리스의 SHA는 서비스의 유효한 `WorkingDirectory`가 승인된 읽기 전용 릴리스인지 확인한 뒤 조회하세요. 관리자 권한이 필요한 경우, 승인 범위에서 검증한 절대 경로를 `release`에 넣고 `sudo -n git -c safe.directory="$release" -C "$release" rev-parse HEAD`를 실행하세요. 전환 전에 조회가 실패하거나 전체 SHA가 예상값과 다르면 전환을 보류하세요.
+
 1. 두 서비스의 유효한 설정을 확인하세요. `systemctl show`에서 `FragmentPath`, `DropInPaths`, `WorkingDirectory`, `ExecStart`, `ActiveState`를 확인하고, 각 타이머의 `ActiveState`, `UnitFileState`, `NextElapseUSecRealtime`을 기록하세요. 기존 릴리스 경로와 SHA는 서비스별로 기록하세요. 실행 중인 서비스가 있거나 다음 예약 전에 검증과 복구를 마칠 시간이 부족하면 다른 작업 시간대를 잡으세요.
 2. [번들 검증 절차](#1-oci에서-실자료-없이-예약-환경-확인)로 게시를 확인한 전체 SHA를 읽기 전용 릴리스로 설치하세요. 새 릴리스에서 `sudo ./scripts/oci-synthetic-preflight.sh`를 실행하세요. [합성 점검 명령](../scripts/oci-synthetic-preflight.sh)은 각 유닛의 서비스 계정, Node 실행 파일 및 전용 로더 캐시 마운트를 읽어 네트워크가 격리된 임시 서비스에 적용합니다. 빈 환경의 자식 Node와 두 보고서의 합성 검사가 통과한 뒤 경로를 전환하세요.
 3. 각 서비스의 릴리스 경로 drop-in인 `90-stock-scout-release.conf`를 관리자만 접근하는 위치에 백업하세요. 파일이 없으면 그 상태를 기록하세요. 두 서비스의 `WorkingDirectory`와 `ExecStart`의 스크립트 경로를 같은 새 릴리스로 바꾸세요. `ExecStart`를 drop-in에서 재정의할 때는 빈 `ExecStart=`로 기존 정의를 지운 뒤 새 명령을 적고, 각 서비스의 Node 경로와 인수를 그대로 사용하세요. 두 파일을 모두 준비한 뒤 각각 같은 디렉터리에서 이름을 바꿔 교체하세요.
@@ -105,7 +107,7 @@ WantedBy=timers.target
 
 | 확인할 항목 | 승인한 미국 거래일에 남길 근거 |
 | --- | --- |
-| OCI 예약 발동 | 타이머의 실제 발동 시각(KST), 해당 서비스 실행 시각·종료 코드, 실행 당시 체크아웃 전체 SHA·Node 절대 경로를 대조하세요. 수동 실행은 별도로 표시하세요. |
+| OCI 예약 발동 | 타이머의 실제 발동 시각(KST), 해당 서비스 실행 시각·종료 코드, 실행 당시 체크아웃 전체 SHA·Node 절대 경로를 대조하세요. 보호된 릴리스의 SHA는 [위 조회 절차](#이미-설치된-두-서비스의-재배포)를 따르세요. 수동 실행은 별도로 표시하세요. |
 | 실제 시장 조회 | 운영 환경에서 해당 회차의 뉴욕 거래일과 보고 시각, 실제 공급자 응답에서 확보한 순위 집계 시각 또는 일봉 조회 시각·범위 등 승인한 최소 근거를 확인하세요. 시각 누락, 일부 보류, 조회 실패는 그대로 기록하세요. 서비스 기동만으로 성공 처리하지 마세요. |
 | 텔레그램 요청 | 같은 회차의 `delivery.status`와 `previouslyAttempted`를 확인하세요. `accepted`는 지정한 개인 채팅에 대한 API 수락입니다. 종료 코드 2도 일부·전체 평가 보류를 뜻할 수 있으므로 발송 결과와 구별하세요. |
 | 실제 수신 | 사용자가 휴대전화의 지정한 개인 채팅에서 해당 뉴욕 거래일·보고 기준 시각의 메시지를 직접 확인한 시각을 따로 기록하세요. 확인 전에는 수신 미검증입니다. |
