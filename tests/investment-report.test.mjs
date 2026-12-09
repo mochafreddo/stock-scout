@@ -233,6 +233,7 @@ function openReport(t, response = opinion, options = {}) {
       TEST_CLOCK_START: String(Date.parse(at)),
       TEST_CLI_TRACE: f.cliTrace,
       NODE_OPTIONS: '--import=' + mock,
+      STOCK_SCOUT_ALERT_STATE_DIR: f.directory,
       REPORT_TRACE: trace,
       OPINION: JSON.stringify(response),
       OPENAI_MODEL: 'test-model',
