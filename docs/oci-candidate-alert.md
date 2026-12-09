@@ -95,7 +95,7 @@ WantedBy=timers.target
 
 `stock-scout-candidate-alert.service`와 `stock-scout-investment-report.service`를 같은 커밋으로 갱신하세요. 타이머의 실행 상태와 부팅 시 활성화 설정을 유지하세요. 운영 상태 디렉터리와 자격 증명 설정은 그대로 사용하세요.
 
-보호된 릴리스의 SHA는 서비스의 유효한 `WorkingDirectory`가 승인된 읽기 전용 릴리스인지 확인한 뒤 조회하세요. 관리자 권한이 필요한 경우, 승인 범위에서 검증한 절대 경로를 `release`에 넣고 `sudo -n git -c safe.directory="$release" -C "$release" rev-parse HEAD`를 실행하세요. 전환 전에 조회가 실패하거나 전체 SHA가 예상값과 다르면 전환을 보류하세요.
+보호된 릴리스의 SHA는 서비스의 유효한 `WorkingDirectory`가 승인된 읽기 전용 릴리스인지 확인한 뒤 조회하세요. 관리자 권한이 필요한 경우, 승인 범위의 절대 경로를 `release`에 넣으세요. `sudo -n realpath -- "$release"`의 출력이 `release`와 일치하는지 확인한 뒤 `sudo -n git -c safe.directory="$release" -C "$release" rev-parse HEAD`를 실행하세요. 경로 또는 SHA 조회에 실패하거나 결과가 예상값과 다르면 전환을 보류하세요.
 
 1. 두 서비스의 유효한 설정을 확인하세요. `systemctl show`에서 `FragmentPath`, `DropInPaths`, `WorkingDirectory`, `ExecStart`, `ActiveState`를 확인하고, 각 타이머의 `ActiveState`, `UnitFileState`, `NextElapseUSecRealtime`을 기록하세요. 기존 릴리스 경로와 SHA는 서비스별로 기록하세요. 실행 중인 서비스가 있거나 다음 예약 전에 검증과 복구를 마칠 시간이 부족하면 다른 작업 시간대를 잡으세요.
 2. [번들 검증 절차](#1-oci에서-실자료-없이-예약-환경-확인)로 게시를 확인한 전체 SHA를 읽기 전용 릴리스로 설치하세요. 새 릴리스에서 `sudo ./scripts/oci-synthetic-preflight.sh`를 실행하세요. [합성 점검 명령](../scripts/oci-synthetic-preflight.sh)은 각 유닛의 서비스 계정, Node 실행 파일 및 전용 로더 캐시 마운트를 읽어 네트워크가 격리된 임시 서비스에 적용합니다. 빈 환경의 자식 Node와 두 보고서의 합성 검사가 통과한 뒤 경로를 전환하세요.
