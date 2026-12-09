@@ -108,11 +108,11 @@ function steps(command, target, scenario) {
   }
 }
 async function httpResponse(url, init) {
-  const body = JSON.parse(await new Response(init.body).text());
+  const payload = new Response(init.body, { headers: init.headers });
   const { appendFileSync } = await import('node:fs');
   const log = (event) => appendFileSync(process.env.REPORT_TRACE, JSON.stringify(event) + '\n');
   if (url === 'https://api.openai.com/v1/responses') {
-    log({ model: JSON.parse(body.input) });
+    log({ model: JSON.parse((await payload.json()).input) });
     return Response.json({
       status: 'completed',
       output: [
@@ -126,13 +126,16 @@ async function httpResponse(url, init) {
     });
   }
   if (url === 'https://api.telegram.org/bot123:dummy/sendMessage') {
-    log({ text: body.text });
-    return Response.json({
-      ok: true,
-      result: { message_id: 1, chat: { type: 'private', id: 123 } },
-    });
-  }
-  throw Error('Unexpected HTTP request');
+    log({ text: (await payload.json()).text });
+  } else if (url === 'https://api.telegram.org/bot123:dummy/sendDocument') {
+    const form = await payload.formData();
+    const file = form.get('document');
+    log({ document: await file.text(), name: file.name, chat: form.get('chat_id') });
+  } else throw Error('Unexpected HTTP request');
+  return Response.json({
+    ok: true,
+    result: { message_id: 1, chat: { type: 'private', id: 123 } },
+  });
 }
 
 async function report(t, opinions, overrides = {}, modelFeedback = feedback) {
@@ -182,10 +185,8 @@ async function report(t, opinions, overrides = {}, modelFeedback = feedback) {
     }
   `,
   );
-  const result = spawnSync(
-    process.execPath,
-    ['scripts/investment-report.ts', '--at', at, '--send'],
-    {
+  const run = () =>
+    spawnSync(process.execPath, ['scripts/investment-report.ts', '--at', at, '--send'], {
       encoding: 'utf8',
       env: {
         PATH: process.env.PATH,
@@ -203,13 +204,15 @@ async function report(t, opinions, overrides = {}, modelFeedback = feedback) {
         TELEGRAM_BOT_TOKEN: '123:dummy',
         TELEGRAM_CHAT_ID: '123',
       },
-    },
-  );
+    });
+  const result = run();
   const events = readRequests(trace);
   return {
     model: events.find((e) => e.model)?.model,
     text: events.find((e) => e.text)?.text,
     calls: readRequests(f.cliTrace),
+    rerun: run,
+    readEvents: () => readRequests(trace),
     result,
   };
 }
@@ -407,4 +410,54 @@ test('an unknown security type still permits review of a uniquely identified US 
   assert.equal(listed.securityType, null);
   assert.ok(listed.bars.length);
   assert.ok(text.includes('UNTYPED · 유지'));
+});
+
+test('many matched holdings retain their evidence and final feedback in one document across reruns', async (t) => {
+  const symbols = ['COMMON', ...Array.from({ length: 23 }, (_, i) => 'HELD' + i)];
+  const items = symbols.map((symbol, i) => ({ ...holding(symbol), quantity: String(i + 1) }));
+  const opinions = symbols.map((symbol) => ({
+    symbol,
+    action: 'hold',
+    reason: ['bars_limited', 'position_risk'],
+    refs: ['holding', 'bars', 'quote', 'earnings'].map((kind) => symbol + '.' + kind),
+  }));
+  const { model, result, rerun, readEvents } = await report(t, opinions, {
+    holdings: { ...summary, items },
+  });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const again = rerun();
+  assert.equal(again.status, 0, again.stdout + again.stderr);
+  assert.equal(JSON.parse(again.stdout).status, 'previously_attempted');
+  const events = readEvents();
+  assert.equal(events.length, 2);
+  assert.deepEqual(events[0].model, model);
+  const { document, name, chat } = events[1];
+  assert.equal(chat, '123');
+  assert.match(name, /2026-11-27.*\.txt$/);
+  assert.ok([...document].length > 4096);
+
+  assert.deepEqual(
+    model.account.holdings.map(({ symbol, quantity }) => [symbol, quantity]).sort(),
+    items.map(({ symbol, quantity }) => [symbol, quantity]).sort(),
+  );
+  assert.deepEqual(
+    model.listings.map(({ symbol, rank }) => [symbol, rank]).sort(),
+    [['COMMON', 1], ['NEW', 2], ...symbols.slice(1).map((symbol) => [symbol, null])].sort(),
+  );
+  const [reportText, feedbackText] = document.split('프로그램 사용 피드백');
+  for (const symbol of symbols) {
+    const block = reportText.split(symbol + ' · 유지\n')[1]?.split('\n\n')[0];
+    assert.ok(block, symbol);
+    for (const evidence of [
+      '일봉의 확보 범위가 좁아 주봉 해석에 한계가 있습니다.',
+      '기존 보유 규모와 손익 노출을 고려했습니다.',
+      '토스 미국 보유 종목 · ' + symbol + ' · 조회 ',
+      '토스 수정 일봉 · 1개 · 최근 2026-11-20',
+      '토스 시세 · 10.50 USD · 원천 2026-11-27T11:30',
+      'SEC 실적 일정 · 미확인 · SEC_CONTACT_UNCONFIGURED',
+    ])
+      assert.ok(block.includes(evidence), symbol + ' missing ' + evidence);
+  }
+  assert.match(feedbackText, /미국 거래대금 순위로 신규 검토 범위를 정했습니다\./);
+  assert.match(feedbackText, /ranking · 토스 미국 1일 거래대금 순위 · 집계 2026-11-27T11:00/);
 });
