@@ -66,13 +66,12 @@ function steps(command, target, scenario) {
       ];
     case 'rankings':
       return [ok('rankings', scenario.rankings)];
-    case 'stock':
-      return [
-        ok(
-          'stocks',
-          target === 'DUAL' ? [stock(target), stock(target, 'NASDAQ')] : [stock(target)],
-        ),
-      ];
+    case 'stock': {
+      const rows = [stock(target)];
+      if (target === 'DUAL') rows.push(stock(target, 'NASDAQ'));
+      if (target === 'INCOMPLETE') rows.push({ ...rows[0], isinCode: 'invalid' });
+      return [ok('stocks', rows)];
+    }
     case 'candles-batch':
       return target.split(',').flatMap((symbol) => [
         ok('stocks', [stock(symbol)]),
@@ -403,9 +402,9 @@ test('ambiguous ranked holdings are deferred while the union can exceed a candle
   assert.ok(text.includes('OUT · 판단 보류'));
 });
 
-test('an unknown security type still permits review of a uniquely identified US holding', async (t) => {
+test('a holding with an unknown type remains usable, while an invalid stock row defers review', async (t) => {
   const { model, text, result } = await report(t, [opinion('UNTYPED', 'hold')], {
-    holdings: { ...summary, items: [holding('UNTYPED')] },
+    holdings: { ...summary, items: [holding('UNTYPED'), holding('INCOMPLETE')] },
   });
   assert.equal(result.status, 0, result.stdout);
   const listed = model.listings.find((l) => l.symbol === 'UNTYPED');
@@ -413,6 +412,13 @@ test('an unknown security type still permits review of a uniquely identified US 
   assert.equal(listed.securityType, null);
   assert.ok(listed.bars.length);
   assert.ok(text.includes('UNTYPED · 유지'));
+  assert.equal(
+    model.listings.some((listing) => listing.symbol === 'INCOMPLETE'),
+    false,
+  );
+  assert.deepEqual(model.account.deferred, [
+    { symbol: 'INCOMPLETE', reason: 'HOLDING_IDENTITY_UNCONFIRMED' },
+  ]);
 });
 
 test('many matched holdings retain their evidence and final feedback in one document across reruns', async (t) => {

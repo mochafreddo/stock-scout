@@ -11,13 +11,7 @@ import { dailyBarEvidence } from './daily-bar-evidence.ts';
 import { collectAccount } from './investment-report-account.ts';
 import { matchesPriceQuery, priceAge, priceQuery } from './toss-prices.ts';
 import { usDate } from './toss-sessions.ts';
-import {
-  isinPattern,
-  matchesStockQuery,
-  securityTypes,
-  stockQuery,
-  usMarkets,
-} from './toss-stock.ts';
+import { securityTypes, usMarkets } from './toss-stock.ts';
 import { laterThan, nonnegativeDecimal, record, validTime } from './toss-values.ts';
 
 type Calendar = ReturnType<typeof reportCalendar>;
@@ -123,20 +117,6 @@ export async function collectMarketEvidence(
           nonnegativeDecimal(row.tradingAmount)
         )
           amounts.set(row.symbol, row.tradingAmount);
-    } else {
-      const stock = result.data[0];
-      if (
-        !matchesStockQuery(result, stockQuery(args[1], args.slice(2))) ||
-        (result.source.symbol !== undefined && result.source.symbol !== stock.symbol) ||
-        (result.source.market !== undefined && result.source.market !== stock.market) ||
-        (result.source.isinCode !== undefined && result.source.isinCode !== stock.isinCode) ||
-        (stock.isinCode !== null &&
-          !(typeof stock.isinCode === 'string' && isinPattern.test(stock.isinCode)))
-      ) {
-        const failed = { ...result, status: 'error', error: 'IDENTITY_UNCONFIRMED', data: [] };
-        stocks.set(args[1], failed);
-        return failed;
-      }
     }
     return result;
   }

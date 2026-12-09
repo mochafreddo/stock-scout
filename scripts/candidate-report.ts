@@ -9,7 +9,7 @@ import {
   parseSessionInterval,
   validDate,
 } from './toss-sessions.ts';
-import { usMarkets } from './toss-stock.ts';
+import { isinPattern, matchesStockQuery, stockQuery, usMarkets } from './toss-stock.ts';
 import {
   compareNonnegativeDecimals,
   laterThan,
@@ -73,7 +73,7 @@ export function marketWithin(remainingMs: number, ...args: string[]): MarketResu
           !value.data.every((row) => row.status === 'error' || row.status === 'not_queried')))
     )
       throw new Error();
-    return {
+    const response: MarketResult = {
       retrievedAt: value.retrievedAt,
       status: value.status,
       data: value.data,
@@ -86,6 +86,19 @@ export function marketWithin(remainingMs: number, ...args: string[]): MarketResu
           ? value.error.code
           : null,
     };
+    if (args[0] === 'stock' && response.status !== 'error') {
+      const stock = response.data[0];
+      if (
+        !matchesStockQuery(response, stockQuery(args[1], args.slice(2))) ||
+        ['symbol', 'market', 'isinCode'].some(
+          (key) => response.source[key] !== undefined && response.source[key] !== stock[key],
+        ) ||
+        (stock.isinCode !== null &&
+          !(typeof stock.isinCode === 'string' && isinPattern.test(stock.isinCode)))
+      )
+        return { ...response, status: 'error', data: [], error: 'IDENTITY_UNCONFIRMED' };
+    }
+    return response;
   } catch {
     return unavailable(
       result.error &&

@@ -39,7 +39,8 @@ function market(symbols, [command, target, ...options]) {
       aggregation: 'US_market',
     });
     data = symbols.map((symbol, i) => ({ symbol, rank: i + 1 }));
-  } else if (command === 'stock')
+  } else if (command === 'stock') {
+    source.endpoint = '/api/v1/stocks';
     data = [
       {
         symbol: target,
@@ -50,7 +51,7 @@ function market(symbols, [command, target, ...options]) {
         isinCode: null,
       },
     ];
-  else if (command === 'candles-batch') {
+  } else if (command === 'candles-batch') {
     Object.assign(source, { endpoint: '/api/v1/candles', freshness: 'unknown' });
     const through = options.find((arg) => arg.startsWith('date=')).slice(5);
     const bars = [6, 13, 20, 27]

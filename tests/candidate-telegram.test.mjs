@@ -51,7 +51,10 @@ function fixture(t) {
           omissions = [{reason:'fewer_than_requested'}];
         }
       }
-      if (command === 'stock') data = [{ symbol:date, name:date, securityType:date.startsWith('ETF') ? 'ETF' : 'STOCK', market:'NYSE', isinCode:null, status:'ACTIVE' }];
+      if (command === 'stock') {
+        source.endpoint = '/api/v1/stocks';
+        data = [{ symbol:date, name:date, securityType:date.startsWith('ETF') ? 'ETF' : 'STOCK', market:'NYSE', isinCode:null, status:'ACTIVE' }];
+      }
       if (command === 'candles-batch') {
         const bars = [];
         for (const [week, friday] of [6,13,20].entries()) {

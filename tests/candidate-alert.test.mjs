@@ -185,6 +185,7 @@ function marketAnswer([command, target, ...options], fixture) {
   if (command === 'stock') {
     if (target === 'AMB') return { status: 'error', error: { code: 'IDENTITY_AMBIGUOUS' } };
     return {
+      source: { provider: 'tossinvest', endpoint: '/api/v1/stocks' },
       data: [
         {
           symbol: target,
@@ -195,6 +196,7 @@ function marketAnswer([command, target, ...options], fixture) {
           securityType: target === 'ETF' ? 'ETF' : target === 'ADR' ? 'FOREIGN_STOCK' : 'STOCK',
         },
       ],
+      ...fixture.stockResults?.[target],
     };
   }
   if (command === 'candles-batch') {
@@ -361,6 +363,76 @@ test('original rank and decimal closes choose three, while conflicting, missing 
   assert.equal(batches[0][1], 'UP,ADR,DUP,FOURTH,FLAT,DOWN,GAP,CONFLICT,BUDGET');
   assert.ok(batches[0].includes('adjusted=true'));
   assert.ok(batches[0].includes('date=2026-11-20'));
+});
+
+test('candidate alerts hold a stock result from a different endpoint without requesting its bars', (t) => {
+  const out = run(t, friday, marketAnswer, {
+    symbols: ['UP', 'WRONG'],
+    stockResults: {
+      WRONG: { source: { provider: 'tossinvest', endpoint: '/api/v1/prices' } },
+    },
+  });
+  assert.equal(out.code, 2);
+  assert.deepEqual(out.report.held, [{ rank: 2, symbol: 'WRONG', reason: 'IDENTITY_UNCONFIRMED' }]);
+  assert.deepEqual(
+    out.report.candidates.map(({ symbol }) => symbol),
+    ['UP'],
+  );
+  assert.deepEqual(
+    out.calls.filter(([command]) => command === 'candles-batch').map(([, target]) => target),
+    ['UP'],
+  );
+});
+
+test('candidate alerts distinguish mismatched stock identity from an unusable CLI envelope', (t) => {
+  const listing = {
+    name: 'Listed Inc',
+    market: 'NYSE',
+    status: 'ACTIVE',
+    securityType: 'STOCK',
+    isinCode: 'US0000000001',
+  };
+  const stockSource = { provider: 'tossinvest', endpoint: '/api/v1/stocks' };
+  const out = run(t, friday, marketAnswer, {
+    symbols: ['UP', 'LISTED', 'SYMBOL', 'MARKET', 'ISIN', 'BADISIN', 'ROWS', 'ENVELOPE'],
+    stockResults: {
+      LISTED: {
+        data: [{ ...listing, symbol: 'LISTED' }],
+        source: { ...stockSource, symbol: 'LISTED', market: 'NYSE', isinCode: 'US0000000001' },
+      },
+      SYMBOL: { data: [{ ...listing, symbol: 'OTHER' }] },
+      MARKET: { source: { ...stockSource, market: 'NASDAQ' } },
+      ISIN: { source: { ...stockSource, isinCode: 'US0000000002' } },
+      BADISIN: { data: [{ ...listing, symbol: 'BADISIN', isinCode: 'invalid' }] },
+      ROWS: {
+        data: [
+          { ...listing, symbol: 'ROWS' },
+          { ...listing, symbol: 'ROWS' },
+        ],
+      },
+      ENVELOPE: { source: { ...stockSource, provider: 'other' } },
+    },
+  });
+  assert.equal(out.code, 2);
+  assert.deepEqual(
+    out.report.held.map(({ symbol, reason }) => [symbol, reason]),
+    [
+      ['SYMBOL', 'IDENTITY_UNCONFIRMED'],
+      ['MARKET', 'IDENTITY_UNCONFIRMED'],
+      ['ISIN', 'IDENTITY_UNCONFIRMED'],
+      ['BADISIN', 'IDENTITY_UNCONFIRMED'],
+      ['ROWS', 'IDENTITY_UNCONFIRMED'],
+      ['ENVELOPE', 'CLI_RESULT_UNAVAILABLE'],
+    ],
+  );
+  assert.deepEqual(
+    out.report.candidates.map(({ symbol }) => symbol),
+    ['UP', 'LISTED'],
+  );
+  assert.deepEqual(
+    out.calls.filter(([command]) => command === 'candles-batch').map(([, target]) => target),
+    ['UP,LISTED'],
+  );
 });
 
 test('only the selected listing and matching candle request can supply weekly evidence', (t) => {
