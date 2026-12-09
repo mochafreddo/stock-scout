@@ -18,7 +18,7 @@ import { record } from './toss-values.ts';
 type Report = Awaited<ReturnType<typeof enrichEarnings>> & { reason?: string };
 type Outcome = 'accepted' | 'rejected' | 'unknown';
 
-function privateStateDirectory(directory: string) {
+export function privateStateDirectory(directory: string) {
   if (!isAbsolute(directory) || realpathSync(directory) !== directory) return false;
   const stat = lstatSync(directory);
   if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o777) !== 0o700)
@@ -115,23 +115,35 @@ function message(report: Report) {
   return text;
 }
 
-export async function sendMessage(token: string, chat: string, text: string): Promise<Outcome> {
+export async function sendTelegram(
+  token: string,
+  chat: string,
+  text: string,
+  filename?: string,
+): Promise<Outcome> {
   try {
-    const payload = JSON.stringify({
-      chat_id: chat,
-      text,
-      link_preview_options: { is_disabled: true },
-    });
+    let payload: Response;
+    if (filename) {
+      const form = new FormData();
+      form.set('chat_id', chat);
+      form.set('document', new Blob([text], { type: 'text/plain;charset=utf-8' }), filename);
+      payload = new Response(form);
+    } else {
+      payload = Response.json({ chat_id: chat, text, link_preview_options: { is_disabled: true } });
+    }
     // Fetch can replay a buffered POST after HTTP 421. A one-shot stream forbids that retry.
     const options = {
       method: 'POST',
       redirect: 'error' as const,
       duplex: 'half' as const,
       signal: AbortSignal.timeout(15_000),
-      headers: { 'content-type': 'application/json' },
-      body: new Response(payload).body,
+      headers: payload.headers,
+      body: payload.body,
     };
-    const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, options);
+    const response = await fetch(
+      `https://api.telegram.org/bot${token}/${filename ? 'sendDocument' : 'sendMessage'}`,
+      options,
+    );
     const body: unknown = await response.json();
     if (
       record(body) &&
@@ -199,7 +211,7 @@ export async function sendCandidateReport(report: Report) {
     );
     try {
       fsyncSync(parent);
-      const outcome = await sendMessage(token, chat, text);
+      const outcome = await sendTelegram(token, chat, text);
       if (outcome !== 'unknown') {
         const result = `${path}.pending`;
         writeFileSync(result, outcome, { flag: 'wx', mode: 0o600, flush: true });
