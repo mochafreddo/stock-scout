@@ -1,16 +1,16 @@
-import { isDeepStrictEqual } from 'node:util';
 import { candleQuery, matchesCandleQuery } from './toss-candles.ts';
 import { matchesRankingSource, rankingDurations, rankingTypes } from './toss-discovery.ts';
-import { priceAge, priceQuery } from './toss-prices.ts';
+import { matchesPriceQuery, priceQuery } from './toss-prices.ts';
 import { matchesSessionQuery, validDate } from './toss-sessions.ts';
-import { isinPattern, listingKey, marketPattern } from './toss-stock.ts';
 import {
-  currencyPattern,
-  nonnegativeDecimal,
-  record,
-  symbolPattern,
-  validTime,
-} from './toss-values.ts';
+  isinPattern,
+  listingKey,
+  marketPattern,
+  matchesListing,
+  matchesStockQuery,
+  stockQuery,
+} from './toss-stock.ts';
+import { record, symbolPattern, validTime } from './toss-values.ts';
 
 const symbol = { type: 'string', pattern: symbolPattern.source, not: { pattern: '^-' } };
 const date = { type: 'string', format: 'date' };
@@ -194,29 +194,22 @@ export type CliResponse = Record<string, unknown> & {
   source: Record<string, unknown>;
 };
 
-function matchesListing(row: Record<string, unknown>, [command, symbol, market, isin]: string[]) {
-  return (
-    row.symbol === symbol &&
-    (command !== 'stock' ||
-      ((market === undefined || row.market === market) &&
-        (isin === undefined || row.isinCode === (isin === '-' ? null : isin))))
-  );
-}
-
 export function matchesListingChoices(choices: unknown, args: string[]) {
+  const [command, symbol, ...options] = args;
   if (
-    (args[0] !== 'stock' &&
-      !(args[0] === 'candles' && candleQuery(args[1], args.slice(2)).date !== null)) ||
+    (command !== 'stock' &&
+      !(command === 'candles' && candleQuery(symbol, options).date !== null)) ||
     !Array.isArray(choices) ||
     choices.length < 2
   )
     return false;
 
+  const request = command === 'stock' ? stockQuery(symbol, options) : { symbol };
   const listings = new Set<string>();
   for (const choice of choices) {
     if (
       !record(choice) ||
-      !matchesListing(choice, args) ||
+      !matchesListing(choice, request) ||
       Object.keys(choice).length !== 4 ||
       typeof choice.symbol !== 'string' ||
       !symbolPattern.test(choice.symbol) ||
@@ -240,47 +233,17 @@ export function matchesListingChoices(choices: unknown, args: string[]) {
 }
 
 export function matchesMarketQuery(response: CliResponse, args: string[]) {
-  const { source, data, status, omissions = [] } = response;
+  const { source, data, status } = response;
   const [command, target] = args;
   if (status === 'error') {
     if (data.length) return false;
     if (Object.keys(source).length === 1) return true;
   }
   switch (command) {
-    case 'prices': {
-      if (source.endpoint !== '/api/v1/prices') return false;
-      if (!data.length) return status !== 'partial';
-      const request = priceQuery(target, args.slice(2));
-      const remaining = new Set(request.symbols);
-      for (const { symbol, lastPrice, currency, timestamp, priceAge: reportedAge } of data) {
-        if (
-          typeof symbol !== 'string' ||
-          !remaining.delete(symbol) ||
-          !nonnegativeDecimal(lastPrice) ||
-          typeof currency !== 'string' ||
-          !currencyPattern.test(currency) ||
-          (timestamp !== undefined && timestamp !== null && !validTime(timestamp))
-        )
-          return false;
-        if (
-          !isDeepStrictEqual(
-            reportedAge,
-            priceAge(timestamp, request.staleAfterSeconds, response.retrievedAt),
-          )
-        )
-          return false;
-      }
-      for (const { reason, symbol } of omissions) {
-        if (reason === 'missing_item' && (typeof symbol !== 'string' || !remaining.delete(symbol)))
-          return false;
-      }
-      return remaining.size === 0;
-    }
+    case 'prices':
+      return matchesPriceQuery(response, priceQuery(target, args.slice(2)));
     case 'stock':
-      return (
-        source.endpoint === '/api/v1/stocks' &&
-        (status === 'error' || (data.length === 1 && matchesListing(data[0], args)))
-      );
+      return matchesStockQuery(response, stockQuery(target, args.slice(2)));
     case 'rankings':
       return matchesRankingSource(source, target, args.slice(2));
     case 'candles':

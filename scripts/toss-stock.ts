@@ -78,6 +78,32 @@ export function stockQuery(symbol: string | undefined, args: string[]) {
   return { query: new URLSearchParams({ symbols: symbol }), symbol, market, isin };
 }
 
+export function matchesListing(
+  row: Record<string, unknown>,
+  { symbol, market, isin }: { symbol: string; market?: string; isin?: string },
+) {
+  return (
+    row.symbol === symbol &&
+    (market === undefined || row.market === market) &&
+    (isin === undefined || row.isinCode === (isin === '-' ? null : isin))
+  );
+}
+
+export function matchesStockQuery(
+  response: {
+    source: Record<string, unknown>;
+    data: Record<string, unknown>[];
+    status?: unknown;
+  },
+  request: ReturnType<typeof stockQuery>,
+) {
+  const { source, data, status } = response;
+  return (
+    source.endpoint === '/api/v1/stocks' &&
+    (status === 'error' || (data.length === 1 && matchesListing(data[0], request)))
+  );
+}
+
 export async function confirmUsMarket(client: TossClient, symbol: string) {
   const rows = await client.get(`/api/v1/stocks?${new URLSearchParams({ symbols: symbol })}`);
   const identity = stockResult(rows, symbol);

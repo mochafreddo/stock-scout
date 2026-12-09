@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { TossError } from './toss-client.ts';
 import {
   currencyPattern,
@@ -25,6 +26,42 @@ export function priceQuery(rawSymbols: string | undefined, args: string[]) {
     if (!Number.isSafeInteger(staleAfterSeconds)) throw new TossError('INPUT_INVALID');
   }
   return { query: new URLSearchParams({ symbols: rawSymbols }), symbols, staleAfterSeconds };
+}
+
+export function matchesPriceQuery(
+  response: {
+    source: Record<string, unknown>;
+    data: Record<string, unknown>[];
+    status?: unknown;
+    omissions?: Record<string, unknown>[];
+    retrievedAt: string;
+  },
+  request: ReturnType<typeof priceQuery>,
+) {
+  const { source, data, status, omissions = [], retrievedAt } = response;
+  if (source.endpoint !== '/api/v1/prices') return false;
+  if (!data.length) return status !== 'partial';
+  const remaining = new Set(request.symbols);
+  for (const { symbol, lastPrice, currency, timestamp, priceAge: reportedAge } of data) {
+    if (
+      typeof symbol !== 'string' ||
+      !remaining.delete(symbol) ||
+      !nonnegativeDecimal(lastPrice) ||
+      typeof currency !== 'string' ||
+      !currencyPattern.test(currency) ||
+      (timestamp !== undefined && timestamp !== null && !validTime(timestamp))
+    )
+      return false;
+    if (
+      !isDeepStrictEqual(reportedAge, priceAge(timestamp, request.staleAfterSeconds, retrievedAt))
+    )
+      return false;
+  }
+  for (const { reason, symbol } of omissions) {
+    if (reason === 'missing_item' && (typeof symbol !== 'string' || !remaining.delete(symbol)))
+      return false;
+  }
+  return remaining.size === 0;
 }
 
 export function priceResult(value: unknown, { symbols }: ReturnType<typeof priceQuery>) {

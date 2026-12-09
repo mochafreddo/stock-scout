@@ -228,6 +228,9 @@ function openReport(t, response = opinion, options = {}) {
             if (process.argv[2]==='candles-batch') value.data[0].source.date='2026-11-13';
             if (process.argv[2]==='prices') value.data[0].market='NASDAQ';
           }
+          if (process.env.TEST_TAMPER==='quote-age-mismatch' && process.argv[2]==='prices') {
+            value.data[0].priceAge.seconds += 1;
+          }
           if (process.env.TEST_TAMPER==='bars' && process.argv[2]==='candles-batch') {
             const item = value.data[0];
             const [first, second, third, fourth, ...rest] = item.data;
@@ -470,6 +473,23 @@ test('unmatched stock, bar and quote evidence is excluded with its gap', (t) => 
   assert.deepEqual(market.ranking.held, [
     { symbol: 'S2', rank: 2, reason: 'IDENTITY_UNCONFIRMED' },
   ]);
+});
+
+test('a mismatched query-time price age excludes the quote batch but keeps both listings', (t) => {
+  const out = openReport(
+    t,
+    { opinions: [], feedback: { text: ['bars_limited'], refs: ['S1.bars'] } },
+    { TEST_TAMPER: 'quote-age-mismatch', TEST_SYMBOL_COUNT: '2' },
+  );
+  assert.equal(out.code, 0, out.stderr);
+  const market = JSON.parse(out.events.find((e) => e.kind === 'model').body.input);
+  assert.deepEqual(
+    market.listings.map(({ symbol, quote, quoteGap }) => [symbol, quote, quoteGap]),
+    [
+      ['S1', null, 'QUOTE_UNCONFIRMED'],
+      ['S2', null, 'QUOTE_UNCONFIRMED'],
+    ],
+  );
 });
 
 test('the report sends equal daily observations once and retains valid USD bars with dated gaps', (t) => {

@@ -8,11 +8,16 @@ import {
   type reportCalendar,
 } from './candidate-report.ts';
 import { dailyBarEvidence } from './daily-bar-evidence.ts';
-import { matchesMarketQuery } from './dot-mcp-tools.ts';
 import { collectAccount } from './investment-report-account.ts';
-import { priceAge } from './toss-prices.ts';
+import { matchesPriceQuery, priceAge, priceQuery } from './toss-prices.ts';
 import { usDate } from './toss-sessions.ts';
-import { isinPattern, securityTypes, usMarkets } from './toss-stock.ts';
+import {
+  isinPattern,
+  matchesStockQuery,
+  securityTypes,
+  stockQuery,
+  usMarkets,
+} from './toss-stock.ts';
 import { laterThan, nonnegativeDecimal, record, validTime } from './toss-values.ts';
 
 type Calendar = ReturnType<typeof reportCalendar>;
@@ -121,7 +126,7 @@ export async function collectMarketEvidence(
     } else {
       const stock = result.data[0];
       if (
-        !matchesMarketQuery({ ...result, retrievedAt: result.retrievedAt }, args) ||
+        !matchesStockQuery(result, stockQuery(args[1], args.slice(2))) ||
         (result.source.symbol !== undefined && result.source.symbol !== stock.symbol) ||
         (result.source.market !== undefined && result.source.market !== stock.market) ||
         (result.source.isinCode !== undefined && result.source.isinCode !== stock.isinCode) ||
@@ -193,13 +198,12 @@ export async function collectMarketEvidence(
   function collectBatch(group: typeof listings) {
     const symbols = group.map((l) => l.symbol).join(',');
     const batch = through ? adjustedBars(symbols, through, budget.read) : undefined;
-    const priceArgs = ['prices', symbols];
-    const prices = budget.read(...priceArgs);
+    const prices = budget.read('prices', symbols);
     const quoteTime = prices.retrievedAt;
     const priceMatched =
       prices.status !== 'error' &&
       prices.retrievedAt &&
-      matchesMarketQuery({ ...prices, retrievedAt: prices.retrievedAt }, priceArgs);
+      matchesPriceQuery({ ...prices, retrievedAt: prices.retrievedAt }, priceQuery(symbols, []));
     return group.map((listing) => {
       const row = priceMatched ? prices.data.find((p) => p.symbol === listing.symbol) : undefined;
       function quote() {
