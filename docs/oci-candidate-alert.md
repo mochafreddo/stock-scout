@@ -96,7 +96,7 @@ WantedBy=timers.target
 `stock-scout-candidate-alert.service`와 `stock-scout-investment-report.service`를 같은 커밋으로 갱신하세요. 타이머의 실행 상태와 부팅 시 활성화 설정을 유지하세요. 운영 상태 디렉터리와 자격 증명 설정은 그대로 사용하세요.
 
 1. 두 서비스의 유효한 설정을 확인하세요. `systemctl show`에서 `FragmentPath`, `DropInPaths`, `WorkingDirectory`, `ExecStart`, `ActiveState`를 확인하고, 각 타이머의 `ActiveState`, `UnitFileState`, `NextElapseUSecRealtime`을 기록하세요. 기존 릴리스 경로와 SHA는 서비스별로 기록하세요. 실행 중인 서비스가 있거나 다음 예약 전에 검증과 복구를 마칠 시간이 부족하면 다른 작업 시간대를 잡으세요.
-2. [번들 검증 절차](#1-oci에서-실자료-없이-예약-환경-확인)로 게시를 확인한 전체 SHA를 읽기 전용 릴리스로 설치하세요. 새 체크아웃과 운영과 같은 서비스 계정·Node 경로에서 네트워크를 차단해 후보 알림과 투자 검토 보고서의 합성 검사를 실행하세요. 두 검사가 통과한 뒤 경로를 전환하세요.
+2. [번들 검증 절차](#1-oci에서-실자료-없이-예약-환경-확인)로 게시를 확인한 전체 SHA를 읽기 전용 릴리스로 설치하세요. 새 릴리스에서 `sudo ./scripts/oci-synthetic-preflight.sh`를 실행하세요. [합성 점검 명령](../scripts/oci-synthetic-preflight.sh)은 각 유닛의 서비스 계정, Node 실행 파일 및 전용 로더 캐시 마운트를 읽어 네트워크가 격리된 임시 서비스에 적용합니다. 빈 환경의 자식 Node와 두 보고서의 합성 검사가 통과한 뒤 경로를 전환하세요.
 3. 각 서비스의 릴리스 경로 drop-in인 `90-stock-scout-release.conf`를 관리자만 접근하는 위치에 백업하세요. 파일이 없으면 그 상태를 기록하세요. 두 서비스의 `WorkingDirectory`와 `ExecStart`의 스크립트 경로를 같은 새 릴리스로 바꾸세요. `ExecStart`를 drop-in에서 재정의할 때는 빈 `ExecStart=`로 기존 정의를 지운 뒤 새 명령을 적고, 각 서비스의 Node 경로와 인수를 그대로 사용하세요. 두 파일을 모두 준비한 뒤 각각 같은 디렉터리에서 이름을 바꿔 교체하세요.
 4. 두 유닛을 `systemd-analyze verify`로 검사하고 통과하면 `systemctl daemon-reload`를 실행하세요. 두 서비스의 유효한 `WorkingDirectory`와 `ExecStart`가 새 릴리스를 가리키는지, 그 체크아웃의 HEAD가 목표 SHA인지, 두 타이머의 실행 상태와 부팅 시 활성화 설정이 기록과 일치하는지 확인하세요. 활성 타이머의 다음 발동 시각도 확인하세요.
 5. 전환이 중단되거나 확인에 실패하면, 한쪽만 교체됐더라도 배포 직전 기록을 기준으로 두 서비스의 drop-in을 확인하세요. 바꾼 파일은 서비스별 백업으로 복원하고, 이전에 없던 파일은 이번에 추가한 파일만 제거하세요. `systemctl daemon-reload`를 실행한 뒤 두 서비스의 유효한 경로와 SHA, 타이머 상태가 각각 이전 기록과 일치하는지 확인하세요. 중단 중 실제 회차가 실행됐을 가능성이 있으면 아래의 발송 기록 확인 절차를 따르세요.
