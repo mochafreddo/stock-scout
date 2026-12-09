@@ -115,7 +115,7 @@ function message(report: Report) {
   return text;
 }
 
-async function sendMessage(token: string, chat: string, text: string): Promise<Outcome> {
+export async function sendMessage(token: string, chat: string, text: string): Promise<Outcome> {
   try {
     const payload = JSON.stringify({
       chat_id: chat,
@@ -157,22 +157,24 @@ async function sendMessage(token: string, chat: string, text: string): Promise<O
   }
 }
 
+export function telegramConfig() {
+  const { TELEGRAM_BOT_TOKEN: token, TELEGRAM_CHAT_ID: chat } = process.env;
+  if (
+    token &&
+    /^\d+:[A-Za-z0-9_-]+$/.test(token) &&
+    chat &&
+    /^[1-9]\d*$/.test(chat) &&
+    Number.isSafeInteger(Number(chat))
+  )
+    return { token, chat };
+}
+
 export async function sendCandidateReport(report: Report) {
   if (report.status === 'closed') return { status: 'skipped', reason: 'MARKET_CLOSED' };
-  const {
-    TELEGRAM_BOT_TOKEN: token,
-    TELEGRAM_CHAT_ID: chat,
-    STOCK_SCOUT_ALERT_STATE_DIR: directory,
-  } = process.env;
-  if (
-    !token ||
-    !/^\d+:[A-Za-z0-9_-]+$/.test(token) ||
-    !chat ||
-    !/^[1-9]\d*$/.test(chat) ||
-    !Number.isSafeInteger(Number(chat)) ||
-    !directory
-  )
-    return { status: 'error', reason: 'TELEGRAM_CONFIG' };
+  const config = telegramConfig();
+  const directory = process.env.STOCK_SCOUT_ALERT_STATE_DIR;
+  if (!config || !directory) return { status: 'error', reason: 'TELEGRAM_CONFIG' };
+  const { token, chat } = config;
   const text = message(report);
   try {
     if (!privateStateDirectory(directory))

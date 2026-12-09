@@ -3,8 +3,8 @@ import type { candidateReport } from './candidate-report.ts';
 import { validDate } from './toss-sessions.ts';
 import { laterThan, record, validTime } from './toss-values.ts';
 
-type Report = ReturnType<typeof candidateReport>;
-type Candidate = Report['candidates'][number];
+type EarningsWindow = { reportAt: string; tradeDate: string; nextRegularClose: string | null };
+type Candidate = { symbol: string; market: string };
 type Earnings = {
   status: 'inside' | 'outside' | 'unknown';
   reason: string;
@@ -230,7 +230,7 @@ function announcements(raw: string, base: string, name: string, accepted: string
 async function checkListing(
   listing: Candidate,
   index: unknown,
-  report: Report,
+  report: EarningsWindow,
   get: ReturnType<typeof secReader>,
 ): Promise<Earnings> {
   const cik = issuerIndex(index, listing);
@@ -342,19 +342,19 @@ async function checkListing(
   };
 }
 
-export async function enrichEarnings(report: Report) {
+export async function listingEarnings<T extends Candidate>(report: EarningsWindow, listings: T[]) {
   const agent = process.env.STOCK_SCOUT_SEC_USER_AGENT?.trim();
   const get = secReader(agent ?? '');
   const candidates = [];
   let index: unknown;
-  if (agent && report.candidates.length) {
+  if (agent && listings.length) {
     try {
       index = JSON.parse(await get(indexUrl));
     } catch {
       index = undefined;
     }
   }
-  for (const candidate of report.candidates) {
+  for (const candidate of listings) {
     let earnings: Earnings;
     if (!agent) earnings = unknown('SEC_CONTACT_UNCONFIGURED');
     else if (!index) earnings = unknown('SEC_SOURCE_UNAVAILABLE', [indexUrl]);
@@ -367,5 +367,9 @@ export async function enrichEarnings(report: Report) {
     }
     candidates.push({ ...candidate, earnings });
   }
-  return { ...report, candidates };
+  return candidates;
+}
+
+export async function enrichEarnings(report: ReturnType<typeof candidateReport>) {
+  return { ...report, candidates: await listingEarnings(report, report.candidates) };
 }

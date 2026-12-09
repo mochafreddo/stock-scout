@@ -16,13 +16,14 @@ const newYork = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' 
 
 type Row = Record<string, unknown>;
 type MarketResult = {
+  retrievedAt: string | null;
   status: string;
   data: Row[];
   source: Row;
   omissions: Row[];
   error: string | null;
 };
-function market(...args: string[]): MarketResult {
+export function market(...args: string[]): MarketResult {
   const script =
     process.env.STOCK_SCOUT_MARKET_CLI ?? fileURLToPath(new URL('./toss.ts', import.meta.url));
   const result = spawnSync(process.execPath, [script, ...args], {
@@ -58,6 +59,7 @@ function market(...args: string[]): MarketResult {
     )
       throw new Error();
     return {
+      retrievedAt: value.retrievedAt,
       status: value.status,
       data: value.data,
       source: value.source,
@@ -71,6 +73,7 @@ function market(...args: string[]): MarketResult {
     };
   } catch {
     return {
+      retrievedAt: null,
       status: 'error',
       data: [],
       source: {},
@@ -224,23 +227,19 @@ function evaluateBars(
   return {};
 }
 
-export function candidateReport(reportAt: string) {
+export function reportCalendar(reportAt: string) {
   const tradeDate = newYork.format(new Date(reportAt));
-  const report = {
-    reportAt,
-    tradeDate,
-    nextRegularClose: null as string | null,
-    rankedAt: null as string | null,
-    weeks: [] as string[][],
-    candidates: [] as Candidate[],
-    held: [] as Held[],
-    rankingOmissions: [] as Row[],
-    rankingUsableCount: 0,
-    evaluatedCount: 0,
-    candleCoverage: [] as CandleCoverage[],
-  };
+  const days = new Map<string, ReturnType<typeof session>>();
   const response = market('sessions', tradeDate);
   const calendar = response.data[0];
+  const report = {
+    days,
+    reportAt,
+    tradeDate,
+    retrievedAt: response.retrievedAt,
+    nextRegularClose: null as string | null,
+    weeks: [] as string[][],
+  };
   const today = response.status === 'error' ? undefined : session(calendar?.today, tradeDate);
   if (today === null) return { ...report, status: 'closed' };
   if (!today)
@@ -250,7 +249,7 @@ export function candidateReport(reportAt: string) {
       reason: response.error ?? 'SCHEDULE_UNKNOWN',
       date: tradeDate,
     };
-  const days = new Map<string, ReturnType<typeof session>>([[tradeDate, today]]);
+  days.set(tradeDate, today);
   const next = calendar.nextBusinessDay;
   if (laterThan(today.startTime, reportAt)) report.nextRegularClose = today.endTime;
   else if (record(next) && validDate(next.date) && next.date > tradeDate)
@@ -296,7 +295,22 @@ export function candidateReport(reportAt: string) {
       };
     report.weeks.push(week);
   }
-  const rankings = market('rankings', 'MARKET_TRADING_AMOUNT', '1d', '20');
+  return { ...report, status: 'open' };
+}
+
+export function rankedListings(
+  read: typeof market,
+  acceptsType: (securityType: string) => boolean,
+) {
+  const eligible: Listing[] = [];
+  const report = {
+    eligible,
+    rankedAt: null as string | null,
+    held: [] as Held[],
+    rankingOmissions: [] as Row[],
+    rankingUsableCount: 0,
+  };
+  const rankings = read('rankings', 'MARKET_TRADING_AMOUNT', '1d', '20');
   if (rankings.status === 'error' || rankings.data.length > 20)
     return { ...report, status: 'deferred', reason: rankings.error ?? 'RANKINGS_UNAVAILABLE' };
   report.rankedAt = validTime(rankings.source.rankedAt) ? rankings.source.rankedAt : null;
@@ -323,13 +337,12 @@ export function candidateReport(reportAt: string) {
     seen.add(key);
   }
   report.rankingUsableCount = ranked.length;
-  const eligible: Listing[] = [];
   for (const { rank, symbol } of ranked) {
     if (duplicates.has(symbol.toUpperCase())) {
       report.held.push({ rank, symbol, reason: 'DUPLICATE_SYMBOL' });
       continue;
     }
-    const result = market('stock', symbol);
+    const result = read('stock', symbol);
     const stock = result.data[0];
     if (
       result.status !== 'success' ||
@@ -343,8 +356,7 @@ export function candidateReport(reportAt: string) {
       report.held.push({ rank, symbol, reason: result.error ?? 'IDENTITY_UNCONFIRMED' });
       continue;
     }
-    if (!usMarkets.has(stock.market) || !['STOCK', 'FOREIGN_STOCK'].includes(stock.securityType))
-      continue;
+    if (!usMarkets.has(stock.market) || !acceptsType(stock.securityType)) continue;
     if (stock.status === 'SCHEDULED' || stock.status === 'DELISTED') continue;
     if (stock.status !== 'ACTIVE') {
       report.held.push({ rank, symbol, reason: 'LISTING_STATUS_UNKNOWN' });
@@ -359,17 +371,41 @@ export function candidateReport(reportAt: string) {
       isinCode: stock.isinCode,
     });
   }
+  eligible.sort((a, b) => a.rank - b.rank);
+  return { ...report, status: 'ranked' };
+}
+
+export function adjustedBars(eligible: Listing[], through: string) {
+  return market(
+    'candles-batch',
+    eligible.map((listing) => listing.symbol).join(','),
+    'count=100',
+    'adjusted=true',
+    'date=' + through,
+  );
+}
+
+export function candidateReport(reportAt: string) {
+  const { days, retrievedAt: _retrievedAt, ...calendar } = reportCalendar(reportAt);
+  const report = {
+    ...calendar,
+    rankedAt: null as string | null,
+    candidates: [] as Candidate[],
+    held: [] as Held[],
+    rankingOmissions: [] as Row[],
+    rankingUsableCount: 0,
+    evaluatedCount: 0,
+    candleCoverage: [] as CandleCoverage[],
+  };
+  if (calendar.status !== 'open') return report;
+  const { eligible, ...ranking } = rankedListings(market, (type) =>
+    ['STOCK', 'FOREIGN_STOCK'].includes(type),
+  );
+  Object.assign(report, ranking);
+  if (ranking.status === 'deferred') return report;
   if (eligible.length) {
-    eligible.sort((a, b) => a.rank - b.rank);
     const newestWeek = report.weeks[2];
-    const through = newestWeek[newestWeek.length - 1];
-    const batch = market(
-      'candles-batch',
-      eligible.map((listing) => listing.symbol).join(','),
-      'count=100',
-      'adjusted=true',
-      'date=' + through,
-    );
+    const batch = adjustedBars(eligible, newestWeek[newestWeek.length - 1]);
     for (const listing of eligible) {
       const items = batch.data.filter((item) => item.symbol === listing.symbol);
       const result = evaluateBars(
