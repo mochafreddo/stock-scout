@@ -1,5 +1,11 @@
 import { listingEarnings } from './candidate-earnings.ts';
-import { market, rankedListings, type reportCalendar } from './candidate-report.ts';
+import {
+  adjustedBars,
+  market,
+  newYork,
+  rankedListings,
+  type reportCalendar,
+} from './candidate-report.ts';
 import { matchesMarketQuery } from './dot-mcp-tools.ts';
 import { collectAccount } from './investment-report-account.ts';
 import { candleQuery, candleResult } from './toss-candles.ts';
@@ -9,7 +15,6 @@ import { laterThan, nonnegativeDecimal, record, validTime } from './toss-values.
 type Calendar = ReturnType<typeof reportCalendar>;
 type Listing = ReturnType<typeof rankedListings>['eligible'][number];
 type Result = ReturnType<typeof market>;
-const ny = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' });
 
 function dailyBars(
   listing: Pick<Listing, 'symbol' | 'market' | 'isinCode'>,
@@ -60,7 +65,7 @@ function dailyBars(
     const bars = new Map<string, (typeof parsed.data)[number]>();
     const conflicts = new Set<string>();
     for (const bar of parsed.data) {
-      const date = ny.format(new Date(bar.timestamp));
+      const date = newYork.format(new Date(bar.timestamp));
       const session = calendar.days.get(date);
       if (
         !dates.includes(date) ||
@@ -196,9 +201,7 @@ export async function collectMarketEvidence(calendar: Calendar) {
   const through = calendar.status === 'open' ? weeks.at(-1)?.at(-1) : undefined;
   function collectBatch(group: typeof listings) {
     const symbols = group.map((l) => l.symbol).join(',');
-    const batch = through
-      ? market('candles-batch', symbols, 'count=100', 'adjusted=true', 'date=' + through)
-      : undefined;
+    const batch = through ? adjustedBars(symbols, through) : undefined;
     const priceArgs = ['prices', symbols];
     const prices = market(...priceArgs);
     const quoteTime = prices.retrievedAt;

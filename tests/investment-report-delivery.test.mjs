@@ -159,7 +159,6 @@ async function fixture(t, { reason = evidence, reply } = {}) {
         LOOPBACK: 'http://127.0.0.1:' + server.address().port,
         STOCK_SCOUT_ALERT_STATE_DIR: state,
         STOCK_SCOUT_MARKET_CLI: market,
-        STOCK_SCOUT_ACCOUNT_CLI: market,
         TOSS_STATE_DIR: root,
         OPENAI_MODEL: 'test-model',
         OPENAI_API_KEY: 'dummy-model-key',

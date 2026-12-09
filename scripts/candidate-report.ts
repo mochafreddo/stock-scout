@@ -12,7 +12,7 @@ import {
   validTime,
 } from './toss-values.ts';
 
-const newYork = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' });
+export const newYork = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' });
 
 type Row = Record<string, unknown>;
 type MarketResult = {
@@ -375,14 +375,8 @@ export function rankedListings(
   return { ...report, status: 'ranked' };
 }
 
-export function adjustedBars(eligible: Listing[], through: string) {
-  return market(
-    'candles-batch',
-    eligible.map((listing) => listing.symbol).join(','),
-    'count=100',
-    'adjusted=true',
-    'date=' + through,
-  );
+export function adjustedBars(symbols: string, through: string) {
+  return market('candles-batch', symbols, 'count=100', 'adjusted=true', 'date=' + through);
 }
 
 export function candidateReport(reportAt: string) {
@@ -405,7 +399,8 @@ export function candidateReport(reportAt: string) {
   if (ranking.status === 'deferred') return report;
   if (eligible.length) {
     const newestWeek = report.weeks[2];
-    const batch = adjustedBars(eligible, newestWeek[newestWeek.length - 1]);
+    const symbols = eligible.map((listing) => listing.symbol).join(',');
+    const batch = adjustedBars(symbols, newestWeek[newestWeek.length - 1]);
     for (const listing of eligible) {
       const items = batch.data.filter((item) => item.symbol === listing.symbol);
       const result = evaluateBars(

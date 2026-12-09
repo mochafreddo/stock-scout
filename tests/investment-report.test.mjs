@@ -118,64 +118,62 @@ function tossSteps([command, target]) {
   throw Error('unexpected CLI request');
 }
 
-function reportFetch(url, init) {
-  return (async () => {
-    const log = (event) => appendFileSync(process.env.REPORT_TRACE, JSON.stringify(event) + '\n');
-    if (url === 'https://www.sec.gov/files/company_tickers_exchange.json') {
-      log({ kind: 'sec' });
-      return Response.json({ fields: ['ticker', 'exchange', 'cik'], data: [['S19', 'NYSE', 123]] });
-    }
-    if (url === 'https://data.sec.gov/submissions/CIK0000000123.json') {
-      return Response.json({
-        cik: '0000000123',
-        name: 'Sample Company',
-        tickers: ['S19'],
-        exchanges: ['NYSE'],
-        filings: {
-          recent: {
-            form: ['8-K'],
-            acceptanceDateTime: ['2026-11-24T20:00:00Z'],
-            accessionNumber: ['0000000123-26-000001'],
-          },
+async function reportFetch(url, init) {
+  const log = (event) => appendFileSync(process.env.REPORT_TRACE, JSON.stringify(event) + '\n');
+  if (url === 'https://www.sec.gov/files/company_tickers_exchange.json') {
+    log({ kind: 'sec' });
+    return Response.json({ fields: ['ticker', 'exchange', 'cik'], data: [['S19', 'NYSE', 123]] });
+  }
+  if (url === 'https://data.sec.gov/submissions/CIK0000000123.json') {
+    return Response.json({
+      cik: '0000000123',
+      name: 'Sample Company',
+      tickers: ['S19'],
+      exchanges: ['NYSE'],
+      filings: {
+        recent: {
+          form: ['8-K'],
+          acceptanceDateTime: ['2026-11-24T20:00:00Z'],
+          accessionNumber: ['0000000123-26-000001'],
         },
-      });
-    }
-    if (
-      url ===
-      'https://www.sec.gov/Archives/edgar/data/123/000000012326000001/0000000123-26-000001.txt'
-    ) {
-      return new Response(
-        '<DOCUMENT>\n<TYPE>EX-99.1\n<FILENAME>results.htm\n<TEXT><html><body>Sample Company will release its third quarter 2026 financial results at 11:00 a.m. Eastern Time on November 27, 2026.</body></html></TEXT>\n</DOCUMENT>',
-      );
-    }
-    const body = JSON.parse(await new Response(init.body).text());
-    if (url === 'https://api.openai.com/v1/responses') {
-      log({ kind: 'model', method: init.method, redirect: init.redirect, body });
-      if (process.env.TEST_MODEL === 'failed')
-        return new Response('private error body', { status: 503 });
-      if (process.env.TEST_MODEL === 'oversized') return new Response('x'.repeat(262145));
-      return Response.json({
-        status: 'completed',
-        output: [
-          ...(process.env.TEST_MODEL === 'extra_action' ? [{ type: 'function_call' }] : []),
-          {
-            type: 'message',
-            role: 'assistant',
-            status: 'completed',
-            content: [{ type: 'output_text', text: process.env.OPINION }],
-          },
-        ],
-      });
-    }
-    if (url === 'https://api.telegram.org/bot123:dummy/sendMessage') {
-      log({ kind: 'telegram', body });
-      return Response.json({
-        ok: true,
-        result: { message_id: 3, chat: { type: 'private', id: 123 } },
-      });
-    }
-    throw Error('unexpected external request');
-  })();
+      },
+    });
+  }
+  if (
+    url ===
+    'https://www.sec.gov/Archives/edgar/data/123/000000012326000001/0000000123-26-000001.txt'
+  ) {
+    return new Response(
+      '<DOCUMENT>\n<TYPE>EX-99.1\n<FILENAME>results.htm\n<TEXT><html><body>Sample Company will release its third quarter 2026 financial results at 11:00 a.m. Eastern Time on November 27, 2026.</body></html></TEXT>\n</DOCUMENT>',
+    );
+  }
+  const body = JSON.parse(await new Response(init.body).text());
+  if (url === 'https://api.openai.com/v1/responses') {
+    log({ kind: 'model', method: init.method, redirect: init.redirect, body });
+    if (process.env.TEST_MODEL === 'failed')
+      return new Response('private error body', { status: 503 });
+    if (process.env.TEST_MODEL === 'oversized') return new Response('x'.repeat(262145));
+    return Response.json({
+      status: 'completed',
+      output: [
+        ...(process.env.TEST_MODEL === 'extra_action' ? [{ type: 'function_call' }] : []),
+        {
+          type: 'message',
+          role: 'assistant',
+          status: 'completed',
+          content: [{ type: 'output_text', text: process.env.OPINION }],
+        },
+      ],
+    });
+  }
+  if (url === 'https://api.telegram.org/bot123:dummy/sendMessage') {
+    log({ kind: 'telegram', body });
+    return Response.json({
+      ok: true,
+      result: { message_id: 3, chat: { type: 'private', id: 123 } },
+    });
+  }
+  throw Error('unexpected external request');
 }
 
 const opinion = {

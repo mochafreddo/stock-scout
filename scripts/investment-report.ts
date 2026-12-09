@@ -1,4 +1,4 @@
-import { reportCalendar } from './candidate-report.ts';
+import { newYork, reportCalendar } from './candidate-report.ts';
 import { sendTelegram, telegramConfig } from './candidate-telegram.ts';
 import { collectMarketEvidence, type MarketEvidence } from './investment-report-market.ts';
 import { openReportState, type ReportState } from './investment-report-state.ts';
@@ -10,7 +10,6 @@ const instructions = `미국 주식의 주봉 관점에서 이번 회차의 시�
 한국어 JSON 객체 {"opinions":[{"symbol":"종목","action":"buy/add/sell/hold/defer","reason":"판단 근거","refs":["종목.bars"]}],"feedback":{"text":"이번에 사용한 자료와 누락이 판단에 미친 영향","refs":["ranking"]}} 로 답하세요.
 참조 가능한 자료는 calendar, ranking, holdings, buyingPower 및 각 종목의 .identity, .bars, .quote, .earnings와 확인된 보유 종목의 .holding입니다. 의견에는 같은 종목의 자료를 인용하고 매수 의견에는 확보된 일봉이나 시세 또는 확인된 실적 근거를 포함하세요. 피드백도 실제 입력을 인용하세요.`;
 
-// When the model receives private amounts, only evidence-linked selections can cross into chat.
 const observations = {
   trend_up: ['bars', '일봉에서 주봉 상승 흐름을 확인했습니다.', true],
   trend_down: ['bars', '일봉에서 주봉 하락 흐름을 확인했습니다.', true],
@@ -286,36 +285,35 @@ async function requestAssessment(market: MarketEvidence, model: string, key: str
   } catch {
     return { reason: 'MODEL_OUTCOME_UNKNOWN' };
   }
+  const invalid = { reason: 'MODEL_RESPONSE_INVALID' };
   if (
-    record(result) &&
-    result.error == null &&
-    result.status === 'completed' &&
-    Array.isArray(result.output) &&
-    result.output.every(
+    !record(result) ||
+    result.error != null ||
+    result.status !== 'completed' ||
+    !Array.isArray(result.output) ||
+    !result.output.every(
       (item) => record(item) && (item.type === 'message' || item.type === 'reasoning'),
     )
-  ) {
-    const messages = result.output.filter((item) => item.type === 'message');
-    const msg = messages[0];
-    if (
-      messages.length === 1 &&
-      msg.role === 'assistant' &&
-      msg.status === 'completed' &&
-      Array.isArray(msg.content) &&
-      msg.content.length === 1
-    ) {
-      const part = msg.content[0];
-      if (record(part) && part.type === 'output_text' && typeof part.text === 'string') {
-        try {
-          const text = render(JSON.parse(part.text), market);
-          if (text) return { text };
-        } catch {
-          return { reason: 'MODEL_RESPONSE_INVALID' };
-        }
-      }
-    }
+  )
+    return invalid;
+  const messages = result.output.filter((item) => item.type === 'message');
+  const msg = messages[0];
+  if (
+    messages.length !== 1 ||
+    msg.role !== 'assistant' ||
+    msg.status !== 'completed' ||
+    !Array.isArray(msg.content) ||
+    msg.content.length !== 1
+  )
+    return invalid;
+  const part = msg.content[0];
+  if (!record(part) || part.type !== 'output_text' || typeof part.text !== 'string') return invalid;
+  try {
+    const text = render(JSON.parse(part.text), market);
+    return text ? { text } : invalid;
+  } catch {
+    return invalid;
   }
-  return { reason: 'MODEL_RESPONSE_INVALID' };
 }
 
 async function assess(calendar: ReturnType<typeof reportCalendar>, state: ReportState) {
@@ -326,9 +324,7 @@ async function assess(calendar: ReturnType<typeof reportCalendar>, state: Report
 }
 
 async function run(at: string) {
-  const tradeDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(
-    new Date(at),
-  );
+  const tradeDate = newYork.format(new Date(at));
   const config = telegramConfig();
   const directory = process.env.STOCK_SCOUT_ALERT_STATE_DIR;
   let state: ReportState | undefined;
