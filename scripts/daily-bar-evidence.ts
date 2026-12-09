@@ -1,7 +1,6 @@
 import { candleQuery, candleResult, matchesCandleQuery } from './toss-candles.ts';
+import { usDate } from './toss-sessions.ts';
 import { compareNonnegativeDecimals, laterThan, record, validTime } from './toss-values.ts';
-
-export const newYork = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' });
 
 export function adjustedBarOptions(through: string) {
   return ['count=100', 'adjusted=true', `date=${through}`];
@@ -30,7 +29,10 @@ export function dailyBarEvidence(
   sessions: ReadonlyMap<string, { endTime: string } | null | undefined>,
   unavailable: string,
 ) {
-  const rows = batch.data.filter((row) => row.symbol === listing.symbol);
+  const symbolKey = listing.symbol.toUpperCase();
+  const rows = batch.data.filter(
+    ({ symbol }) => typeof symbol === 'string' && symbol.toUpperCase() === symbolKey,
+  );
   const item = rows.length === 1 ? rows[0] : undefined;
   const status = item?.status;
   const queryStatus =
@@ -46,7 +48,8 @@ export function dailyBarEvidence(
     return { ...base, reason, retrievedAt: null, olderPages: 'unknown' as const };
   }
 
-  if (rows.length > 1) return unavailableEvidence('CANDLE_SOURCE_UNCONFIRMED');
+  if (rows.length > 1 || (item && item.symbol !== listing.symbol))
+    return unavailableEvidence('CANDLE_SOURCE_UNCONFIRMED');
   if (!item || (status !== 'success' && status !== 'partial')) {
     const code =
       status === 'not_queried' ? item?.reason : record(item?.error) ? item.error.code : null;
@@ -79,7 +82,8 @@ export function dailyBarEvidence(
           reason === 'invalid_item' &&
           typeof index === 'number' &&
           Number.isInteger(index) &&
-          index >= 0
+          index >= 0 &&
+          index < request.source.count
         ),
     ) ||
     (status === 'success') !== (omissions.length === 0) ||
@@ -102,7 +106,7 @@ export function dailyBarEvidence(
   for (const [index, row] of data.entries()) {
     if (discarded.has(index) || !record(row)) continue;
     const bar = parsed.data[parsedIndex++];
-    const date = newYork.format(new Date(bar.timestamp));
+    const date = usDate.format(new Date(bar.timestamp));
     if (date < dates[0] && !sessions.has(date)) continue;
     const { completion, inProgress } = row;
     providerFinality.push({

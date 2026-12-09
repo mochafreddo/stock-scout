@@ -1,5 +1,5 @@
 import { type TossClient, TossError } from './toss-client.ts';
-import { validDate } from './toss-sessions.ts';
+import { usDate, validDate } from './toss-sessions.ts';
 import { confirmUsMarket, usMarkets } from './toss-stock.ts';
 import {
   compareNonnegativeDecimals,
@@ -22,13 +22,6 @@ const newYorkTime = new Intl.DateTimeFormat('en-GB', {
   minute: '2-digit',
   second: '2-digit',
 });
-const tradeDateFormat = new Intl.DateTimeFormat('en-CA', {
-  timeZone: 'America/New_York',
-  year: 'numeric',
-  month: '2-digit',
-  day: '2-digit',
-});
-
 function tradeDateMidnight(date: string) {
   const utc = Date.parse(`${date}T00:00:00Z`);
   let midnight = utc;
@@ -193,7 +186,7 @@ export async function queryCandleBatch(
           latestTimestamp,
           latestTradeDate:
             latestTimestamp !== null && tradeDateKnown
-              ? tradeDateFormat.format(new Date(latestTimestamp))
+              ? usDate.format(new Date(latestTimestamp))
               : null,
           tradeDateUnavailableReason:
             latestTimestamp !== null && !tradeDateKnown ? 'market_timezone_unconfirmed' : null,

@@ -51,7 +51,7 @@ function market(symbols, [command, target, ...options]) {
       },
     ];
   else if (command === 'candles-batch') {
-    source.endpoint = '/api/v1/candles';
+    Object.assign(source, { endpoint: '/api/v1/candles', freshness: 'unknown' });
     const through = options.find((arg) => arg.startsWith('date=')).slice(5);
     const bars = [6, 13, 20, 27]
       .flatMap((friday, week) =>
@@ -69,25 +69,14 @@ function market(symbols, [command, target, ...options]) {
       )
       .filter(({ timestamp }) => timestamp.slice(0, 10) <= through)
       .reverse();
-    data = symbols.map((symbol) => ({
-      symbol,
-      status: 'success',
-      retrievedAt: '2026-11-27T18:00:00Z',
-      source: {
-        ...source,
-        symbol,
-        market: 'NYSE',
-        interval: '1d',
-        adjusted: true,
-        count: 100,
-        date: through,
-        dateTimeZone: 'America/New_York',
-        before: `${through}T05:00:00.000Z`,
-      },
-      data: bars,
-      omissions: [],
-      page: { nextBefore: null },
-    }));
+    data = symbols.map((symbol) =>
+      dailyCandleItem(symbol, through, '2026-11-27T18:00:00Z', {
+        status: 'success',
+        data: bars,
+        omissions: [],
+        page: { nextBefore: null },
+      }),
+    );
   } else throw new Error('unexpected market command');
   console.log(
     JSON.stringify({
@@ -151,7 +140,8 @@ function run(
   writeFileSync(log, '');
   writeFileSync(
     cli,
-    '(' + market.toString() + ')(' + JSON.stringify(symbols) + ',process.argv.slice(2));',
+    `import { dailyCandleItem } from ${JSON.stringify(new URL('./toss-cli-helper.mjs', import.meta.url).href)};
+    (${market})(${JSON.stringify(symbols)}, process.argv.slice(2));`,
   );
   writeFileSync(
     preload,

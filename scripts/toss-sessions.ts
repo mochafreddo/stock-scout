@@ -22,7 +22,7 @@ const sessions = ['dayMarket', 'preMarket', 'regularMarket', 'afterMarket'] as c
 type SessionName = (typeof sessions)[number];
 type SessionInterval = { startTime: string; endTime: string };
 type MarketDay = { date: string } & Partial<Record<SessionName, SessionInterval | null>>;
-const usDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' });
+export const usDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' });
 export function validDate(value: unknown): value is string {
   return typeof value === 'string' && validTime(`${value}T00:00:00Z`);
 }

@@ -21,6 +21,7 @@ function fixture(t) {
   writeFileSync(
     market,
     `
+    import { dailyCandleItem } from ${JSON.stringify(new URL('./toss-cli-helper.mjs', import.meta.url).href)};
     const [command, date] = process.argv.slice(2);
     const today = { date };
     const scenario = process.env.MARKET;
@@ -61,15 +62,17 @@ function fixture(t) {
               currency:process.env.CURRENCY ?? 'USD', completion:'unknown', inProgress:'unknown'});
           }
         }
-        source.endpoint = '/api/v1/candles';
+        Object.assign(source, { endpoint: '/api/v1/candles', freshness: 'unknown' });
         bars.reverse();
-        data = ['UP', 'GAP'].map((symbol) => ({
-          symbol, status:'success', data:symbol === 'UP' ? bars : bars.slice(1),
-          source:{...source,symbol,market:'NYSE',interval:'1d',adjusted:true,count:100,
-            date:'2026-11-20',dateTimeZone:'America/New_York',before:'2026-11-20T05:00:00.000Z'},
-          retrievedAt:'2026-11-27T11:54:00Z', omissions:[], page:{nextBefore:null}
+        data = ['UP', 'GAP'].map((symbol) =>
+          dailyCandleItem(symbol, '2026-11-20', '2026-11-27T11:54:00Z', {
+            status:'success', data:symbol === 'UP' ? bars : bars.slice(1),
+            omissions:[], page:{nextBefore:null},
+          })
+        );
+        data.push(dailyCandleItem('HOLD', '2026-11-20', '2026-11-27T11:54:00Z', {
+          status:'not_queried', reason:'REQUEST_LIMIT',
         }));
-        data.push({symbol:'HOLD', status:'not_queried', reason:'REQUEST_LIMIT'});
       }
     }
     if (scenario === 'closed' && command === 'sessions') omissions.push({field:'today.preMarket',reason:'session_unknown'});

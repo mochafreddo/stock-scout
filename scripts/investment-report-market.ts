@@ -7,10 +7,11 @@ import {
   rankedListings,
   type reportCalendar,
 } from './candidate-report.ts';
-import { dailyBarEvidence, newYork } from './daily-bar-evidence.ts';
+import { dailyBarEvidence } from './daily-bar-evidence.ts';
 import { matchesMarketQuery } from './dot-mcp-tools.ts';
 import { collectAccount } from './investment-report-account.ts';
 import { priceAge } from './toss-prices.ts';
+import { usDate } from './toss-sessions.ts';
 import { isinPattern, securityTypes, usMarkets } from './toss-stock.ts';
 import { laterThan, nonnegativeDecimal, record, validTime } from './toss-values.ts';
 
@@ -219,7 +220,7 @@ export async function collectMarketEvidence(
         if (timestamp && laterThan(timestamp, quoteTime) && !laterThan(timestamp, reportAt))
           return null;
         const reportAge = priceAge(timestamp, row.priceAge.thresholdSeconds, reportAt);
-        const opening = days.get(newYork.format(new Date(quoteTime)))?.startTime;
+        const opening = days.get(usDate.format(new Date(quoteTime)))?.startTime;
         return {
           lastPrice: row.lastPrice,
           currency: row.currency,

@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { adjustedBarOptions, dailyBarEvidence, newYork } from './daily-bar-evidence.ts';
+import { adjustedBarOptions, dailyBarEvidence } from './daily-bar-evidence.ts';
 import { matchesRankingSource } from './toss-discovery.ts';
-import { matchesSessionQuery, parseSessionInterval, validDate } from './toss-sessions.ts';
+import {
+  matchesSessionQuery,
+  usDate as newYork,
+  parseSessionInterval,
+  validDate,
+} from './toss-sessions.ts';
 import { usMarkets } from './toss-stock.ts';
 import {
   compareNonnegativeDecimals,

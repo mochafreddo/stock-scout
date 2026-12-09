@@ -19,6 +19,7 @@ function run(t, at, answer, fixture = {}) {
     cli,
     `
     import { appendFileSync } from 'node:fs';
+    import { dailyCandleItem } from ${JSON.stringify(new URL('./toss-cli-helper.mjs', import.meta.url).href)};
     const args = process.argv.slice(2);
     appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + '\\n');
     const answer = (${answer.toString()})(args, ${JSON.stringify(fixture)});
@@ -197,11 +198,21 @@ function marketAnswer([command, target, ...options], fixture) {
     };
   }
   if (command === 'candles-batch') {
-    const source = { provider: 'tossinvest', endpoint: '/api/v1/candles' };
+    const source = { provider: 'tossinvest', endpoint: '/api/v1/candles', freshness: 'unknown' };
     const through = options.find((arg) => arg.startsWith('date=')).slice(5);
     const data = target.split(',').map((symbol) => {
-      if (symbol === 'FAILED') return { symbol, status: 'error', error: { code: 'TIMEOUT' } };
-      if (symbol === 'BUDGET') return { symbol, status: 'not_queried', reason: 'REQUEST_LIMIT' };
+      const retrievedAt =
+        fixture.retrievedBySymbol?.[symbol] ?? fixture.retrievedAt ?? '2026-11-27T18:00:00Z';
+      if (symbol === 'FAILED')
+        return dailyCandleItem(symbol, through, retrievedAt, {
+          status: 'error',
+          error: { code: 'TIMEOUT' },
+        });
+      if (symbol === 'BUDGET')
+        return dailyCandleItem(symbol, through, retrievedAt, {
+          status: 'not_queried',
+          reason: 'REQUEST_LIMIT',
+        });
       const rows = [];
       for (const [week, friday] of [6, 13, 20, 27].entries()) {
         for (let d = friday; d > friday - 5; d--) {
@@ -241,37 +252,19 @@ function marketAnswer([command, target, ...options], fixture) {
       const data = rows
         .filter((row) => row.timestamp.slice(0, 10) <= through)
         .sort((a, b) => b.timestamp.localeCompare(a.timestamp));
-      return {
-        symbol,
+      return dailyCandleItem(symbol, through, retrievedAt, {
         status: 'partial',
         data,
-        retrievedAt:
-          fixture.retrievedBySymbol?.[symbol] ?? fixture.retrievedAt ?? '2026-11-27T18:00:00Z',
         omissions: [{ reason: 'next_page' }],
         page: { nextBefore: '2026-11-01T00:00:00-04:00' },
-        summary: {
-          returnedCount: data.length,
-          latestTimestamp: data[0]?.timestamp ?? null,
-          latestTradeDate: data[0]?.timestamp.slice(0, 10) ?? null,
-          tradeDateUnavailableReason: null,
-        },
         ...fixture.candleRows?.[symbol],
-        source: {
-          ...source,
-          symbol,
-          market: 'NYSE',
-          interval: '1d',
-          adjusted: true,
-          count: 100,
-          date: through,
-          dateTimeZone: 'America/New_York',
-          before: through + 'T05:00:00.000Z',
-          ...fixture.candleSources?.[symbol],
-        },
-      };
+        source: fixture.candleSources?.[symbol],
+      });
     });
-    if (fixture.duplicateResult)
-      data.push(data.find((item) => item.symbol === fixture.duplicateResult));
+    for (const symbol of fixture.duplicateResults ?? []) {
+      const item = data.find((item) => item.symbol === symbol.toUpperCase());
+      data.push({ ...item, symbol, source: { ...item.source, symbol } });
+    }
     return { data, source, status: 'partial' };
   }
   throw new Error('unexpected market request');
@@ -381,12 +374,14 @@ test('only the selected listing and matching candle request can supply weekly ev
       'COUNT',
       'PROVIDER',
       'DUPROW',
+      'CASEDUP',
       'PAGE',
       'OMISSION',
+      'INDEX',
       'BUDGET',
       'FAILED',
     ],
-    duplicateResult: 'DUPROW',
+    duplicateResults: ['DUPROW', 'casedup'],
     candleSources: {
       DATE: { date: '2026-11-13' },
       MARKET: { market: 'NASDAQ' },
@@ -398,6 +393,7 @@ test('only the selected listing and matching candle request can supply weekly ev
     candleRows: {
       PAGE: { page: { nextBefore: null } },
       OMISSION: { page: { nextBefore: null }, omissions: [{}] },
+      INDEX: { page: { nextBefore: null }, omissions: [{ reason: 'invalid_item', index: 100 }] },
     },
   });
   assert.equal(out.code, 2);
@@ -415,8 +411,10 @@ test('only the selected listing and matching candle request can supply weekly ev
       ['COUNT', 'CANDLE_SOURCE_UNCONFIRMED'],
       ['PROVIDER', 'CANDLE_SOURCE_UNCONFIRMED'],
       ['DUPROW', 'CANDLE_SOURCE_UNCONFIRMED'],
+      ['CASEDUP', 'CANDLE_SOURCE_UNCONFIRMED'],
       ['PAGE', 'CANDLE_SOURCE_UNCONFIRMED'],
       ['OMISSION', 'CANDLE_SOURCE_UNCONFIRMED'],
+      ['INDEX', 'CANDLE_SOURCE_UNCONFIRMED'],
       ['BUDGET', 'REQUEST_LIMIT'],
       ['FAILED', 'TIMEOUT'],
     ],
@@ -469,12 +467,6 @@ test('page state, per-listing retrieval and rejected calendar dates are independ
         data: [],
         page: { nextBefore: null },
         omissions: [],
-        summary: {
-          returnedCount: 0,
-          latestTimestamp: null,
-          latestTradeDate: null,
-          tradeDateUnavailableReason: null,
-        },
       },
     },
   });

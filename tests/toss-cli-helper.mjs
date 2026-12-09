@@ -45,6 +45,42 @@ export function fixture(clientSecret = 'synthetic-secret') {
     throw error;
   }
 }
+export function dailyCandleItem(symbol, date, retrievedAt, result) {
+  const usable = result.status === 'success' || result.status === 'partial';
+  const latestTimestamp = result.data?.[0]?.timestamp ?? null;
+  return {
+    symbol,
+    retrievedAt,
+    data: [],
+    summary: {
+      returnedCount: usable ? result.data.length : null,
+      latestTimestamp,
+      latestTradeDate: latestTimestamp?.slice(0, 10) ?? null,
+      tradeDateUnavailableReason: null,
+    },
+    ...result,
+    source: {
+      provider: 'tossinvest',
+      endpoint: '/api/v1/candles',
+      freshness: 'unknown',
+      symbol,
+      interval: '1d',
+      adjusted: true,
+      count: 100,
+      date,
+      dateTimeZone: 'America/New_York',
+      before: `${date}T05:00:00.000Z`,
+      originalPricesGuaranteed: false,
+      priceUnit: 'currency_per_security',
+      volumeUnit: 'securities',
+      timestampMeaning: 'trade_date_local_midnight',
+      usSessionSemantics: { ohlc: 'regular', volume: 'consolidated_including_extended_hours' },
+      ...(usable ? { market: 'NYSE' } : {}),
+      ...result.source,
+    },
+  };
+}
+
 export async function mockReportCli(steps) {
   const traceLines = readFileSync(process.env.TEST_CLI_TRACE, 'utf8').split('\n').length;
   process.env.TEST_CLOCK_START = String(Number(process.env.TEST_CLOCK_START) + 120000 * traceLines);
