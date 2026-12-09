@@ -1,7 +1,9 @@
 import { listingEarnings } from './candidate-earnings.ts';
 import {
   adjustedBars,
-  market,
+  budgetExhausted,
+  type market,
+  marketWithin,
   newYork,
   rankedListings,
   type reportCalendar,
@@ -9,6 +11,7 @@ import {
 import { matchesMarketQuery } from './dot-mcp-tools.ts';
 import { collectAccount } from './investment-report-account.ts';
 import { candleQuery, candleResult } from './toss-candles.ts';
+import { priceAge } from './toss-prices.ts';
 import { isinPattern, securityTypes, usMarkets } from './toss-stock.ts';
 import { laterThan, nonnegativeDecimal, record, validTime } from './toss-values.ts';
 
@@ -101,7 +104,22 @@ function dailyBars(
   }
 }
 
-export async function collectMarketEvidence(calendar: Calendar) {
+export function collectionBudget() {
+  const deadline = performance.now() + 5 * 60_000;
+  const remaining = () => Math.floor(deadline - performance.now());
+  const skipped = new Set<string>();
+  function read(...args: string[]) {
+    const result = marketWithin(remaining(), ...args);
+    if (result.error === budgetExhausted) skipped.add(args[0]);
+    return result;
+  }
+  return { remaining, read, skipped };
+}
+
+export async function collectMarketEvidence(
+  calendar: Calendar,
+  budget: ReturnType<typeof collectionBudget>,
+) {
   const { days, weeks, reportAt, tradeDate, nextRegularClose } = calendar;
   const amounts = new Map<string, string>();
   let rankingRetrievedAt: string | null = null;
@@ -109,7 +127,7 @@ export async function collectMarketEvidence(calendar: Calendar) {
   function read(...args: string[]): Result {
     const cached = args[0] === 'stock' && stocks.get(args[1]);
     if (cached) return cached;
-    const result = market(...args);
+    const result = budget.read(...args);
     if (args[0] === 'stock') stocks.set(args[1], result);
     if (result.status === 'error' || !result.retrievedAt) return result;
     if (args[0] === 'rankings') {
@@ -145,7 +163,7 @@ export async function collectMarketEvidence(calendar: Calendar) {
     return result;
   }
   const ranking = rankedListings(read, (type) => securityTypes.has(type));
-  const { rows, ...coverage } = collectAccount();
+  const { rows, ...coverage } = collectAccount(budget.read);
   const holdings: Omit<(typeof rows)[number], 'name'>[] = [];
   const deferred: { symbol: string; reason: string }[] = [];
   const listings: (Omit<Listing, 'rank' | 'securityType'> & {
@@ -201,9 +219,9 @@ export async function collectMarketEvidence(calendar: Calendar) {
   const through = calendar.status === 'open' ? weeks.at(-1)?.at(-1) : undefined;
   function collectBatch(group: typeof listings) {
     const symbols = group.map((l) => l.symbol).join(',');
-    const batch = through ? adjustedBars(symbols, through) : undefined;
+    const batch = through ? adjustedBars(symbols, through, budget.read) : undefined;
     const priceArgs = ['prices', symbols];
-    const prices = market(...priceArgs);
+    const prices = budget.read(...priceArgs);
     const quoteTime = prices.retrievedAt;
     const priceMatched =
       prices.status !== 'error' &&
@@ -211,42 +229,61 @@ export async function collectMarketEvidence(calendar: Calendar) {
       matchesMarketQuery({ ...prices, retrievedAt: prices.retrievedAt }, priceArgs);
     return group.map((listing) => {
       const row = priceMatched ? prices.data.find((p) => p.symbol === listing.symbol) : undefined;
-      const usable =
-        row &&
-        quoteTime &&
-        row.currency === 'USD' &&
-        (prices.source.market === undefined || prices.source.market === listing.market) &&
-        (prices.source.isinCode === undefined || prices.source.isinCode === listing.isinCode) &&
-        (row.market === undefined || row.market === listing.market) &&
-        (row.isinCode === undefined || row.isinCode === listing.isinCode) &&
-        !(
-          validTime(row.timestamp) &&
-          (laterThan(row.timestamp, reportAt) || laterThan(row.timestamp, quoteTime))
-        );
+      function quote() {
+        if (
+          !row ||
+          !quoteTime ||
+          row.currency !== 'USD' ||
+          (prices.source.market !== undefined && prices.source.market !== listing.market) ||
+          (prices.source.isinCode !== undefined && prices.source.isinCode !== listing.isinCode) ||
+          (row.market !== undefined && row.market !== listing.market) ||
+          (row.isinCode !== undefined && row.isinCode !== listing.isinCode) ||
+          !record(row.priceAge) ||
+          typeof row.priceAge.thresholdSeconds !== 'number'
+        )
+          return null;
+        const timestamp = row.timestamp;
+        if (timestamp !== undefined && timestamp !== null && !validTime(timestamp)) return null;
+        if (timestamp && laterThan(timestamp, quoteTime) && !laterThan(timestamp, reportAt))
+          return null;
+        const reportAge = priceAge(timestamp, row.priceAge.thresholdSeconds, reportAt);
+        const opening = days.get(newYork.format(new Date(quoteTime)))?.startTime;
+        return {
+          lastPrice: row.lastPrice,
+          currency: row.currency,
+          ...(timestamp !== undefined ? { timestamp } : {}),
+          priceAge: row.priceAge,
+          reportAge,
+          classification:
+            reportAge.exceedsThreshold === null
+              ? 'timestamp_unknown'
+              : reportAge.exceedsThreshold
+                ? 'reference_price'
+                : 'within_threshold',
+          session: 'unknown',
+          retrievedAt: quoteTime,
+          retrievedBeforeOpen: opening ? laterThan(opening, quoteTime) : null,
+        };
+      }
+      const observed = quote();
       return {
         ...listing,
         identityRetrievedAt: stocks.get(listing.symbol)?.retrievedAt,
         tradingAmountUSD: listing.rank === null ? null : (amounts.get(listing.symbol) ?? null),
         ...dailyBars(listing, batch, calendar, through),
-        quote: usable
-          ? {
-              lastPrice: row.lastPrice,
-              currency: row.currency,
-              timestamp: row.timestamp ?? null,
-              priceAge: row.priceAge,
-              session: 'unknown',
-              retrievedAt: quoteTime,
-            }
-          : null,
-        quoteGap: usable ? null : (prices.error ?? 'QUOTE_UNCONFIRMED'),
+        quote: observed,
+        quoteGap: observed ? null : (prices.error ?? 'QUOTE_UNCONFIRMED'),
       };
     });
   }
   const evidence = [];
   for (let i = 0; i < listings.length; i += 20)
     evidence.push(...collectBatch(listings.slice(i, i + 20)));
+  const withEarnings = await listingEarnings(calendar, evidence, budget.remaining);
+  if (withEarnings.some((l) => l.earnings.reason === budgetExhausted)) budget.skipped.add('SEC');
   return {
     account,
+    skippedForBudget: [...budget.skipped],
     reportAt,
     tradeDate,
     calendar: {
@@ -281,7 +318,7 @@ export async function collectMarketEvidence(calendar: Calendar) {
       quote: 'tossinvest /api/v1/prices',
       earnings: 'SEC EDGAR 발행사 공시',
     },
-    listings: await listingEarnings(calendar, evidence),
+    listings: withEarnings,
   };
 }
 export type MarketEvidence = Awaited<ReturnType<typeof collectMarketEvidence>>;

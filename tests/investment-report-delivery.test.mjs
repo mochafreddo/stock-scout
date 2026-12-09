@@ -17,8 +17,8 @@ import test from 'node:test';
 
 const script = new URL('../scripts/investment-report.ts', import.meta.url).pathname;
 const at = '2026-11-28T01:00:00Z';
-const evidence = '<근거> 📈';
-const feedback = '마지막 프로그램 사용 피드백입니다.';
+const evidence = '확인한 상장 정보만으로는 투자 판단이 어렵습니다.';
+const feedback = '미국 거래대금 순위로 신규 검토 범위를 정했습니다.';
 
 function marketFixture() {
   const [command, target] = process.argv.slice(2);
@@ -50,13 +50,18 @@ function marketFixture() {
       aggregation: 'US_market',
       rankedAt: '2026-11-27T12:00:00Z',
     });
-    data = [{ rank: 1, symbol: 'RPT', currency: 'USD', tradingAmount: '42' }];
+    data = Array.from({ length: Number(process.env.LISTING_COUNT) }, (_, i) => ({
+      rank: i + 1,
+      symbol: 'RPT' + (i + 1),
+      currency: 'USD',
+      tradingAmount: '42',
+    }));
   } else if (command === 'stock') {
     source.endpoint = '/api/v1/stocks';
     data = [
       {
         name: 'Report stock',
-        symbol: 'RPT',
+        symbol: target,
         market: 'NYSE',
         securityType: 'STOCK',
         status: 'ACTIVE',
@@ -80,7 +85,7 @@ function marketFixture() {
   );
 }
 
-async function fixture(t, { reason = evidence, reply } = {}) {
+async function fixture(t, { reply, listingCount = 1 } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'investment-delivery-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const state = join(root, 'state');
@@ -127,8 +132,16 @@ async function fixture(t, { reason = evidence, reply } = {}) {
     events.push(event);
     if (reply && (await reply(method, res))) return;
     const opinion = {
-      opinions: [{ symbol: 'RPT', action: 'defer', refs: ['RPT.identity'], reason }],
-      feedback: { refs: ['ranking'], text: feedback },
+      opinions: Array.from({ length: listingCount }, (_, i) => {
+        const symbol = 'RPT' + (i + 1);
+        return {
+          symbol,
+          action: 'defer',
+          refs: ['identity', 'bars', 'quote', 'earnings'].map((kind) => symbol + '.' + kind),
+          reason: ['identity_limited', 'bars_limited', 'quote_limited', 'earnings_unknown'],
+        };
+      }),
+      feedback: { refs: ['ranking'], text: ['ranking_scope'] },
     };
     const value =
       method === 'responses'
@@ -156,6 +169,7 @@ async function fixture(t, { reason = evidence, reply } = {}) {
       env: {
         PATH: process.env.PATH,
         NODE_OPTIONS: '--import=' + preload,
+        LISTING_COUNT: String(listingCount),
         LOOPBACK: 'http://127.0.0.1:' + server.address().port,
         STOCK_SCOUT_ALERT_STATE_DIR: state,
         STOCK_SCOUT_MARKET_CLI: market,
@@ -188,12 +202,7 @@ async function fixture(t, { reason = evidence, reply } = {}) {
 }
 
 test('a long investment report arrives as one complete UTF-8 document', async (t) => {
-  const reason = Array.from(
-    { length: 100 },
-    (_, i) =>
-      `${i + 1}번째 보유 종목 판단에 사용한 장기 추세와 시세에 대한 충분한 근거 ${evidence}`,
-  ).join('\n');
-  const f = await fixture(t, { reason });
+  const f = await fixture(t, { listingCount: 20 });
   const out = await f.start().done;
   assert.equal(out.code, 0, out.stdout + out.stderr);
   assert.deepEqual(
@@ -204,8 +213,9 @@ test('a long investment report arrives as one complete UTF-8 document', async (t
   assert.deepEqual([doc.verb, doc.path, doc.chat], ['POST', '/bot123:dummy/sendDocument', '123']);
   assert.match(doc.name, /2026-11-27.*\.txt$/);
   const text = new TextDecoder('utf-8', { fatal: true }).decode(doc.bytes);
-  assert.ok(text.includes(reason));
-  assert.ok(text.indexOf(feedback) > text.indexOf(reason));
+  for (let i = 1; i <= 20; i++) assert.ok(text.includes('RPT' + i + ' · 판단 보류'));
+  assert.ok(text.includes(evidence));
+  assert.ok(text.indexOf(feedback) > text.indexOf(evidence));
   const persisted = readdirSync(f.state)
     .map((name) => readFileSync(join(f.state, name)).toString())
     .join('');
@@ -331,7 +341,7 @@ for (const status of [307, 421]) {
   for (const target of ['responses', 'sendMessage', 'sendDocument']) {
     test(`HTTP ${status} does not replay or redirect ${target}`, async (t) => {
       const f = await fixture(t, {
-        reason: target === 'sendDocument' ? evidence.repeat(1100) : evidence,
+        listingCount: target === 'sendDocument' ? 20 : 1,
         reply(method, res) {
           if (method !== target) return;
           res
@@ -372,22 +382,21 @@ test('4096 plain-text characters fit and one more preserves the same report as a
   const short = await fixture(t);
   assert.equal((await short.start().done).code, 0);
   const original = short.events[1].message.text;
-  const fill = '📈'.repeat(4096 - [...original].length);
-  const exact = await fixture(t, { reason: evidence + fill });
-  assert.equal((await exact.start().done).code, 0);
+  const exactTime = at.replace('Z', '.' + '0'.repeat(4095 - [...original].length) + 'Z');
+  const exact = await fixture(t);
+  assert.equal((await exact.start(exactTime).done).code, 0);
   const message = exact.events[1].message;
-  assert.equal(message.text, original.replace(evidence, evidence + fill));
+  assert.equal([...message.text].length, 4096);
+  assert.equal(message.text, original.replace(at, exactTime));
   assert.equal(message.parse_mode, undefined);
-  const longer = await fixture(t, { reason: evidence + fill + '한' });
-  assert.equal((await longer.start().done).code, 0);
+  const longerTime = exactTime.replace('Z', '0Z');
+  const longer = await fixture(t);
+  assert.equal((await longer.start(longerTime).done).code, 0);
   assert.deepEqual(
     longer.events.map((e) => e.method),
     ['responses', 'sendDocument'],
   );
-  assert.deepEqual(
-    longer.events[1].bytes,
-    Buffer.from(message.text.replace(evidence + fill, evidence + fill + '한')),
-  );
+  assert.deepEqual(longer.events[1].bytes, Buffer.from(original.replace(at, longerTime)));
 });
 
 test('unavailable private report state stops execution before either external request', async (t) => {

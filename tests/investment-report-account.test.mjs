@@ -173,13 +173,10 @@ async function report(t, opinions, overrides = {}, modelFeedback = feedback) {
   writeFileSync(
     mock,
     `
-    import {readFileSync} from 'node:fs';
     if (process.argv[1].endsWith('/toss.ts')) {
-      const traceLines = readFileSync(process.env.TEST_CLI_TRACE,'utf8').split('\\n').length;
-      process.env.TEST_CLOCK_START = String(Number(process.env.TEST_CLOCK_START) + 120000 * traceLines);
+      const { mockReportCli } = await import(${JSON.stringify(new URL('./toss-cli-helper.mjs', import.meta.url).href)});
       const [command, target] = process.argv.slice(2);
-      process.env.TEST_STEPS = JSON.stringify((${steps})(command, target, JSON.parse(process.env.SCENARIO)));
-      await import(${JSON.stringify(new URL('./toss-http-mock.mjs', import.meta.url).href)});
+      await mockReportCli((${steps})(command, target, JSON.parse(process.env.SCENARIO)));
     } else {
       globalThis.fetch = ${httpResponse};
     }
@@ -303,6 +300,12 @@ test('partial holdings keep the verified holding when rankings and USD buying po
 
 for (const [label, holdings, expected, status] of [
   ['empty', { ...summary, items: [] }, '미국 보유 종목 없음', 'complete'],
+  [
+    'empty with an invalid summary',
+    { ...summary, profitLoss: {}, items: [] },
+    '미국 보유 종목 없음',
+    'complete',
+  ],
   ['missing the items collection', summary, '미국 보유 일부 미확인', 'partial'],
   ['unavailable', null, '보유 조회 실패 · 개인화된 매도 판단 보류', 'unavailable'],
 ]) {

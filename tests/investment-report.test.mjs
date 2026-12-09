@@ -122,9 +122,13 @@ async function reportFetch(url, init) {
   const log = (event) => appendFileSync(process.env.REPORT_TRACE, JSON.stringify(event) + '\n');
   if (url === 'https://www.sec.gov/files/company_tickers_exchange.json') {
     log({ kind: 'sec' });
-    return Response.json({ fields: ['ticker', 'exchange', 'cik'], data: [['S19', 'NYSE', 123]] });
+    return Response.json({
+      fields: ['ticker', 'exchange', 'cik'],
+      data: [[process.env.TEST_BUDGET_STAGE ? 'S1' : 'S19', 'NYSE', 123]],
+    });
   }
   if (url === 'https://data.sec.gov/submissions/CIK0000000123.json') {
+    if (process.env.TEST_BUDGET_STAGE) log({ kind: 'submissions' });
     return Response.json({
       cik: '0000000123',
       name: 'Sample Company',
@@ -181,12 +185,12 @@ const opinion = {
     {
       symbol: 'S20',
       action: 'buy',
-      reason: '거래대금 순위와 수정 일봉을 함께 검토했습니다.',
+      reason: ['trend_flat'],
       refs: ['S20.bars', 'S20.quote'],
     },
   ],
   feedback: {
-    text: '시세로 최근 가격을 확인했고 실적 일정은 확인하지 못했습니다.',
+    text: ['quote_supports', 'earnings_unknown'],
     refs: ['S20.quote', 'S20.earnings'],
   },
 };
@@ -201,9 +205,8 @@ function openReport(t, response = opinion, options = {}) {
     `
     import { appendFileSync, readFileSync } from 'node:fs';
     if (process.argv[1].endsWith('/toss.ts')) {
-      process.env.TEST_CLOCK_START = String(Number(process.env.TEST_CLOCK_START) + 120000 * readFileSync(process.env.TEST_CLI_TRACE, 'utf8').split('\\n').length);
-      process.env.TEST_STEPS = JSON.stringify((${tossSteps})(process.argv.slice(2)));
-      await import(${JSON.stringify(new URL('./toss-http-mock.mjs', import.meta.url).href)});
+      const { mockReportCli } = await import(${JSON.stringify(new URL('./toss-cli-helper.mjs', import.meta.url).href)});
+      await mockReportCli((${tossSteps})(process.argv.slice(2)));
       if (process.env.TEST_TAMPER) {
         const write=process.stdout.write.bind(process.stdout);
         process.stdout.write = (chunk,...args) => {
@@ -214,10 +217,29 @@ function openReport(t, response = opinion, options = {}) {
             if (process.argv[2]==='candles-batch') value.data[0].source.date='2026-11-13';
             if (process.argv[2]==='prices') value.data[0].market='NASDAQ';
           }
+          if (process.env.TEST_TAMPER==='quote-ages' && process.argv[2]==='prices') {
+            value.retrievedAt = '2026-11-27T11:59:00Z';
+            const timestamps = ['2026-11-27T11:45:00Z','2026-11-27T11:44:59Z',null,undefined,'2026-11-27T12:01:00Z'];
+            const seconds = [840,841,null,null,null];
+            const reasons = [null,null,'timestamp_null','timestamp_missing','timestamp_future'];
+            for (const [i,row] of value.data.entries()) {
+              row.timestamp = timestamps[i];
+              row.priceAge = {seconds: seconds[i], thresholdSeconds: 900, exceedsThreshold: i<2 ? false : null,
+                ...(reasons[i] ? {unavailableReason: reasons[i]} : {})};
+            }
+          }
           return write(JSON.stringify(value),...args);
         };
       }
     } else {
+      if (process.env.TEST_BUDGET_STAGE) {
+        performance.now = () => {
+          const expired = process.env.TEST_BUDGET_STAGE === 'bars'
+            ? readFileSync(process.env.TEST_CLI_TRACE, 'utf8').includes('"candles-batch"')
+            : readFileSync(process.env.REPORT_TRACE, 'utf8').includes('"sec"');
+          return expired ? 300000 : 0;
+        };
+      }
       globalThis.fetch = ${reportFetch};
     }
   `,
@@ -284,11 +306,11 @@ test('the model can select a flat twentieth listing with adjusted daily bars, qu
   for (const part of [
     'S20',
     '신규 매수',
-    opinion.opinions[0].reason,
+    '주봉 방향이 뚜렷하지 않습니다.',
     at,
     '2026-11-27T11:55:00Z',
     '프로그램 사용 피드백',
-    opinion.feedback.text,
+    '공식 실적 발표 시점을 확인하지 못했습니다.',
   ])
     assert.ok(text.includes(part), part);
   assert.doesNotMatch(out.stdout + out.stderr, /dummy-model-key|거래대금 순위와 수정 일봉/);
@@ -297,9 +319,24 @@ test('the model can select a flat twentieth listing with adjusted daily bars, qu
 for (const [label, response, flags, expected] of [
   [
     'no recommendations',
-    { opinions: [], feedback: { text: '순위를 확인했습니다.', refs: ['ranking'] } },
+    { opinions: [], feedback: { text: ['ranking_scope'], refs: ['ranking'] } },
     {},
     '추천 종목 없음',
+  ],
+  [
+    'an order instruction with valid market-only references',
+    {
+      opinions: [{ symbol: 'S1', action: 'buy', reason: '10달러에 5주 매수', refs: ['S1.quote'] }],
+      feedback: { text: '공식 발표 확인', refs: ['ranking'] },
+    },
+    {},
+    'MODEL_RESPONSE_INVALID',
+  ],
+  [
+    'a fabricated source claim in market-only feedback',
+    { opinions: [], feedback: { text: '공식 발표 확인', refs: ['ranking'] } },
+    {},
+    'MODEL_RESPONSE_INVALID',
   ],
   ['invalid listing', opinion, {}, 'MODEL_RESPONSE_INVALID'],
   [
@@ -310,14 +347,14 @@ for (const [label, response, flags, expected] of [
   ],
   [
     'unknown feedback reference',
-    { opinions: [], feedback: { text: '피드백', refs: ['S1.uncollected'] } },
+    { opinions: [], feedback: { text: ['ranking_scope'], refs: ['S1.uncollected'] } },
     {},
     'MODEL_RESPONSE_INVALID',
   ],
   ['a failed request', opinion, { TEST_MODEL: 'failed' }, 'MODEL_CALL_FAILED'],
   [
     'an unexpected model tool call',
-    { opinions: [], feedback: { text: '검토', refs: ['ranking'] } },
+    { opinions: [], feedback: { text: ['ranking_scope'], refs: ['ranking'] } },
     { TEST_MODEL: 'extra_action' },
     'MODEL_RESPONSE_INVALID',
   ],
@@ -333,6 +370,7 @@ for (const [label, response, flags, expected] of [
     assert.equal(deliveries.length, 1);
     const text = deliveries[0].body.text;
     assert.ok(text.includes(expected));
+    assert.doesNotMatch(text, /10달러에 5주|공식 발표 확인/);
     assert.equal(text.includes('분석 보류'), !success);
     assert.doesNotMatch(out.stdout + out.stderr + text, /private error body|dummy-model-key/);
   });
@@ -350,7 +388,7 @@ test('calendar evidence for another trade date defers without a model call', (t)
 test('unmatched stock, bar and quote evidence is excluded with its gap', (t) => {
   const out = openReport(
     t,
-    { opinions: [], feedback: { text: '자료가 부족합니다.', refs: ['S1.bars'] } },
+    { opinions: [], feedback: { text: ['bars_limited'], refs: ['S1.bars'] } },
     { TEST_TAMPER: 'sources', TEST_SYMBOL_COUNT: '2' },
   );
   assert.equal(out.code, 0, out.stderr);
@@ -368,3 +406,106 @@ test('unmatched stock, bar and quote evidence is excluded with its gap', (t) => 
     { symbol: 'S2', rank: 2, reason: 'IDENTITY_UNCONFIRMED' },
   ]);
 });
+
+const quoteScenario = { TEST_SYMBOL_COUNT: '5', TEST_TAMPER: 'quote-ages' };
+test('report-time prices keep the strict threshold, unknown source times and retrieval context', (t) => {
+  const out = openReport(
+    t,
+    {
+      opinions: [{ symbol: 'S1', action: 'buy', reason: ['quote_supports'], refs: ['S1.quote'] }],
+      feedback: { text: ['quote_limited'], refs: ['S2.quote', 'S3.quote', 'S4.quote', 'S5.quote'] },
+    },
+    quoteScenario,
+  );
+  assert.equal(out.code, 0, out.stdout);
+  const quotes = JSON.parse(out.events.find((e) => e.kind === 'model').body.input).listings.map(
+    (l) => l.quote,
+  );
+  assert.deepEqual(
+    quotes.map((q) => [q.classification, q.reportAge.seconds, q.reportAge.thresholdSeconds]),
+    [
+      ['within_threshold', 900, 900],
+      ['reference_price', 901, 900],
+      ['timestamp_unknown', null, 900],
+      ['timestamp_unknown', null, 900],
+      ['timestamp_unknown', null, 900],
+    ],
+  );
+  assert.equal(quotes[1].priceAge.exceedsThreshold, false);
+  assert.deepEqual(
+    quotes.slice(2).map((q) => q.reportAge.unavailableReason),
+    ['timestamp_null', 'timestamp_missing', 'timestamp_future'],
+  );
+  assert.equal(quotes[2].timestamp, null);
+  assert.equal(Object.hasOwn(quotes[3], 'timestamp'), false);
+  const text = out.events.at(-1).body.text;
+  for (const label of [
+    '임계값 이내',
+    '참고 가격',
+    '원천 시각 미확인',
+    '900초',
+    '901초',
+    '정규장 개장 전',
+    '시세 세션 미확인',
+    at,
+    '11:59:00Z',
+  ])
+    assert.ok(text.includes(label), label);
+});
+
+for (const [symbol, reason, refs] of [
+  ['S2', ['quote_limited'], ['S2.quote']],
+  ['S3', ['quote_supports'], ['S3.quote', 'S3.bars']],
+]) {
+  test(symbol + ' cannot justify a current-price claim using a stale or unknown quote', (t) => {
+    const out = openReport(
+      t,
+      {
+        opinions: [{ symbol, action: 'buy', reason, refs }],
+        feedback: { text: ['ranking_scope'], refs: ['ranking'] },
+      },
+      quoteScenario,
+    );
+    assert.equal(out.code, 2, out.stdout);
+    assert.match(out.events.at(-1).body.text, /MODEL_RESPONSE_INVALID/);
+  });
+}
+
+for (const stage of ['bars', 'sec']) {
+  test(
+    'one collection deadline keeps completed evidence and stops further requests after ' + stage,
+    (t) => {
+      const out = openReport(
+        t,
+        {
+          opinions: [{ symbol: 'S1', action: 'buy', reason: ['trend_flat'], refs: ['S1.bars'] }],
+          feedback: { text: ['earnings_unknown'], refs: ['S1.earnings'] },
+        },
+        { TEST_SYMBOL_COUNT: '2', TEST_BUDGET_STAGE: stage },
+      );
+      assert.equal(out.code, 0, out.stdout);
+      assert.deepEqual(
+        out.events.map((e) => e.kind),
+        stage === 'bars' ? ['model', 'telegram'] : ['sec', 'model', 'telegram'],
+      );
+      const market = JSON.parse(out.events.find((e) => e.kind === 'model').body.input);
+      assert.deepEqual(
+        market.listings.map((l) => l.symbol),
+        ['S1', 'S2'],
+      );
+      assert.deepEqual(
+        out.calls.filter(([cmd]) => cmd === 'prices').length,
+        stage === 'bars' ? 0 : 1,
+      );
+      for (const listing of market.listings) {
+        assert.ok(listing.bars.length);
+        assert.equal(listing.earnings.reason, 'COLLECTION_BUDGET_EXHAUSTED');
+        if (stage === 'bars') assert.equal(listing.quoteGap, 'COLLECTION_BUDGET_EXHAUSTED');
+        else assert.ok(listing.quote);
+      }
+      const text = out.events.at(-1).body.text;
+      assert.match(text, /SEC.*COLLECTION_BUDGET_EXHAUSTED/);
+      assert.match(text, /S1 · 신규 매수/);
+    },
+  );
+}

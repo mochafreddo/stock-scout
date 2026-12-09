@@ -23,13 +23,22 @@ type MarketResult = {
   omissions: Row[];
   error: string | null;
 };
-export function market(...args: string[]): MarketResult {
+export const budgetExhausted = 'COLLECTION_BUDGET_EXHAUSTED';
+
+function unavailable(error: string): MarketResult {
+  return { retrievedAt: null, status: 'error', data: [], source: {}, omissions: [], error };
+}
+
+export function marketWithin(remainingMs: number, ...args: string[]): MarketResult {
+  // Let the CLI finish its 60s / 120s budget and release shared locks before the outer timeout.
+  if (remainingMs < (args[0] === 'candles-batch' ? 130_000 : 70_000))
+    return unavailable(budgetExhausted);
   const script =
     process.env.STOCK_SCOUT_MARKET_CLI ?? fileURLToPath(new URL('./toss.ts', import.meta.url));
   const result = spawnSync(process.execPath, [script, ...args], {
     encoding: 'utf8',
     maxBuffer: 4 * 1024 * 1024,
-    timeout: 130_000,
+    timeout: Math.min(130_000, remainingMs),
     killSignal: 'SIGKILL',
   });
   try {
@@ -72,15 +81,19 @@ export function market(...args: string[]): MarketResult {
           : null,
     };
   } catch {
-    return {
-      retrievedAt: null,
-      status: 'error',
-      data: [],
-      source: {},
-      omissions: [],
-      error: 'CLI_RESULT_UNAVAILABLE',
-    };
+    return unavailable(
+      result.error &&
+        'code' in result.error &&
+        result.error.code === 'ETIMEDOUT' &&
+        remainingMs <= 130_000
+        ? budgetExhausted
+        : 'CLI_RESULT_UNAVAILABLE',
+    );
   }
+}
+
+export function market(...args: string[]) {
+  return marketWithin(Infinity, ...args);
 }
 
 function shiftDate(date: string, offset: number) {
@@ -227,10 +240,10 @@ function evaluateBars(
   return {};
 }
 
-export function reportCalendar(reportAt: string) {
+export function reportCalendar(reportAt: string, read = market) {
   const tradeDate = newYork.format(new Date(reportAt));
   const days = new Map<string, ReturnType<typeof session>>();
-  const response = market('sessions', tradeDate);
+  const response = read('sessions', tradeDate);
   const calendar = response.data[0];
   const report = {
     days,
@@ -256,7 +269,7 @@ export function reportCalendar(reportAt: string) {
     report.nextRegularClose = session(next, next.date)?.endTime ?? null;
   function regular(date: string) {
     if (days.has(date)) return days.get(date);
-    const result = market('sessions', date);
+    const result = read('sessions', date);
     const interval = result.status === 'error' ? undefined : session(result.data[0]?.today, date);
     days.set(date, interval);
     return interval;
@@ -375,8 +388,8 @@ export function rankedListings(
   return { ...report, status: 'ranked' };
 }
 
-export function adjustedBars(symbols: string, through: string) {
-  return market('candles-batch', symbols, 'count=100', 'adjusted=true', 'date=' + through);
+export function adjustedBars(symbols: string, through: string, read = market) {
+  return read('candles-batch', symbols, 'count=100', 'adjusted=true', 'date=' + through);
 }
 
 export function candidateReport(reportAt: string) {

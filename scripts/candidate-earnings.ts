@@ -1,5 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import type { candidateReport } from './candidate-report.ts';
+import { budgetExhausted, type candidateReport } from './candidate-report.ts';
 import { validDate } from './toss-sessions.ts';
 import { laterThan, record, validTime } from './toss-values.ts';
 
@@ -41,15 +41,21 @@ function issuerIndex(index: unknown, listing: Candidate) {
     return String(key);
 }
 
-function secReader(agent: string) {
+const exhausted = new Error(budgetExhausted);
+
+function secReader(agent: string, remaining: () => number) {
   let lastStart = 0;
   return async (url: string) => {
-    await delay(Math.max(0, 125 - (Date.now() - lastStart)));
+    const wait = Math.max(0, 125 - (Date.now() - lastStart));
+    if (wait >= remaining()) throw exhausted;
+    await delay(wait);
+    const timeout = Math.min(8000, remaining());
+    if (timeout <= 0) throw exhausted;
     lastStart = Date.now();
     const response = await fetch(url, {
       headers: { 'User-Agent': agent },
       redirect: 'error',
-      signal: AbortSignal.timeout(8000),
+      signal: AbortSignal.timeout(timeout),
     });
     if (!response.ok || !response.body) throw new Error('SEC source unavailable');
     const chunks: Uint8Array[] = [];
@@ -342,27 +348,36 @@ async function checkListing(
   };
 }
 
-export async function listingEarnings<T extends Candidate>(report: EarningsWindow, listings: T[]) {
+export async function listingEarnings<T extends Candidate>(
+  report: EarningsWindow,
+  listings: T[],
+  remaining = () => Infinity,
+) {
   const agent = process.env.STOCK_SCOUT_SEC_USER_AGENT?.trim();
-  const get = secReader(agent ?? '');
+  const get = secReader(agent ?? '', remaining);
   const candidates = [];
   let index: unknown;
+  let indexError = 'SEC_SOURCE_UNAVAILABLE';
+  const failure = (error: unknown) =>
+    error === exhausted || remaining() <= 0 ? budgetExhausted : 'SEC_SOURCE_UNAVAILABLE';
   if (agent && listings.length) {
     try {
       index = JSON.parse(await get(indexUrl));
-    } catch {
-      index = undefined;
+    } catch (error) {
+      indexError = failure(error);
     }
   }
   for (const candidate of listings) {
     let earnings: Earnings;
     if (!agent) earnings = unknown('SEC_CONTACT_UNCONFIGURED');
-    else if (!index) earnings = unknown('SEC_SOURCE_UNAVAILABLE', [indexUrl]);
+    else if (remaining() <= 0) earnings = unknown(budgetExhausted);
+    else if (!index)
+      earnings = unknown(indexError, indexError === budgetExhausted ? [] : [indexUrl]);
     else {
       try {
         earnings = await checkListing(candidate, index, report, get);
-      } catch {
-        earnings = unknown('SEC_SOURCE_UNAVAILABLE');
+      } catch (error) {
+        earnings = unknown(failure(error));
       }
     }
     candidates.push({ ...candidate, earnings });

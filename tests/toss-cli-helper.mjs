@@ -45,6 +45,13 @@ export function fixture(clientSecret = 'synthetic-secret') {
     throw error;
   }
 }
+export async function mockReportCli(steps) {
+  const traceLines = readFileSync(process.env.TEST_CLI_TRACE, 'utf8').split('\n').length;
+  process.env.TEST_CLOCK_START = String(Number(process.env.TEST_CLOCK_START) + 120000 * traceLines);
+  process.env.TEST_STEPS = JSON.stringify(steps);
+  await import('./toss-http-mock.mjs');
+}
+
 export function authState(changes = {}) {
   return {
     fingerprint: createHash('sha256')

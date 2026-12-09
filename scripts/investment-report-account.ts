@@ -1,4 +1,4 @@
-import { market } from './candidate-report.ts';
+import type { market } from './candidate-report.ts';
 import { decimal, nonnegativeDecimal, record, symbolPattern } from './toss-values.ts';
 
 type Holding = {
@@ -9,9 +9,9 @@ type Holding = {
   marketValueUSD: string;
 };
 
-export function collectAccount() {
-  const holdings = market('holdings');
-  const power = market('buying-power', 'USD');
+export function collectAccount(read: typeof market) {
+  const holdings = read('holdings');
+  const power = read('buying-power', 'USD');
   const items = holdings.data[0]?.items;
   const source = holdings.source;
   const validSource =
@@ -23,8 +23,17 @@ export function collectAccount() {
     source.priceUnit === 'currency_per_security' &&
     source.symbol === undefined &&
     typeof source.accountAlias === 'string';
+  const summaryOnly =
+    holdings.omissions.length > 0 &&
+    holdings.omissions.every(
+      ({ reason, field, index }) =>
+        reason === 'invalid_summary' &&
+        index === undefined &&
+        typeof field === 'string' &&
+        ['totalPurchaseAmount', 'marketValue', 'profitLoss', 'dailyProfitLoss'].includes(field),
+    );
   let holdingsStatus: 'complete' | 'partial' | 'unavailable' = validSource
-    ? holdings.status === 'partial'
+    ? holdings.status === 'partial' && !summaryOnly
       ? 'partial'
       : 'complete'
     : 'unavailable';
