@@ -59,6 +59,7 @@ function tossSteps([command, target]) {
         sharesOutstanding: '1000',
       },
     ]);
+  if (command === 'holdings' || command === 'buying-power') return [];
   if (command === 'sessions')
     return [
       step('market-calendar/US', {

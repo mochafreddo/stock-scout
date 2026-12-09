@@ -1,8 +1,9 @@
 import { listingEarnings } from './candidate-earnings.ts';
-import { adjustedBars, market, rankedListings, type reportCalendar } from './candidate-report.ts';
+import { market, rankedListings, type reportCalendar } from './candidate-report.ts';
 import { matchesMarketQuery } from './dot-mcp-tools.ts';
+import { collectAccount } from './investment-report-account.ts';
 import { candleQuery, candleResult } from './toss-candles.ts';
-import { isinPattern, securityTypes } from './toss-stock.ts';
+import { isinPattern, securityTypes, usMarkets } from './toss-stock.ts';
 import { laterThan, nonnegativeDecimal, record, validTime } from './toss-values.ts';
 
 type Calendar = ReturnType<typeof reportCalendar>;
@@ -11,7 +12,7 @@ type Result = ReturnType<typeof market>;
 const ny = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' });
 
 function dailyBars(
-  listing: Listing,
+  listing: Pick<Listing, 'symbol' | 'market' | 'isinCode'>,
   batch: Result | undefined,
   calendar: Calendar,
   through?: string,
@@ -97,89 +98,152 @@ function dailyBars(
 
 export async function collectMarketEvidence(calendar: Calendar) {
   const { days, weeks, reportAt, tradeDate, nextRegularClose } = calendar;
-  const identities = new Map<string, string>();
   const amounts = new Map<string, string>();
   let rankingRetrievedAt: string | null = null;
-  const ranking = rankedListings(
-    (...args) => {
-      const result = market(...args);
-      if (result.status === 'error' || !result.retrievedAt) return result;
-      if (args[0] === 'rankings') {
-        rankingRetrievedAt = result.retrievedAt;
+  const stocks = new Map<string, Result>();
+  function read(...args: string[]): Result {
+    const cached = args[0] === 'stock' && stocks.get(args[1]);
+    if (cached) return cached;
+    const result = market(...args);
+    if (args[0] === 'stock') stocks.set(args[1], result);
+    if (result.status === 'error' || !result.retrievedAt) return result;
+    if (args[0] === 'rankings') {
+      rankingRetrievedAt = result.retrievedAt;
+      if (
+        validTime(result.source.rankedAt) &&
+        (laterThan(result.source.rankedAt, reportAt) ||
+          laterThan(result.source.rankedAt, result.retrievedAt))
+      )
+        return { ...result, status: 'error', error: 'RANKING_TIME_UNCONFIRMED', data: [] };
+      for (const row of result.data)
         if (
-          validTime(result.source.rankedAt) &&
-          (laterThan(result.source.rankedAt, reportAt) ||
-            laterThan(result.source.rankedAt, result.retrievedAt))
+          typeof row.symbol === 'string' &&
+          row.currency === 'USD' &&
+          nonnegativeDecimal(row.tradingAmount)
         )
-          return { ...result, status: 'error', error: 'RANKING_TIME_UNCONFIRMED', data: [] };
-        for (const row of result.data)
-          if (
-            typeof row.symbol === 'string' &&
-            row.currency === 'USD' &&
-            nonnegativeDecimal(row.tradingAmount)
-          )
-            amounts.set(row.symbol, row.tradingAmount);
-      } else {
-        const stock = result.data[0];
-        if (
-          !matchesMarketQuery({ ...result, retrievedAt: result.retrievedAt }, args) ||
-          (result.source.symbol !== undefined && result.source.symbol !== stock.symbol) ||
-          (result.source.market !== undefined && result.source.market !== stock.market) ||
-          (result.source.isinCode !== undefined && result.source.isinCode !== stock.isinCode) ||
-          (stock.isinCode !== null &&
-            !(typeof stock.isinCode === 'string' && isinPattern.test(stock.isinCode)))
-        )
-          return { ...result, status: 'error', error: 'IDENTITY_UNCONFIRMED', data: [] };
-        identities.set(args[1], result.retrievedAt);
+          amounts.set(row.symbol, row.tradingAmount);
+    } else {
+      const stock = result.data[0];
+      if (
+        !matchesMarketQuery({ ...result, retrievedAt: result.retrievedAt }, args) ||
+        (result.source.symbol !== undefined && result.source.symbol !== stock.symbol) ||
+        (result.source.market !== undefined && result.source.market !== stock.market) ||
+        (result.source.isinCode !== undefined && result.source.isinCode !== stock.isinCode) ||
+        (stock.isinCode !== null &&
+          !(typeof stock.isinCode === 'string' && isinPattern.test(stock.isinCode)))
+      ) {
+        const failed = { ...result, status: 'error', error: 'IDENTITY_UNCONFIRMED', data: [] };
+        stocks.set(args[1], failed);
+        return failed;
       }
-      return result;
-    },
-    (type) => securityTypes.has(type),
-  );
-  const through = calendar.status === 'open' ? weeks.at(-1)?.at(-1) : undefined;
-  const listings = ranking.eligible;
-  const batch = listings.length && through ? adjustedBars(listings, through) : undefined;
-  const priceArgs = ['prices', listings.map((l) => l.symbol).join(',')];
-  const prices = listings.length ? market(...priceArgs) : undefined;
-  const quoteTime = prices?.retrievedAt;
-  const priceMatched =
-    prices &&
-    prices.status !== 'error' &&
-    prices.retrievedAt &&
-    matchesMarketQuery({ ...prices, retrievedAt: prices.retrievedAt }, priceArgs);
-  const evidence = listings.map((listing) => {
-    const row = priceMatched ? prices.data.find((p) => p.symbol === listing.symbol) : undefined;
-    const usable =
-      row &&
-      quoteTime &&
-      row.currency === 'USD' &&
-      (prices?.source.market === undefined || prices.source.market === listing.market) &&
-      (prices?.source.isinCode === undefined || prices.source.isinCode === listing.isinCode) &&
-      (row.market === undefined || row.market === listing.market) &&
-      (row.isinCode === undefined || row.isinCode === listing.isinCode) &&
+    }
+    return result;
+  }
+  const ranking = rankedListings(read, (type) => securityTypes.has(type));
+  const { rows, ...coverage } = collectAccount();
+  const holdings: Omit<(typeof rows)[number], 'name'>[] = [];
+  const deferred: { symbol: string; reason: string }[] = [];
+  const listings: (Omit<Listing, 'rank' | 'securityType'> & {
+    rank: number | null;
+    securityType: string | null;
+  })[] = [...ranking.eligible];
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const { symbol } of rows) {
+    if (seen.has(symbol.toUpperCase())) duplicates.add(symbol.toUpperCase());
+    seen.add(symbol.toUpperCase());
+  }
+  for (const { name, ...holding } of rows) {
+    const { symbol } = holding;
+    const result = read('stock', symbol);
+    const stock = result.data[0];
+    if (
+      duplicates.has(symbol.toUpperCase()) ||
+      result.status === 'error' ||
+      result.omissions.some((o) => o.reason !== 'type_unknown') ||
+      !stock ||
+      stock.symbol !== symbol ||
+      stock.name !== name ||
+      stock.status !== 'ACTIVE' ||
+      typeof stock.market !== 'string' ||
+      !usMarkets.has(stock.market) ||
       !(
-        validTime(row.timestamp) &&
-        (laterThan(row.timestamp, reportAt) || laterThan(row.timestamp, quoteTime))
-      );
-    return {
-      ...listing,
-      identityRetrievedAt: identities.get(listing.symbol),
-      tradingAmountUSD: amounts.get(listing.symbol) ?? null,
-      ...dailyBars(listing, batch, calendar, through),
-      quote: usable
-        ? {
-            lastPrice: row.lastPrice,
-            currency: row.currency,
-            timestamp: row.timestamp ?? null,
-            priceAge: row.priceAge,
-            session: 'unknown',
-            retrievedAt: quoteTime,
-          }
-        : null,
-      quoteGap: usable ? null : (prices?.error ?? 'QUOTE_UNCONFIRMED'),
-    };
-  });
+        stock.securityType === null ||
+        (typeof stock.securityType === 'string' && securityTypes.has(stock.securityType))
+      ) ||
+      !(stock.isinCode === null || typeof stock.isinCode === 'string')
+    ) {
+      if (!deferred.some((row) => row.symbol === symbol))
+        deferred.push({ symbol, reason: result.error ?? 'HOLDING_IDENTITY_UNCONFIRMED' });
+      continue;
+    }
+    holdings.push(holding);
+    if (
+      !listings.some(
+        (l) => l.symbol === symbol && l.market === stock.market && l.isinCode === stock.isinCode,
+      )
+    )
+      listings.push({
+        symbol,
+        name,
+        market: stock.market,
+        isinCode: stock.isinCode,
+        securityType: stock.securityType,
+        rank: null,
+      });
+  }
+  const account = { ...coverage, holdings, deferred };
+  const through = calendar.status === 'open' ? weeks.at(-1)?.at(-1) : undefined;
+  function collectBatch(group: typeof listings) {
+    const symbols = group.map((l) => l.symbol).join(',');
+    const batch = through
+      ? market('candles-batch', symbols, 'count=100', 'adjusted=true', 'date=' + through)
+      : undefined;
+    const priceArgs = ['prices', symbols];
+    const prices = market(...priceArgs);
+    const quoteTime = prices.retrievedAt;
+    const priceMatched =
+      prices.status !== 'error' &&
+      prices.retrievedAt &&
+      matchesMarketQuery({ ...prices, retrievedAt: prices.retrievedAt }, priceArgs);
+    return group.map((listing) => {
+      const row = priceMatched ? prices.data.find((p) => p.symbol === listing.symbol) : undefined;
+      const usable =
+        row &&
+        quoteTime &&
+        row.currency === 'USD' &&
+        (prices.source.market === undefined || prices.source.market === listing.market) &&
+        (prices.source.isinCode === undefined || prices.source.isinCode === listing.isinCode) &&
+        (row.market === undefined || row.market === listing.market) &&
+        (row.isinCode === undefined || row.isinCode === listing.isinCode) &&
+        !(
+          validTime(row.timestamp) &&
+          (laterThan(row.timestamp, reportAt) || laterThan(row.timestamp, quoteTime))
+        );
+      return {
+        ...listing,
+        identityRetrievedAt: stocks.get(listing.symbol)?.retrievedAt,
+        tradingAmountUSD: listing.rank === null ? null : (amounts.get(listing.symbol) ?? null),
+        ...dailyBars(listing, batch, calendar, through),
+        quote: usable
+          ? {
+              lastPrice: row.lastPrice,
+              currency: row.currency,
+              timestamp: row.timestamp ?? null,
+              priceAge: row.priceAge,
+              session: 'unknown',
+              retrievedAt: quoteTime,
+            }
+          : null,
+        quoteGap: usable ? null : (prices.error ?? 'QUOTE_UNCONFIRMED'),
+      };
+    });
+  }
+  const evidence = [];
+  for (let i = 0; i < listings.length; i += 20)
+    evidence.push(...collectBatch(listings.slice(i, i + 20)));
   return {
+    account,
     reportAt,
     tradeDate,
     calendar: {
