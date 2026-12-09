@@ -1,6 +1,6 @@
 import { type TossClient, TossError } from './toss-client.ts';
 import { validDate } from './toss-sessions.ts';
-import { confirmUsMarket } from './toss-stock.ts';
+import { confirmUsMarket, usMarkets } from './toss-stock.ts';
 import {
   compareNonnegativeDecimals,
   items,
@@ -90,6 +90,48 @@ export function candleQuery(symbol: string | undefined, args: string[]) {
       },
     },
   };
+}
+
+function matchesCandlePage(
+  response: {
+    page?: unknown;
+    omissions?: Record<string, unknown>[];
+    status?: unknown;
+  },
+  before: string | null,
+) {
+  const { page, omissions = [], status } = response;
+  if (!record(page)) return false;
+  const hasNext = omissions.some(({ reason }) => reason === 'next_page');
+  const unknown = omissions.some(({ reason }) => reason === 'pagination_unknown');
+  const { nextBefore } = page;
+  if (nextBefore === null) return !hasNext && !unknown;
+  if (status !== 'partial') return false;
+  if (nextBefore === undefined) return unknown && !hasNext;
+  return (
+    validTime(nextBefore) &&
+    (before === null || !laterThan(nextBefore, before)) &&
+    hasNext &&
+    !unknown
+  );
+}
+
+export function matchesCandleQuery(
+  response: Parameters<typeof matchesCandlePage>[0] & { source: Record<string, unknown> },
+  request: ReturnType<typeof candleQuery>,
+) {
+  const { source, status } = response;
+  const expected: Record<string, unknown> = request.source;
+  return (
+    source.endpoint === '/api/v1/candles' &&
+    ['symbol', 'interval', 'count', 'adjusted', 'date', 'dateTimeZone', 'before'].every(
+      (key) => source[key] === expected[key],
+    ) &&
+    (status === 'error' ||
+      ((request.date === null ||
+        (typeof source.market === 'string' && usMarkets.has(source.market))) &&
+        matchesCandlePage(response, request.query.get('before'))))
+  );
 }
 
 export function candleBatchQuery(symbols: string | undefined, args: string[]) {

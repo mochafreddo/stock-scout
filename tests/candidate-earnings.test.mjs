@@ -12,7 +12,7 @@ const archive = 'https://www.sec.gov/Archives/edgar/data/123/';
 const at = '2026-11-27T12:00:00Z';
 const earlyClose = '2026-11-27T13:00:00-05:00';
 
-function market(symbols, [command, target]) {
+function market(symbols, [command, target, ...options]) {
   const date = (day) => '2026-11-' + String(day).padStart(2, '0');
   let data;
   const source = { provider: 'tossinvest' };
@@ -50,13 +50,11 @@ function market(symbols, [command, target]) {
         isinCode: null,
       },
     ];
-  else if (command === 'candles-batch')
-    data = symbols.map((symbol) => ({
-      symbol,
-      status: 'success',
-      retrievedAt: '2026-11-27T18:00:00Z',
-      source: { symbol, market: 'NYSE', interval: '1d', adjusted: true },
-      data: [6, 13, 20, 27].flatMap((friday, week) =>
+  else if (command === 'candles-batch') {
+    source.endpoint = '/api/v1/candles';
+    const through = options.find((arg) => arg.startsWith('date=')).slice(5);
+    const bars = [6, 13, 20, 27]
+      .flatMap((friday, week) =>
         [4, 3, 2, 1, 0].map((offset) => ({
           timestamp: date(friday - offset) + 'T00:00:00-05:00',
           currency: 'USD',
@@ -65,10 +63,32 @@ function market(symbols, [command, target]) {
           lowPrice: '1',
           highPrice: '4',
           closePrice: String(week + 1),
+          completion: 'unknown',
+          inProgress: 'unknown',
         })),
-      ),
+      )
+      .filter(({ timestamp }) => timestamp.slice(0, 10) <= through)
+      .reverse();
+    data = symbols.map((symbol) => ({
+      symbol,
+      status: 'success',
+      retrievedAt: '2026-11-27T18:00:00Z',
+      source: {
+        ...source,
+        symbol,
+        market: 'NYSE',
+        interval: '1d',
+        adjusted: true,
+        count: 100,
+        date: through,
+        dateTimeZone: 'America/New_York',
+        before: `${through}T05:00:00.000Z`,
+      },
+      data: bars,
+      omissions: [],
+      page: { nextBefore: null },
     }));
-  else throw new Error('unexpected market command');
+  } else throw new Error('unexpected market command');
   console.log(
     JSON.stringify({
       version: 1,

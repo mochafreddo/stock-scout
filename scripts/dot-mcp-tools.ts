@@ -1,12 +1,11 @@
 import { isDeepStrictEqual } from 'node:util';
-import { candleQuery } from './toss-candles.ts';
+import { candleQuery, matchesCandleQuery } from './toss-candles.ts';
 import { matchesRankingSource, rankingDurations, rankingTypes } from './toss-discovery.ts';
 import { priceAge, priceQuery } from './toss-prices.ts';
 import { matchesSessionQuery, validDate } from './toss-sessions.ts';
-import { isinPattern, listingKey, marketPattern, usMarkets } from './toss-stock.ts';
+import { isinPattern, listingKey, marketPattern } from './toss-stock.ts';
 import {
   currencyPattern,
-  laterThan,
   nonnegativeDecimal,
   record,
   symbolPattern,
@@ -240,23 +239,6 @@ export function matchesListingChoices(choices: unknown, args: string[]) {
   return true;
 }
 
-function matchesCandlePage(response: CliResponse, before: string | null) {
-  const { page, omissions = [], status } = response;
-  if (!record(page)) return false;
-  const hasNext = omissions.some(({ reason }) => reason === 'next_page');
-  const unknown = omissions.some(({ reason }) => reason === 'pagination_unknown');
-  const { nextBefore } = page;
-  if (nextBefore === null) return !hasNext && !unknown;
-  if (status !== 'partial') return false;
-  if (nextBefore === undefined) return unknown && !hasNext;
-  return (
-    validTime(nextBefore) &&
-    (before === null || !laterThan(nextBefore, before)) &&
-    hasNext &&
-    !unknown
-  );
-}
-
 export function matchesMarketQuery(response: CliResponse, args: string[]) {
   const { source, data, status, omissions = [] } = response;
   const [command, target] = args;
@@ -301,20 +283,8 @@ export function matchesMarketQuery(response: CliResponse, args: string[]) {
       );
     case 'rankings':
       return matchesRankingSource(source, target, args.slice(2));
-    case 'candles': {
-      const request = candleQuery(target, args.slice(2));
-      const expected: Record<string, unknown> = request.source;
-      return (
-        source.endpoint === '/api/v1/candles' &&
-        ['symbol', 'interval', 'count', 'adjusted', 'date', 'dateTimeZone', 'before'].every(
-          (key) => source[key] === expected[key],
-        ) &&
-        (status === 'error' ||
-          ((request.date === null ||
-            (typeof source.market === 'string' && usMarkets.has(source.market))) &&
-            matchesCandlePage(response, request.query.get('before'))))
-      );
-    }
+    case 'candles':
+      return matchesCandleQuery(response, candleQuery(target, args.slice(2)));
     case 'sessions':
       return matchesSessionQuery(source, data, status, target);
     default:

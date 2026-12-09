@@ -4,13 +4,12 @@ import {
   budgetExhausted,
   type market,
   marketWithin,
-  newYork,
   rankedListings,
   type reportCalendar,
 } from './candidate-report.ts';
+import { dailyBarEvidence, newYork } from './daily-bar-evidence.ts';
 import { matchesMarketQuery } from './dot-mcp-tools.ts';
 import { collectAccount } from './investment-report-account.ts';
-import { candleQuery, candleResult } from './toss-candles.ts';
 import { priceAge } from './toss-prices.ts';
 import { isinPattern, securityTypes, usMarkets } from './toss-stock.ts';
 import { laterThan, nonnegativeDecimal, record, validTime } from './toss-values.ts';
@@ -26,82 +25,55 @@ function dailyBars(
   through?: string,
 ) {
   const dates = calendar.weeks.flat();
-  const rows = batch?.data.filter((row) => row.symbol === listing.symbol);
-  const row = rows?.length === 1 ? rows[0] : undefined;
-  function missing(reason: string) {
-    return { bars: [], barsRetrievedAt: null, missingDates: dates, barGaps: [reason] };
-  }
-  if (!through || !batch) return missing('WEEKLY_SCHEDULE_UNCONFIRMED');
-  if (!row || (row.status !== 'partial' && row.status !== 'success')) {
-    const code =
-      row?.status === 'not_queried'
-        ? row.reason
-        : record(row?.error)
-          ? row.error.code
-          : batch.error;
-    return missing(
-      typeof code === 'string' && /^[A-Z][A-Z0-9_]*$/.test(code) ? code : 'CANDLES_UNAVAILABLE',
-    );
-  }
-  const { source, retrievedAt, data, omissions, page } = row;
-  const args = ['candles', listing.symbol, '1d', 'count=100', 'adjusted=true', 'date=' + through];
-  if (
-    !record(source) ||
-    batch.source.endpoint !== '/api/v1/candles' ||
-    source.provider !== 'tossinvest' ||
-    source.market !== listing.market ||
-    (source.isinCode !== undefined && source.isinCode !== listing.isinCode) ||
-    !validTime(retrievedAt) ||
-    !Array.isArray(data) ||
-    !data.every(record) ||
-    !Array.isArray(omissions) ||
-    !omissions.every(record) ||
-    !record(page) ||
-    !matchesMarketQuery({ source, retrievedAt, data, status: row.status, omissions, page }, args)
-  )
-    return missing('CANDLE_SOURCE_UNCONFIRMED');
-  try {
-    const parsed = candleResult(
-      { candles: data, nextBefore: page.nextBefore },
-      candleQuery(listing.symbol, args.slice(2)),
-    );
-    const bars = new Map<string, (typeof parsed.data)[number]>();
-    const conflicts = new Set<string>();
-    for (const bar of parsed.data) {
-      const date = newYork.format(new Date(bar.timestamp));
-      const session = calendar.days.get(date);
-      if (
-        !dates.includes(date) ||
-        !session ||
-        laterThan(session.endTime, retrievedAt) ||
-        laterThan(session.endTime, calendar.reportAt)
-      )
-        continue;
-      if (
-        bar.currency !== 'USD' ||
-        (bars.has(date) && JSON.stringify(bars.get(date)) !== JSON.stringify(bar))
-      )
-        conflicts.add(date);
-      bars.set(date, bar);
-    }
-    for (const date of conflicts) bars.delete(date);
-    const missingDates = dates.filter((date) => !bars.has(date));
-    const barGaps = new Set(
-      [...omissions, ...parsed.omissions]
-        .map((o) => o.reason)
-        .filter((s): s is string => typeof s === 'string' && /^[a-z_]+$/.test(s)),
-    );
-    if (conflicts.size) barGaps.add('CONFLICTING_BAR');
-    if (missingDates.length) barGaps.add('MISSING_BAR');
+  if (!through || !batch)
     return {
-      bars: dates.flatMap((date) => bars.get(date) ?? []),
-      barsRetrievedAt: retrievedAt,
-      missingDates,
-      barGaps: [...barGaps],
+      bars: [],
+      barsRetrievedAt: null,
+      missingDates: dates,
+      barGaps: ['WEEKLY_SCHEDULE_UNCONFIRMED'],
     };
-  } catch {
-    return missing('INVALID_BAR');
+
+  const evidence = dailyBarEvidence(
+    listing,
+    batch,
+    through,
+    dates,
+    calendar.days,
+    'CANDLES_UNAVAILABLE',
+  );
+  const barExclusions: { date: string; reason: string }[] = [...evidence.excluded].map(
+    ([date, reason]) => ({ date, reason }),
+  );
+  const bars = [];
+  const missingDates = [];
+  for (const date of dates) {
+    const bar = evidence.bars.get(date);
+    if (bar?.currency === 'USD') {
+      bars.push(bar);
+    } else {
+      missingDates.push(date);
+      if (bar) barExclusions.push({ date, reason: 'CURRENCY_CONFLICT' });
+    }
   }
+  const reasons = evidence.omissions
+    .map(({ reason }) => reason)
+    .filter((reason): reason is string => typeof reason === 'string' && /^[a-z_]+$/.test(reason));
+  const barGaps = new Set(
+    evidence.reason
+      ? [evidence.reason]
+      : [...reasons, ...barExclusions.map(({ reason }) => reason)],
+  );
+  if (!evidence.reason && missingDates.length) barGaps.add('MISSING_BAR');
+  return {
+    bars,
+    barsRetrievedAt: evidence.retrievedAt,
+    missingDates,
+    barGaps: [...barGaps],
+    olderBarPages: evidence.olderPages,
+    barQueryStatus: evidence.status,
+    barProviderFinality: evidence.providerFinality,
+    barExclusions,
+  };
 }
 
 export function collectionBudget() {

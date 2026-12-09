@@ -1,18 +1,19 @@
+import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { adjustedBarOptions, dailyBarEvidence, newYork } from './daily-bar-evidence.ts';
 import { matchesRankingSource } from './toss-discovery.ts';
 import { matchesSessionQuery, parseSessionInterval, validDate } from './toss-sessions.ts';
 import { usMarkets } from './toss-stock.ts';
 import {
   compareNonnegativeDecimals,
   laterThan,
-  nonnegativeDecimal,
   record,
   symbolPattern,
   validTime,
 } from './toss-values.ts';
 
-export const newYork = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' });
+export { newYork };
 
 type Row = Record<string, unknown>;
 type MarketResult = {
@@ -139,99 +140,63 @@ type CandleCoverage = {
   omissions: Row[];
 };
 
-const priceFields = ['openPrice', 'highPrice', 'lowPrice', 'closePrice', 'volume'] as const;
 function evaluateBars(
   listing: Listing,
-  item: Row | undefined,
-  fallbackReason: string,
+  batch: MarketResult,
+  through: string,
   weeks: string[][],
   sessions: Map<string, { endTime: string } | null | undefined>,
   coverage: CandleCoverage[],
 ): { held?: Held; candidate?: Candidate } {
   const { rank, symbol } = listing;
   const required = weeks.flat();
-  const observation: CandleCoverage = {
+  const evidence = dailyBarEvidence(
+    listing,
+    batch,
+    through,
+    required,
+    sessions,
+    'CANDLE_RESULT_UNAVAILABLE',
+  );
+  const { bars, excluded, reason, retrievedAt } = evidence;
+  coverage.push({
     symbol,
-    status: typeof item?.status === 'string' ? item.status : 'unavailable',
-    olderPages: 'unknown',
+    status: evidence.status,
+    olderPages: evidence.olderPages,
     required: required.length,
-    secured: 0,
-    providerFinality: [],
-    omissions: Array.isArray(item?.omissions) ? item.omissions.filter(record) : [],
-  };
-  coverage.push(observation);
-  function hold(reason: string, missingDates?: string[]) {
-    return { held: { rank, symbol, reason, ...(missingDates ? { missingDates } : {}) } };
-  }
-  if (!item || !['success', 'partial'].includes(observation.status)) {
-    const code =
-      item?.status === 'not_queried' ? item.reason : record(item?.error) ? item.error.code : null;
-    return hold(typeof code === 'string' && /^[A-Z][A-Z0-9_]*$/.test(code) ? code : fallbackReason);
-  }
-  const { source, retrievedAt, page } = item;
-  if (
-    !record(source) ||
-    source.symbol !== symbol ||
-    source.market !== listing.market ||
-    source.adjusted !== true ||
-    source.interval !== '1d' ||
-    !validTime(retrievedAt) ||
-    !Array.isArray(item.data)
-  )
-    return hold('CANDLE_SOURCE_UNCONFIRMED');
-  if (record(page))
-    observation.olderPages =
-      page.nextBefore === null ? 'no' : validTime(page.nextBefore) ? 'yes' : 'unknown';
-  const bars = new Map<string, Row>();
-  const conflicts = new Set<string>();
-  const unclosedDates = new Set<string>();
-  let currency: string | undefined;
-  for (const row of item.data) {
-    if (!record(row) || !validTime(row.timestamp)) return hold('INVALID_BAR');
-    const date = newYork.format(new Date(row.timestamp));
-    if (!required.includes(date)) continue;
-    observation.providerFinality.push({
-      date,
-      completion: row.completion,
-      inProgress: row.inProgress,
-    });
-    const scheduled = sessions.get(date);
-    if (!scheduled || laterThan(scheduled.endTime, retrievedAt)) {
-      unclosedDates.add(date);
-      continue;
-    }
-    if (
-      !priceFields.every((key) => nonnegativeDecimal(row[key])) ||
-      typeof row.currency !== 'string'
-    )
-      return hold('INVALID_BAR');
-    if (currency !== undefined && row.currency !== currency) return hold('CURRENCY_CONFLICT');
-    currency = row.currency;
-    const previous = bars.get(date);
-    if (
-      previous &&
-      priceFields.some(
-        (key) => compareNonnegativeDecimals(String(previous[key]), String(row[key])) !== 0,
-      )
-    )
-      conflicts.add(date);
-    bars.set(date, row);
-  }
-  observation.secured = bars.size - conflicts.size;
-  const missing = required.filter((date) => !bars.has(date));
-  if (conflicts.size || unclosedDates.size)
+    secured: bars.size,
+    providerFinality: evidence.providerFinality,
+    omissions: [
+      ...evidence.omissions,
+      ...[...excluded].map(([date, reason]) => ({ date, reason })),
+    ],
+  });
+  if (reason !== null) return { held: { rank, symbol, reason } };
+
+  const missingDates = required.filter((date) => !bars.has(date));
+  const conflictingDates = missingDates.filter((date) => excluded.get(date) === 'CONFLICTING_BAR');
+  const unclosedDates = missingDates.filter(
+    (date) => excluded.get(date) === 'UNCLOSED_AT_RETRIEVAL',
+  );
+  const disposition = conflictingDates.length
+    ? 'CONFLICTING_BAR'
+    : unclosedDates.length
+      ? 'UNCLOSED_AT_RETRIEVAL'
+      : missingDates.map((date) => excluded.get(date)).find(Boolean);
+  if (disposition)
     return {
-      held: {
-        rank,
-        symbol,
-        reason: conflicts.size ? 'CONFLICTING_BAR' : 'UNCLOSED_AT_RETRIEVAL',
-        missingDates: missing,
-        conflictingDates: [...conflicts],
-        unclosedDates: [...unclosedDates],
-      },
+      held: { rank, symbol, reason: disposition, missingDates, conflictingDates, unclosedDates },
     };
-  if (missing.length || currency === undefined) return hold('MISSING_BAR', missing);
-  const closes = weeks.map((week) => String(bars.get(week[week.length - 1])?.closePrice));
+  const currencies = new Set([...bars.values()].map((bar) => bar.currency));
+  if (currencies.size > 1) return { held: { rank, symbol, reason: 'CURRENCY_CONFLICT' } };
+  const [currency] = currencies;
+  if (missingDates.length || currency === undefined)
+    return { held: { rank, symbol, reason: 'MISSING_BAR', missingDates } };
+  const closes = weeks.map((week) => {
+    const bar = bars.get(week[week.length - 1]);
+    assert(bar);
+    return bar.closePrice;
+  });
   if (
     compareNonnegativeDecimals(closes[0], closes[1]) < 0 &&
     compareNonnegativeDecimals(closes[1], closes[2]) < 0
@@ -389,7 +354,7 @@ export function rankedListings(
 }
 
 export function adjustedBars(symbols: string, through: string, read = market) {
-  return read('candles-batch', symbols, 'count=100', 'adjusted=true', 'date=' + through);
+  return read('candles-batch', symbols, ...adjustedBarOptions(through));
 }
 
 export function candidateReport(reportAt: string) {
@@ -413,13 +378,13 @@ export function candidateReport(reportAt: string) {
   if (eligible.length) {
     const newestWeek = report.weeks[2];
     const symbols = eligible.map((listing) => listing.symbol).join(',');
-    const batch = adjustedBars(symbols, newestWeek[newestWeek.length - 1]);
+    const through = newestWeek[newestWeek.length - 1];
+    const batch = adjustedBars(symbols, through);
     for (const listing of eligible) {
-      const items = batch.data.filter((item) => item.symbol === listing.symbol);
       const result = evaluateBars(
         listing,
-        items.length === 1 ? items[0] : undefined,
-        batch.error ?? 'CANDLE_RESULT_UNAVAILABLE',
+        batch,
+        through,
         report.weeks,
         days,
         report.candleCoverage,

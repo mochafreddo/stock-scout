@@ -228,6 +228,20 @@ function openReport(t, response = opinion, options = {}) {
             if (process.argv[2]==='candles-batch') value.data[0].source.date='2026-11-13';
             if (process.argv[2]==='prices') value.data[0].market='NASDAQ';
           }
+          if (process.env.TEST_TAMPER==='bars' && process.argv[2]==='candles-batch') {
+            const item = value.data[0];
+            const [first, second, third, fourth, ...rest] = item.data;
+            item.data = [
+              { ...first, volume: 'invalid', completion: 'discarded' },
+              { ...first, volume: '0', completion: 'unknown', inProgress: 'unknown' },
+              { ...first, volume: '0.000', completion: 'complete', inProgress: false },
+              { ...first, volume: '0', completion: { unexpected: 'foreign text' }, inProgress: 'foreign text' },
+              second, { ...second, highPrice: '12' }, second,
+              third, { ...third, currency: 'CAD' }, third,
+              { ...fourth, currency: 'CAD' },
+              ...rest,
+            ];
+          }
           if (process.env.TEST_TAMPER==='quote-ages' && process.argv[2]==='prices') {
             value.retrievedAt = '2026-11-27T11:59:00Z';
             const timestamps = ['2026-11-27T11:45:00Z','2026-11-27T11:44:59Z',null,undefined,'2026-11-27T12:01:00Z'];
@@ -456,6 +470,41 @@ test('unmatched stock, bar and quote evidence is excluded with its gap', (t) => 
   assert.deepEqual(market.ranking.held, [
     { symbol: 'S2', rank: 2, reason: 'IDENTITY_UNCONFIRMED' },
   ]);
+});
+
+test('the report sends equal daily observations once and retains valid USD bars with dated gaps', (t) => {
+  const out = openReport(
+    t,
+    { opinions: [], feedback: { text: ['bars_limited'], refs: ['S1.bars'] } },
+    { TEST_TAMPER: 'bars', TEST_SYMBOL_COUNT: '1' },
+  );
+  assert.equal(out.code, 0, out.stderr);
+  const market = JSON.parse(out.events.find((e) => e.kind === 'model').body.input);
+  const [listing] = market.listings;
+  assert.deepEqual(listing.missingDates, ['2026-11-17', '2026-11-18', '2026-11-19']);
+  assert.equal(listing.bars.length, 12);
+  assert.deepEqual(
+    listing.bars
+      .filter(({ timestamp }) => timestamp.startsWith('2026-11-20'))
+      .map(({ volume }) => volume),
+    ['0'],
+  );
+  assert.deepEqual(
+    listing.barProviderFinality.filter(({ date }) => date === '2026-11-20'),
+    [
+      { date: '2026-11-20', completion: 'unknown', inProgress: 'unknown' },
+      { date: '2026-11-20', completion: 'complete', inProgress: false },
+      { date: '2026-11-20', completion: 'unknown', inProgress: 'unknown' },
+    ],
+  );
+  assert.deepEqual(listing.barExclusions, [
+    { date: '2026-11-19', reason: 'CONFLICTING_BAR' },
+    { date: '2026-11-18', reason: 'CONFLICTING_BAR' },
+    { date: '2026-11-17', reason: 'CURRENCY_CONFLICT' },
+  ]);
+  const telegram = out.events.find(({ kind }) => kind === 'telegram').body.text;
+  for (const reason of ['MISSING_BAR', 'CONFLICTING_BAR', 'CURRENCY_CONFLICT'])
+    assert.ok(telegram.includes('자료 한계 · ' + reason + ' · S1'), telegram);
 });
 
 const quoteScenario = { TEST_SYMBOL_COUNT: '5', TEST_TAMPER: 'quote-ages' };

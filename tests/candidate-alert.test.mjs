@@ -134,7 +134,7 @@ test('the alert consumes a partial closed-day calendar from the real Toss CLI', 
 function marketAnswer([command, target, ...options], fixture) {
   function day(date) {
     const regularMarket =
-      date === (fixture.closedFriday ? '2026-11-27' : '2026-11-26')
+      date === (fixture.closedFriday ? '2026-11-27' : '2026-11-26') || date === fixture.extraHoliday
         ? null
         : {
             startTime: date + 'T09:30:00-05:00',
@@ -197,7 +197,10 @@ function marketAnswer([command, target, ...options], fixture) {
     };
   }
   if (command === 'candles-batch') {
+    const source = { provider: 'tossinvest', endpoint: '/api/v1/candles' };
+    const through = options.find((arg) => arg.startsWith('date=')).slice(5);
     const data = target.split(',').map((symbol) => {
+      if (symbol === 'FAILED') return { symbol, status: 'error', error: { code: 'TIMEOUT' } };
       if (symbol === 'BUDGET') return { symbol, status: 'not_queried', reason: 'REQUEST_LIMIT' };
       const rows = [];
       for (const [week, friday] of [6, 13, 20, 27].entries()) {
@@ -225,11 +228,16 @@ function marketAnswer([command, target, ...options], fixture) {
             inProgress: 'unknown',
           };
           rows.push(row);
-          if (symbol === 'CONFLICT' && d === 11) rows.push({ ...row, highPrice: '99' });
+          if (symbol === 'CONFLICT' && d === 11) rows.push({ ...row, highPrice: '99' }, row);
+          if (symbol === 'MIXED' && d === 11) row.currency = 'CAD';
+          if (symbol === 'HOLIDAY' && d === 27)
+            rows.push(
+              { ...row, timestamp: '2026-11-26T00:00:00-05:00' },
+              { ...row, timestamp: '2026-11-21T00:00:00-05:00' },
+            );
           if (symbol === 'DUP' && d === 11) rows.push({ ...row, volume: '0.000' });
         }
       }
-      const through = options.find((arg) => arg.startsWith('date=')).slice(5);
       const data = rows
         .filter((row) => row.timestamp.slice(0, 10) <= through)
         .sort((a, b) => b.timestamp.localeCompare(a.timestamp));
@@ -237,13 +245,34 @@ function marketAnswer([command, target, ...options], fixture) {
         symbol,
         status: 'partial',
         data,
-        retrievedAt: fixture.retrievedAt ?? '2026-11-27T18:00:00Z',
+        retrievedAt:
+          fixture.retrievedBySymbol?.[symbol] ?? fixture.retrievedAt ?? '2026-11-27T18:00:00Z',
         omissions: [{ reason: 'next_page' }],
         page: { nextBefore: '2026-11-01T00:00:00-04:00' },
-        source: { symbol, market: 'NYSE', interval: '1d', adjusted: true },
+        summary: {
+          returnedCount: data.length,
+          latestTimestamp: data[0]?.timestamp ?? null,
+          latestTradeDate: data[0]?.timestamp.slice(0, 10) ?? null,
+          tradeDateUnavailableReason: null,
+        },
+        ...fixture.candleRows?.[symbol],
+        source: {
+          ...source,
+          symbol,
+          market: 'NYSE',
+          interval: '1d',
+          adjusted: true,
+          count: 100,
+          date: through,
+          dateTimeZone: 'America/New_York',
+          before: through + 'T05:00:00.000Z',
+          ...fixture.candleSources?.[symbol],
+        },
       };
     });
-    return { data, status: 'partial' };
+    if (fixture.duplicateResult)
+      data.push(data.find((item) => item.symbol === fixture.duplicateResult));
+    return { data, source, status: 'partial' };
   }
   throw new Error('unexpected market request');
 }
@@ -341,6 +370,59 @@ test('original rank and decimal closes choose three, while conflicting, missing 
   assert.ok(batches[0].includes('date=2026-11-20'));
 });
 
+test('only the selected listing and matching candle request can supply weekly evidence', (t) => {
+  const out = run(t, friday, marketAnswer, {
+    symbols: [
+      'UP',
+      'DATE',
+      'MARKET',
+      'ISIN',
+      'BEFORE',
+      'COUNT',
+      'PROVIDER',
+      'DUPROW',
+      'PAGE',
+      'OMISSION',
+      'BUDGET',
+      'FAILED',
+    ],
+    duplicateResult: 'DUPROW',
+    candleSources: {
+      DATE: { date: '2026-11-13' },
+      MARKET: { market: 'NASDAQ' },
+      ISIN: { isinCode: 'US0000000001' },
+      BEFORE: { before: '2026-11-20T00:00:00Z' },
+      COUNT: { count: 20 },
+      PROVIDER: { provider: 'other' },
+    },
+    candleRows: {
+      PAGE: { page: { nextBefore: null } },
+      OMISSION: { page: { nextBefore: null }, omissions: [{}] },
+    },
+  });
+  assert.equal(out.code, 2);
+  assert.deepEqual(
+    out.report.candidates.map(({ symbol }) => symbol),
+    ['UP'],
+  );
+  assert.deepEqual(
+    out.report.held.map(({ symbol, reason }) => [symbol, reason]),
+    [
+      ['DATE', 'CANDLE_SOURCE_UNCONFIRMED'],
+      ['MARKET', 'CANDLE_SOURCE_UNCONFIRMED'],
+      ['ISIN', 'CANDLE_SOURCE_UNCONFIRMED'],
+      ['BEFORE', 'CANDLE_SOURCE_UNCONFIRMED'],
+      ['COUNT', 'CANDLE_SOURCE_UNCONFIRMED'],
+      ['PROVIDER', 'CANDLE_SOURCE_UNCONFIRMED'],
+      ['DUPROW', 'CANDLE_SOURCE_UNCONFIRMED'],
+      ['PAGE', 'CANDLE_SOURCE_UNCONFIRMED'],
+      ['OMISSION', 'CANDLE_SOURCE_UNCONFIRMED'],
+      ['BUDGET', 'REQUEST_LIMIT'],
+      ['FAILED', 'TIMEOUT'],
+    ],
+  );
+});
+
 test('at the shortened Friday close the current week qualifies only for bars retrieved at or after close', (t) => {
   const at = '2026-11-27T18:00:00Z';
   const before = run(t, at, marketAnswer, {
@@ -371,6 +453,67 @@ test('at the shortened Friday close the current week qualifies only for bars ret
     ['UP'],
   );
   assert.equal(closed.report.rankedAt, null);
+});
+
+test('page state, per-listing retrieval and rejected calendar dates are independent of weekly coverage', (t) => {
+  const at = '2026-11-27T18:00:00Z';
+  const out = run(t, at, marketAnswer, {
+    symbols: ['EARLY', 'UNKNOWN', 'EMPTY', 'HOLIDAY', 'MIXED'],
+    retrievedBySymbol: { EARLY: '2026-11-27T17:59:59.999999Z' },
+    extraHoliday: '2026-11-09',
+
+    candleRows: {
+      UNKNOWN: { page: {}, omissions: [{ reason: 'pagination_unknown' }] },
+      EMPTY: {
+        status: 'success',
+        data: [],
+        page: { nextBefore: null },
+        omissions: [],
+        summary: {
+          returnedCount: 0,
+          latestTimestamp: null,
+          latestTradeDate: null,
+          tradeDateUnavailableReason: null,
+        },
+      },
+    },
+  });
+  assert.equal(out.code, 2);
+  assert.deepEqual(
+    out.report.candidates.map(({ symbol }) => symbol),
+    ['UNKNOWN', 'HOLIDAY'],
+  );
+  assert.deepEqual(
+    out.report.held.map(({ symbol, reason }) => [symbol, reason]),
+    [
+      ['EARLY', 'UNCLOSED_AT_RETRIEVAL'],
+      ['EMPTY', 'MISSING_BAR'],
+      ['MIXED', 'CURRENCY_CONFLICT'],
+    ],
+  );
+  assert.deepEqual(
+    out.report.candleCoverage.map(({ symbol, olderPages, secured }) => [
+      symbol,
+      olderPages,
+      secured,
+    ]),
+    [
+      ['EARLY', 'yes', 12],
+      ['UNKNOWN', 'unknown', 13],
+      ['EMPTY', 'no', 0],
+      ['HOLIDAY', 'yes', 13],
+      ['MIXED', 'yes', 13],
+    ],
+  );
+  const holiday = out.report.candleCoverage.find(({ symbol }) => symbol === 'HOLIDAY');
+  assert.deepEqual(
+    holiday.omissions.filter(({ date }) => date),
+    [
+      { date: '2026-11-26', reason: 'MARKET_CLOSED' },
+      { date: '2026-11-21', reason: 'REGULAR_CLOSE_UNCONFIRMED' },
+      { date: '2026-11-09', reason: 'MARKET_CLOSED' },
+    ],
+  );
 });
 
 test('an explicit Friday holiday completes the week at Thursday close and uses the observed Thursday bar', (t) => {

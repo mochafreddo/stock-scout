@@ -61,11 +61,15 @@ function fixture(t) {
               currency:process.env.CURRENCY ?? 'USD', completion:'unknown', inProgress:'unknown'});
           }
         }
-        data = [{symbol:'UP', status:'success', data:bars.reverse(), source:{symbol:'UP',market:'NYSE',interval:'1d', adjusted:true},
-          retrievedAt:'2026-11-27T11:54:00Z', omissions:[], page:{nextBefore:null}},
-          {symbol:'GAP', status:'success', data:bars.slice(1), source:{symbol:'GAP',market:'NYSE',interval:'1d', adjusted:true},
-            retrievedAt:'2026-11-27T11:54:00Z', omissions:[], page:{nextBefore:null}},
-          {symbol:'HOLD', status:'not_queried',reason:'REQUEST_LIMIT'}];
+        source.endpoint = '/api/v1/candles';
+        bars.reverse();
+        data = ['UP', 'GAP'].map((symbol) => ({
+          symbol, status:'success', data:symbol === 'UP' ? bars : bars.slice(1),
+          source:{...source,symbol,market:'NYSE',interval:'1d',adjusted:true,count:100,
+            date:'2026-11-20',dateTimeZone:'America/New_York',before:'2026-11-20T05:00:00.000Z'},
+          retrievedAt:'2026-11-27T11:54:00Z', omissions:[], page:{nextBefore:null}
+        }));
+        data.push({symbol:'HOLD', status:'not_queried', reason:'REQUEST_LIMIT'});
       }
     }
     if (scenario === 'closed' && command === 'sessions') omissions.push({field:'today.preMarket',reason:'session_unknown'});
