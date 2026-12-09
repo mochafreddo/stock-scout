@@ -10,7 +10,7 @@ check_service() {
   command=$(systemctl show --property=ExecStart --value "$service")
   mount=$(systemctl show --property=BindReadOnlyPaths --value "$service")
   node=$(sed -n 's/^{ path=\([^ ;]*\) ;.*$/\1/p' <<< "$command")
-  if [[ ! "$node" =~ ^/[[:alnum:]_./-]+/bin/node$ || -z "$user" ]]; then
+  if [[ "$node" != /* || "${node##*/}" != node || -z "$user" ]]; then
     printf '%s: expected a Node executable and service user\n' "$service" >&2
     return 1
   fi
@@ -22,7 +22,9 @@ check_service() {
   options=(--wait --pipe --collect
     "--property=User=$user" "--property=WorkingDirectory=$release"
     --property=UMask=0077 --property=PrivateNetwork=yes
-    --property=PrivateTmp=yes --property=RuntimeMaxSec=120)
+    --property=PrivateTmp=yes --property=ProtectSystem=strict
+    '--property=InaccessiblePaths=-/etc/stock-scout-alert -/var/lib/stock-scout-alert'
+    --property=RuntimeMaxSec=120)
   if [[ -n "$mount" ]]; then
     cache="${node%/bin/node}/compat/ld.so.cache:/etc/ld.so.cache"
     if [[ "$mount" != "$cache:rbind" && "$mount" != "$cache" ]]; then

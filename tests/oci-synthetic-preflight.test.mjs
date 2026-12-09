@@ -18,24 +18,23 @@ function run(t, options = {}) {
   for (const [name, contents] of Object.entries({
     systemctl: `case "$*" in
       *--property=User*) echo stock-scout-alert ;;
-      *--property=ExecStart*) echo '{ path=${runtime}/bin/node ; argv[]=${runtime}/bin/node --send ; }' ;;
+      *--property=ExecStart*) printf '{ path=%s ; argv[]=%s --send ; }\n' "$TEST_NODE_PATH" "$TEST_NODE_PATH" ;;
       *--property=BindReadOnlyPaths*) echo "$TEST_MOUNT" ;;
       *) exit 99 ;;
     esac`,
     id: 'echo 501',
     'systemd-run': `printf '%s\n' "$*" >> "$TEST_TRACE"
     if [ "$TEST_FAIL_CHILD" = true ]; then exit 7; fi
-    for argument in "$@"; do
-      case "$argument" in
-        --test-name-pattern=*)
-          if [ "$TEST_UNMATCHED" = true ]; then
-            echo 'ok 1 - tests/candidate-telegram.test.mjs'
-          else
-            printf 'ok 1 - %s\n' "\${argument#*=}"
-          fi
+    while [ "$#" -gt 0 ]; do
+      if [ "$1" = '--test' ]; then
+        if [ "$TEST_UNMATCHED" = true ]; then
+          echo 'ok 1 - tests/candidate-telegram.test.mjs'
           echo '# pass 1'
-          ;;
-      esac
+          exit 0
+        fi
+        exec "$TEST_NODE" "$@"
+      fi
+      shift
     done`,
   })) {
     writeFileSync(join(directory, name), `#!/bin/sh\n${contents}\n`, { mode: 0o700 });
@@ -46,6 +45,8 @@ function run(t, options = {}) {
       PATH: `${directory}:${process.env.PATH}`,
       TEST_TRACE: trace,
       TEST_MOUNT: `${cache}:rbind`,
+      TEST_NODE_PATH: `${runtime}/bin/node`,
+      TEST_NODE: process.execPath,
       ...options,
     },
   });
@@ -58,6 +59,12 @@ test('OCI preflight runs both reports in isolation after their child Node checks
   assert.equal(calls.length, 4);
   for (const call of calls) {
     assert.ok(call.includes('--property=PrivateNetwork=yes'));
+    assert.ok(call.includes('--property=ProtectSystem=strict'));
+    assert.ok(
+      call.includes(
+        '--property=InaccessiblePaths=-/etc/stock-scout-alert -/var/lib/stock-scout-alert',
+      ),
+    );
     assert.ok(call.includes(`--property=BindReadOnlyPaths=${cache}`));
     assert.ok(call.includes('--property=User=stock-scout-alert'));
     assert.ok(call.includes('/usr/bin/env -i '));
@@ -84,4 +91,12 @@ test('OCI preflight fails when the selected test did not run', (t) => {
   assert.equal(status, 1, stderr);
   assert.match(stderr, /expected the named synthetic test to pass/);
   assert.equal(calls.length, 2);
+});
+
+test('OCI preflight accepts system Node when no loader mount is configured', (t) => {
+  const { status, stderr, calls } = run(t, { TEST_NODE_PATH: '/bin/node', TEST_MOUNT: '' });
+  assert.equal(status, 0, stderr);
+  assert.equal(calls.length, 4);
+  assert.ok(calls.every((call) => call.includes(' /bin/node ')));
+  assert.ok(calls.every((call) => !call.includes('BindReadOnlyPaths')));
 });
