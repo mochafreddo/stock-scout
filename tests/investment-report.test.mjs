@@ -152,8 +152,19 @@ async function reportFetch(url, init) {
     );
   }
   const body = JSON.parse(await new Response(init.body).text());
-  if (url === 'https://api.openai.com/v1/responses') {
-    log({ kind: 'model', method: init.method, redirect: init.redirect, body });
+  const openRouter = url === 'https://openrouter.ai/api/v1/responses';
+  if (openRouter || url === 'https://api.openai.com/v1/responses') {
+    log(
+      openRouter
+        ? {
+            kind: 'openrouter',
+            body,
+            redirect: init.redirect,
+            authenticated:
+              new Headers(init.headers).get('authorization') === 'Bearer test-router-key',
+          }
+        : { kind: 'model', method: init.method, redirect: init.redirect, body },
+    );
     if (process.env.TEST_MODEL === 'failed')
       return new Response('private error body', { status: 503 });
     if (process.env.TEST_MODEL === 'oversized') return new Response('x'.repeat(262145));
@@ -272,6 +283,46 @@ function openReport(t, response = opinion, options = {}) {
     calls: readRequests(f.cliTrace),
   };
 }
+test('explicit OpenRouter selection sends one Fable medium request to Anthropic', (t) => {
+  const out = openReport(t, opinion, {
+    STOCK_SCOUT_REPORT_PROVIDER: 'openrouter',
+    OPENROUTER_API_KEY: 'test-router-key',
+  });
+  assert.equal(out.code, 0, out.stderr);
+  assert.deepEqual(
+    out.events.map(({ kind }) => kind),
+    ['sec', 'openrouter', 'telegram'],
+  );
+  const request = out.events[1];
+  assert.equal(request.authenticated, true);
+  assert.equal(request.redirect, 'error');
+  assert.equal(request.body.model, 'anthropic/claude-fable-5.2');
+  assert.deepEqual(request.body.reasoning, { effort: 'medium' });
+  assert.deepEqual(request.body.provider, {
+    only: ['anthropic'],
+    allow_fallbacks: false,
+    require_parameters: true,
+  });
+  assert.equal(request.body.store, false);
+  assert.equal(request.body.text.format.type, 'json_object');
+  assert.ok(JSON.parse(request.body.input).listings.some(({ symbol }) => symbol === 'S20'));
+});
+
+for (const [label, options] of [
+  ['missing OpenRouter key', { STOCK_SCOUT_REPORT_PROVIDER: 'openrouter' }],
+  ['unknown report provider', { STOCK_SCOUT_REPORT_PROVIDER: 'open-route' }],
+]) {
+  test(label + ' defers without sending a model request', (t) => {
+    const out = openReport(t, opinion, options);
+    assert.equal(out.code, 2, out.stderr);
+    assert.equal(JSON.parse(out.stdout).reason, 'MODEL_CONFIG');
+    assert.deepEqual(
+      out.events.map(({ kind }) => kind),
+      ['sec', 'telegram'],
+    );
+  });
+}
+
 test('the model can select a flat twentieth listing with adjusted daily bars, quotes and an official earnings gap', (t) => {
   const out = openReport(t);
   assert.equal(out.code, 0, out.stderr);

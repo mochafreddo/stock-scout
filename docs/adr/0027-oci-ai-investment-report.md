@@ -1,6 +1,6 @@
 # OCI에서 수집한 자료로 AI가 투자 검토 보고서를 작성한다
 
-2026-12-09에 미국 주식의 신규 매수와 보유 종목의 매도 검토를 한 보고서에서 다루기로 결정했다. 같은 저장소의 OCI 예약 작업이 [토스 조회 CLI](../toss-cli.md)로 자료를 수집하고, OpenAI API에 직접 연결해 AI의 판단을 받은 뒤 지정 텔레그램 개인 채팅에 보낸다. [ADR 0019](0019-toss-query-tools-transition.md)의 공개 조회 CLI와 [ADR 0026](0026-colocate-candidate-alert-worker.md)의 OCI 운영 경로를 사용한다. 이 기록은 합의한 설계다.
+2026-12-09에 미국 주식의 신규 매수와 보유 종목의 매도 검토를 한 보고서에서 다루기로 결정했다. 같은 저장소의 OCI 예약 작업이 [토스 조회 CLI](../toss-cli.md)로 자료를 수집하고, OpenAI API에 직접 연결해 AI의 판단을 받은 뒤 지정 텔레그램 개인 채팅에 보낸다. [ADR 0019](0019-toss-query-tools-transition.md)의 공개 조회 CLI와 [ADR 0026](0026-colocate-candidate-alert-worker.md)의 OCI 운영 경로를 사용한다. 이 기록은 처음 합의한 설계와 이후 운영 경로 선택을 담는다.
 
 ## 수집과 판단의 경계
 
@@ -16,8 +16,14 @@ AI는 한 번에 받은 자료로 매수·매도·유지·보류 의견과 우�
 
 프로그램이 거래일별 모델 요청과 발송 상태를 관리한다. 예약과 수동 실행이 겹치면 먼저 시작한 회차가 작업을 진행하고 다른 실행은 모델 호출이나 발송을 시작하지 않는다. 실제 종료 뒤 결과가 불명확하면 결과 미확인으로 기록하고 모델 요청이나 발송을 자동으로 반복하지 않는다.
 
+## OpenRouter 운영 경로
+
+2026-12-09에 사용자는 가상 자료 채팅 시험의 모델인 Claude Fable 5.2를 OpenRouter에서 추론 강도 `medium`으로 사용해 운영 준비를 진행하기로 했다. OCI 보고서 작업에서 `STOCK_SCOUT_REPORT_PROVIDER=openrouter`를 명시하고 OCI 전용 `OPENROUTER_API_KEY`를 보호된 서비스 환경에 둔다. 이 경로에서는 OpenRouter가 요청을 받아 Anthropic의 `anthropic/claude-fable-5.2`로만 전달한다. 다른 모델이나 제공자로 자동 전환하지 않는다. 제공자를 생략하거나 `openai`를 지정한 호출은 기존의 OpenAI 직접 요청을 사용한다. [모델과 데이터 보관 안내](https://openrouter.ai/anthropic/claude-fable-5.2) · [제공업체 라우팅](https://openrouter.ai/docs/guides/routing/provider-selection)
+
+입력 범위, 회차당 요청 제한과 텔레그램에 표시할 필드는 두 경로에서 같다. OpenRouter 요청도 `store: false`를 사용한다. Fable 5.2에는 Anthropic의 안전성 모니터링용 데이터 보관이 적용되며 무보관을 지원하지 않는다. 실자료를 보내기 전에 OpenRouter 계정의 데이터 처리 설정, Anthropic의 해당 모델 정책, OCI 계좌 접근 범위와 지정 개인 채팅의 자료 범위를 확인한다. 웹 채팅에서 가상 자료 응답을 받은 결과와 OCI의 실제 예약·조회·모델 응답·채팅 수신은 별도로 확인한다.
+
 ## 검증과 전환
 
 설계 검토 기준은 로컬과 원격 `main`에서 확인한 [`487c2c9`](https://github.com/mochafreddo/stock-scout/commit/487c2c986982552fea0dff763fb53f1437b4b1f7)이다. 공개 Toss CLI와 보고서 실행 명령의 `--send`에서 토스·OpenAI·텔레그램을 모의 처리한다. 순위 밖 보유 종목 포함, 전송 필드와 출력 가림, 근거 참조 검사, 정상 빈 결과·자료 누락·모델 실패, 긴 보고서 전달, 동시 실행 및 중단 후 재실행을 검증한다. 저장소의 전체 합성 검사와 타입 검사, 린트를 실행한다.
 
-새 AI 보고서의 실제 OCI 예약·토스 조회·OpenAI 응답·텔레그램 수신은 별도 운영 인수에서 확인한다. Dot 전용 경로를 정리하기 전에 [#475](https://github.com/mochafreddo/stock-scout/issues/475)에서 기존 주봉 후보 알림이 지정 개인 채팅에 실제로 도착했는지 확인한다. 그다음 OpenAI 쪽 예약과 MCP 연결 상태를 확인하고, 저장소에서 [ADR 0024](0024-private-mcp-for-scheduled-dot.md)의 Dot 전용 경로와 운영 문서를 정리한다. 정리 범위와 확인 기준은 [#485](https://github.com/mochafreddo/stock-scout/issues/485)를 따른다.
+새 AI 보고서의 실제 OCI 예약·토스 조회·지정 모델 응답·텔레그램 수신은 별도 운영 인수에서 확인한다. Dot 전용 경로를 정리하기 전에 [#475](https://github.com/mochafreddo/stock-scout/issues/475)에서 기존 주봉 후보 알림이 지정 개인 채팅에 실제로 도착했는지 확인한다. 그다음 OpenAI 쪽 예약과 MCP 연결 상태를 확인하고, 저장소에서 [ADR 0024](0024-private-mcp-for-scheduled-dot.md)의 Dot 전용 경로와 운영 문서를 정리한다. 정리 범위와 확인 기준은 [#485](https://github.com/mochafreddo/stock-scout/issues/485)를 따른다.

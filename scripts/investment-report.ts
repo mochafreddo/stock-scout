@@ -242,16 +242,25 @@ function render(value: unknown, market: MarketEvidence) {
 }
 
 async function analyze(market: MarketEvidence, state: ReportState) {
-  const { OPENAI_MODEL: model, OPENAI_API_KEY: key } = process.env;
+  const provider = process.env.STOCK_SCOUT_REPORT_PROVIDER ?? 'openai';
+  if (provider !== 'openai' && provider !== 'openrouter') return { reason: 'MODEL_CONFIG' };
+  const openRouter = provider === 'openrouter';
+  const model = openRouter ? 'anthropic/claude-fable-5.2' : process.env.OPENAI_MODEL;
+  const key = openRouter ? process.env.OPENROUTER_API_KEY : process.env.OPENAI_API_KEY;
   if (!model?.trim() || !key?.trim()) return { reason: 'MODEL_CONFIG' };
   state.begin('model');
-  const result = await requestAssessment(market, model, key);
+  const result = await requestAssessment(market, model, key, openRouter);
   if (result.reason !== 'MODEL_OUTCOME_UNKNOWN')
     state.finish('model', result.reason ?? 'completed');
   return result;
 }
 
-async function requestAssessment(market: MarketEvidence, model: string, key: string) {
+async function requestAssessment(
+  market: MarketEvidence,
+  model: string,
+  key: string,
+  openRouter: boolean,
+) {
   let result: unknown;
   try {
     const request = JSON.stringify({
@@ -264,6 +273,10 @@ async function requestAssessment(market: MarketEvidence, model: string, key: str
       input: JSON.stringify(market),
       text: { format: { type: 'json_object' } },
       max_output_tokens: 6000,
+      ...(openRouter && {
+        reasoning: { effort: 'medium' },
+        provider: { only: ['anthropic'], allow_fallbacks: false, require_parameters: true },
+      }),
     });
     const options = {
       method: 'POST',
@@ -273,7 +286,10 @@ async function requestAssessment(market: MarketEvidence, model: string, key: str
       signal: AbortSignal.timeout(120_000),
       body: new Response(request).body,
     };
-    const response = await fetch('https://api.openai.com/v1/responses', options);
+    const endpoint = openRouter
+      ? 'https://openrouter.ai/api/v1/responses'
+      : 'https://api.openai.com/v1/responses';
+    const response = await fetch(endpoint, options);
     if (!response.ok || !response.body) return { reason: 'MODEL_CALL_FAILED' };
     const chunks: Uint8Array[] = [];
     let bytes = 0;
