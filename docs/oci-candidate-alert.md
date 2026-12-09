@@ -4,6 +4,24 @@
 
 ## 1. OCI에서 실자료 없이 예약 환경 확인
 
+설치된 릴리스를 기준으로 증분 Git 번들을 옮길 때는 OCI의 임시 체크아웃에서 먼저 검증하세요. `BASE_RELEASE`와 `BUNDLE`에는 각각 설치된 기준 체크아웃과 전송한 번들의 절대 경로를, `BASE_SHA`와 `FULL_SHA`에는 검증한 기준 커밋과 대상 커밋의 전체 SHA를 지정하세요. `BUNDLE_REF`에는 번들에 담긴 대상 브랜치의 `refs/heads/...` 전체 이름을 지정하세요.
+
+```sh
+staging=$(mktemp -d) &&
+  git init -q "$staging" &&
+  git -C "$staging" fetch --no-tags --update-shallow "$BASE_RELEASE" \
+    "$BASE_SHA:refs/heads/verified-deploy-base" &&
+  git -C "$staging" bundle verify "$BUNDLE" &&
+  git -C "$staging" fetch --no-tags "$BUNDLE" "$BUNDLE_REF" &&
+  test "$(git -C "$staging" rev-parse FETCH_HEAD)" = "$FULL_SHA" &&
+  git -C "$staging" checkout --detach "$FULL_SHA" &&
+  git -C "$staging" branch -d verified-deploy-base &&
+  changes=$(git -C "$staging" status --porcelain) &&
+  test -z "$changes"
+```
+
+`--update-shallow`와 임시 브랜치는 얕은 기준 체크아웃에서도 Git이 번들의 선행 커밋을 확인할 수 있게 합니다. 위 명령이 모두 성공하면 `staging`의 체크아웃을 읽기 전용 릴리스로 설치하세요. 실패하면 설치를 중단하고 기준 커밋과 번들을 대조하세요.
+
 조회 CLI와 알림 작업을 함께 검증한 **같은 커밋**을 읽기 전용 체크아웃으로 준비하세요. 아래 `FULL_SHA`를 그 커밋의 전체 SHA로, `/opt/node/bin/node`를 [저장소 지정 버전](../mise.toml)의 실제 실행 파일 절대 경로로 바꾸세요. 작업 디렉터리에서 `git rev-parse HEAD`와 `git status --porcelain`으로 SHA 일치와 변경 없음, 절대 경로의 `node --version`으로 버전을 확인하세요.
 
 OCI 호스트 작업 승인을 받은 뒤 실제 타이머와 같은 시간대·서비스 사용자·작업 디렉터리·Node 경로에서 **합성 전용 서비스**를 한 번 예약하세요. 운영 비밀 파일이나 운영 상태 디렉터리를 연결하지 말고 외부 네트워크를 차단하세요. 아래 세 줄을 합성 서비스의 `Type=oneshot`에 순서대로 지정하세요. 준비 점검용으로 서비스 사용자 소유의 저장소 밖 합성 `TOSS_STATE_DIR`(0700)과 더미 `clientId`·`clientSecret`만 담은 `credentials.json`(0600)을 준비하세요. 마지막 테스트는 시장 CLI와 텔레그램 응답을 대체하고 발송 시도를 자체 임시 디렉터리에 격리합니다.
@@ -25,9 +43,13 @@ ExecStart=/opt/node/bin/node --test "--test-name-pattern=private message disting
 3. OCI 서비스 계정에 승인된 저장소 밖 비동기화 경로를 준비하세요. `TOSS_STATE_DIR`와 `STOCK_SCOUT_ALERT_STATE_DIR`는 서비스 계정 소유의 0700 영구 디렉터리이며 심볼릭 링크를 거치지 않는 절대 경로여야 합니다. 토스 디렉터리의 `credentials.json`은 0600으로 보관하세요. 알림 디렉터리는 거래일별 발송 시도 기록을 보존하므로 재시작·배포 때도 같은 경로를 사용하세요.
 4. 예시의 `EnvironmentFile`에는 `TELEGRAM_BOT_TOKEN`, 지정한 개인 채팅의 양의 정수 `TELEGRAM_CHAT_ID`, SEC 요청에 사용할 승인된 `STOCK_SCOUT_SEC_USER_AGENT`를 설정하세요. 연락처 설정이 없으면 실적 일정은 `SEC_CONTACT_UNCONFIGURED`로 남습니다. 이 파일은 저장소 밖에서 서비스 관리자만 읽는 0600으로 두세요. 키·토큰·채팅 ID·연락처를 유닛 본문, 명령 인수, 운영 기록이나 공유 로그에 넣지 마세요. 운영 환경에서 합성 CLI 경로(`STOCK_SCOUT_MARKET_CLI`)와 테스트용 `NODE_OPTIONS`가 설정되지 않았는지 확인하세요.
 
+### 키와 토큰 받기
+
+새 OpenRouter 키는 [키 관리 페이지](https://openrouter.ai/ko/workspaces/default/keys)에서 OCI 전용으로 만들도록 안내하세요. 기존 텔레그램 토큰은 [BotFather](https://t.me/BotFather)의 `/mybots`에서 지정한 봇을 선택해 열도록 안내하세요. 사용자가 키나 토큰을 준비했다고 알리면 보안 입력란을 열고 값만 받으세요. 입력 시간이 만료되면 사용자가 다시 준비됐다고 알린 뒤 새 입력란을 여세요. 확인한 OpenRouter 키는 `OPENROUTER_API_KEY`로 투자 보고서의 보호된 서비스 환경에 보관하세요. [OpenRouter 운영 경로](adr/0027-oci-ai-investment-report.md#openrouter-운영-경로)
+
 ### 기존 텔레그램 봇 연결
 
-1. 사용자가 [BotFather](https://t.me/BotFather)의 `/mybots`에서 지정한 봇을 선택하고 기존 API Token을 열었다고 알려주면, 보안 입력란으로 토큰만 받으세요. 입력 시간이 만료되면 사용자가 다시 준비됐다고 알린 뒤 새 입력란을 여세요. [`getMe`](https://core.telegram.org/bots/api#getme)로 확인한 봇의 `@username`이 사용자가 지정한 봇과 일치할 때 기존 보호 파일에 토큰을 저장하세요.
+1. 보안 입력란으로 받은 토큰을 [`getMe`](https://core.telegram.org/bots/api#getme)로 확인하세요. 응답의 `@username`이 사용자가 지정한 봇과 일치할 때 기존 보호 파일에 토큰을 저장하세요.
 2. 사용자가 알림을 받을 봇과의 개인 채팅에 이번에 만든 일회용 확인 문구를 한 번 보내게 하세요. 봇이 받은 메시지 중 `chat.type`이 `private`이고 본문이 확인 문구와 정확히 일치하는 메시지 하나를 확인한 뒤 같은 보호 파일에 그 채팅 ID를 저장하세요. 일치하는 메시지가 없거나 여러 건이면 설정을 보류하세요. 수신 웹훅이 활성화된 봇은 기존 수신 경로에서 확인하세요. [Telegram 업데이트 수신 안내](https://core.telegram.org/bots/api#getting-updates)
 
 ## 3. 예약과 수동 실행
