@@ -50,11 +50,14 @@ deploy_release() (
     printf '%s\n' "${command%% ; ignore_errors=*}"
   }
   safe_to_switch() {
-    local service=$1 state next property
+    local service=$1 state next property timer_state
     state=$(systemctl show "$service.service" --property=ActiveState --value)
     [[ "$state" == inactive || "$state" == failed ]]
     property=$(systemctl show "$service.timer" --property=NextElapseUSecRealtime --value)
-    if [[ -n "$property" && "$property" != n/a ]]; then
+    if [[ -z "$property" || "$property" == n/a ]]; then
+      timer_state=$(systemctl show "$service.timer" --property=ActiveState --value)
+      [[ "$timer_state" != active ]] || fail "Active timer without a next trigger for $service."
+    else
       next=$(date -d "$property" +%s)
       (( next > $(date +%s) + 600 ))
     fi
@@ -81,7 +84,9 @@ deploy_release() (
         service=${services[index]}
         (( index < attempted )) || continue
         file=${configs[index]}
-        if restore=$(mktemp "$file.rollback.XXXXXXXX") &&
+        if cmp -s -- "$file" "$backup/$service.conf"; then continue; fi
+        if cmp -s -- "$file" "$backup/$service.new" &&
+            restore=$(mktemp "$file.rollback.XXXXXXXX") &&
             cp -p -- "$backup/$service.conf" "$restore" &&
             mv -T -- "$restore" "$file"; then
           printf 'Restored %s\n' "$service"
@@ -125,6 +130,8 @@ deploy_release() (
     [[ "$command" =~ ^\{\ path=(/[^[:space:];]+)\ \; ]]
     node=${BASH_REMATCH[1]}
     script=${service#stock-scout-}.ts
+    [[ "$command" == "{ path=$node ; argv[]=$node $old/scripts/$script --send" ]] ||
+      fail "Effective ExecStart does not match the installed release for $service."
     previous_timers[index]=$(read_timer "$service")
     printf '%s\n' "${previous_timers[index]}" > "$backup/$service.timer"
     cp -p -- "$file" "$backup/$service.conf"
@@ -161,7 +168,7 @@ deploy_release() (
   [[ "$(stat -c '%u:%a' "$new")" == 0:750 ]]
   insecure=$(find "$new" \( ! -user root -o ! -group stock-scout-alert -o \( ! -type l -perm /022 \) \) -print -quit)
   [[ -z "$insecure" ]] || fail 'Target release ownership or mode is not read-only.'
-  changes=$(git -c safe.directory="$new" -C "$new" status --porcelain --ignored)
+  changes=$(git --no-optional-locks -c safe.directory="$new" -C "$new" status --porcelain --ignored)
   [[ -z "$changes" ]] || fail 'Target release contains local changes.'
   "$new/scripts/oci-synthetic-preflight.sh"
 

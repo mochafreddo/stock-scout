@@ -97,13 +97,13 @@ WantedBy=timers.target
 
 보호된 릴리스의 SHA는 서비스의 유효한 `WorkingDirectory`가 승인된 읽기 전용 릴리스인지 확인한 뒤 조회하세요. 관리자 권한이 필요한 경우, 승인 범위의 절대 경로를 `release`에 넣으세요. `sudo -n realpath -- "$release"`의 출력이 `release`와 일치하는지 확인한 뒤 `sudo -n git -c safe.directory="$release" -C "$release" rev-parse HEAD`를 실행하세요. 경로 또는 SHA 조회에 실패하거나 결과가 예상값과 다르면 전환을 보류하세요.
 
-아래 절차는 기존 릴리스와 두 drop-in을 확인한 뒤 실행합니다. 둘 다 `90-stock-scout-release.conf`로 관리한다면 검토한 로컬 커밋의 [릴리스 전환 스크립트](../scripts/oci-release-switch.sh)를 OCI로 전달해 다음과 같이 실행하세요. 기대하는 번들 SHA-256은 전송 전에 발행한 번들에서 구하세요. `BASE_SHA`와 `FULL_SHA`에는 각각 확인한 설치본과 게시한 대상의 전체 SHA를 지정합니다.
+아래 절차는 기존 릴리스와 두 drop-in을 확인한 뒤 실행합니다. 두 서비스 모두 `90-stock-scout-release.conf` 하나만 drop-in으로 사용한다면 검토한 로컬 커밋의 [릴리스 전환 스크립트](../scripts/oci-release-switch.sh)를 OCI로 전달해 다음과 같이 실행하세요. 기대하는 번들 SHA-256은 전송 전에 발행한 번들에서 구하세요. `BASE_SHA`와 `FULL_SHA`에는 각각 확인한 설치본과 게시한 대상의 전체 SHA를 지정합니다.
 
 ```sh
 sudo -n /bin/bash /absolute/path/oci-release-switch.sh "$BASE_SHA" "$FULL_SHA" "$BUNDLE_REF" "$BUNDLE" "$BUNDLE_SHA256"
 ```
 
-스크립트는 번들 검증부터 네트워크가 격리된 합성 점검, 두 drop-in 교체, 설정 및 SHA 재확인까지 수행합니다. 성공하면 `DEPLOYED`와 백업 경로를 출력합니다. `ROLLBACK_VERIFIED`가 표시되면 기존 설정을 확인한 상태입니다. 강제 중단이나 `ROLLBACK_UNVERIFIED` 뒤에는 백업 경로를 보존하고 아래 5단계에 따라 두 유닛의 유효한 설정을 확인하세요. 합성 점검을 통과한 준비 릴리스도 두 유닛이 이전 설정을 가리키고 있다면 다음 시도에서 검증해 재사용할 수 있습니다.
+스크립트는 번들 검증부터 네트워크가 격리된 합성 점검, 두 drop-in 교체, 설정 및 SHA 재확인까지 수행합니다. 성공하면 `DEPLOYED`와 백업 경로를 출력합니다. `ROLLBACK_VERIFIED`가 표시되면 기존 설정을 확인한 상태입니다. 어느 쪽이든 기존 파일을 복원하지 못하면 설정이 섞인 채 적용되지 않도록 `daemon-reload`를 생략합니다. 스크립트가 끝난 뒤에 수동으로 복구하세요. 강제 중단이나 `ROLLBACK_UNVERIFIED` 뒤에는 백업 경로를 보존하고 아래 5단계에 따라 두 유닛의 유효한 설정을 확인하세요. 합성 점검을 통과한 준비 릴리스도 두 유닛이 이전 설정을 가리키고 있다면 다음 시도에서 검증해 재사용할 수 있습니다.
 
 스크립트가 적용되지 않는 초기 설치 또는 복구에는 다음 절차를 사용하세요.
 

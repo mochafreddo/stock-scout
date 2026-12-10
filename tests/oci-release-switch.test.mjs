@@ -37,7 +37,7 @@ function fixture(t) {
   mkdirSync(join(root, 'var/backups'), { recursive: true });
   mkdirSync(join(root, 'run/lock'), { recursive: true });
   mkdirSync(join(old, '..'), { recursive: true });
-  git('clone', '-q', '--depth=1', 'file://' + repo, old);
+  git('clone', '-q', '--depth=1', `file://${repo}`, old);
   writeFileSync(
     join(repo, 'scripts/oci-synthetic-preflight.sh'),
     '#!/bin/sh\nprintf "preflight\\n" >> "$TRACE"\necho preflight\n',
@@ -53,10 +53,10 @@ function fixture(t) {
   git('commit', '-qm', 'target');
   const target = git('rev-parse', 'HEAD');
   const bundle = join(root, 'release.bundle');
-  git('bundle', 'create', bundle, ref, '^' + base);
+  git('bundle', 'create', bundle, ref, `^${base}`);
   const checksum = createHash('sha256').update(readFileSync(bundle)).digest('hex');
   const configs = units.map((unit) =>
-    join(root, 'etc/systemd/system', unit + '.service.d', '90-stock-scout-release.conf'),
+    join(root, 'etc/systemd/system', `${unit}.service.d`, '90-stock-scout-release.conf'),
   );
   const previous = configs.map((path, index) => {
     mkdirSync(join(path, '..'), { recursive: true });
@@ -90,22 +90,33 @@ function fixture(t) {
           const file = configs[args[1].startsWith('stock-scout-candidate-alert') ? 0 : 1];
           const config = readFileSync(file, 'utf8');
           const value = (key) => config.split('\\n').findLast((s) => s.startsWith(key)).slice(key.length);
-          if (args[1].endsWith('.timer') && args.includes('--value')) console.log('');
+          if (args[1].endsWith('.timer') && args.includes('--property=ActiveState')) console.log('active');
+          else if (args[1].endsWith('.timer') && args.includes('--value')) console.log(process.env.NO_TIMER_DATE ? 'n/a' : 'fixture-future');
           else if (args[1].endsWith('.timer')) console.log('ActiveState=active\\nUnitFileState=enabled');
           else if (args.includes('--property=ActiveState')) console.log('inactive');
           else if (args.includes('--property=WorkingDirectory')) console.log(value('WorkingDirectory='));
           else if (args.includes('--property=NeedDaemonReload')) console.log('no');
           else if (args.includes('--property=DropInPaths')) console.log(file);
-          else if (args.includes('--property=ExecStart')) console.log('{ path=/opt/runtime/bin/node ; argv[]=' + value('ExecStart=') + ' ; ignore_errors=no ; }');
+          else if (args.includes('--property=ExecStart')) {
+            const command = process.env.WRONG_EXEC === '1' ? '/opt/runtime/bin/node /stale/report.ts --send' : value('ExecStart=');
+            console.log('{ path=/opt/runtime/bin/node ; argv[]=' + command + ' ; ignore_errors=no ; }');
+          }
           else throw Error(args.join(' '));
         }
+      } else if (command === 'date') {
+        console.log(args[0] === '-d' ? '100000' : '1000');
+      } else if (command === 'systemd-analyze' && process.env.FAIL_RECOVERY === '1') {
+        process.exit(8);
       } else if (command === 'mv') {
         const [from, to] = args.slice(-2);
         if (from.includes('.next.')) {
           if (to === configs[1] && process.env.FAIL_SECOND === '1') process.exit(7);
           log('switch ' + configs.indexOf(to));
         }
-        if (from.includes('.rollback.')) log('restore ' + configs.indexOf(to));
+        if (from.includes('.rollback.')) {
+          if (to === configs[1] && process.env.FAIL_RECOVERY === '1') process.exit(9);
+          log('restore ' + configs.indexOf(to));
+        }
         renameSync(from, to);
       } else if (command === 'install') {
         copyFileSync(...args.slice(-2));
@@ -119,6 +130,7 @@ function fixture(t) {
   for (const name of [
     'systemctl',
     'systemd-analyze',
+    'date',
     'mv',
     'install',
     'stat',
@@ -127,7 +139,7 @@ function fixture(t) {
     'chown',
     'find',
   ]) {
-    writeFileSync(join(bin, name), '#!/bin/sh\nexec "$TEST_NODE" "$TEST_STUB" "${0##*/}" "$@"\n', {
+    writeFileSync(join(bin, name), `#!/bin/sh\nexec "$TEST_NODE" "$TEST_STUB" "\${0##*/}" "$@"\n`, {
       mode: 0o700,
     });
   }
@@ -156,12 +168,15 @@ function fixture(t) {
           encoding: 'utf8',
           env: {
             ...process.env,
-            PATH: bin + ':' + process.env.PATH,
+            PATH: `${bin}:${process.env.PATH}`,
             TEST_NODE: process.execPath,
             TEST_STUB: stub,
             TRACE: trace,
             DEPLOY_FIXTURE: JSON.stringify({ configs, trace }),
             FAIL_SECOND: failSecond ? '1' : '0',
+            WRONG_EXEC: args.wrongExec ? '1' : '0',
+            FAIL_RECOVERY: args.failRecovery ? '1' : '0',
+            NO_TIMER_DATE: args.noTimerDate ? '1' : '',
           },
         },
       );
@@ -200,12 +215,32 @@ for (const [input, error] of [
   });
 }
 
+test('a stale effective ExecStart leaves both drop-ins intact', (t) => {
+  const f = fixture(t);
+  const result = f.run({ wrongExec: true });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /Effective ExecStart does not match/);
+  assert.equal(f.trace(), '');
+  assert.deepEqual(
+    f.configs.map((path) => readFileSync(path, 'utf8')),
+    f.previous,
+  );
+});
+
+test('an active timer without a next trigger blocks the switch', (t) => {
+  const f = fixture(t);
+  const result = f.run({ noTimerDate: true });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /Active timer without a next trigger/);
+  assert.equal(f.trace(), '');
+});
+
 test('failure during the second replacement restores the original pair and permits retry', (t) => {
   const f = fixture(t);
   const failed = f.run({}, true);
   assert.equal(failed.status, 7, failed.stderr);
-  assert.match(failed.stdout, new RegExp('ROLLBACK_VERIFIED sha=' + f.base));
-  assert.equal(f.trace(), 'preflight\nswitch 0\nrestore 0\nrestore 1\nreload');
+  assert.match(failed.stdout, new RegExp(`ROLLBACK_VERIFIED sha=${f.base}`));
+  assert.equal(f.trace(), 'preflight\nswitch 0\nrestore 0\nreload');
   assert.deepEqual(
     f.configs.map((path) => readFileSync(path, 'utf8')),
     f.previous,
@@ -213,5 +248,18 @@ test('failure during the second replacement restores the original pair and permi
 
   const retried = f.run();
   assert.equal(retried.status, 0, retried.stderr);
-  assert.match(retried.stdout, new RegExp('DEPLOYED sha=' + f.target));
+  assert.match(retried.stdout, new RegExp(`DEPLOYED sha=${f.target}`));
+});
+
+test('an incomplete recovery preserves both backups and skips reloading systemd', (t) => {
+  const f = fixture(t);
+  const result = f.run({ failRecovery: true });
+  assert.equal(result.status, 8, result.stderr);
+  assert.equal(f.trace(), 'preflight\nswitch 0\nswitch 1\nrestore 0');
+  const backup = result.stderr.match(/ROLLBACK_UNVERIFIED backup=(.+)/)?.[1];
+  assert.ok(backup, result.stderr);
+  assert.deepEqual(
+    units.map((unit) => readFileSync(join(backup, `${unit}.conf`), 'utf8')),
+    f.previous,
+  );
 });
