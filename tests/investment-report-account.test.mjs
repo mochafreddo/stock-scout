@@ -137,7 +137,7 @@ async function httpResponse(url, init) {
   });
 }
 
-async function report(t, opinions, overrides = {}, modelFeedback = feedback) {
+async function report(t, opinions, { reportAt = at, ...overrides } = {}, modelFeedback = feedback) {
   const f = fixture();
   t.after(f.close);
   assert.equal((await selectAccount(f, 741, ['holdings', 'buying-power'])).status, 0);
@@ -182,7 +182,7 @@ async function report(t, opinions, overrides = {}, modelFeedback = feedback) {
   `,
   );
   const run = () =>
-    spawnSync(process.execPath, ['scripts/investment-report.ts', '--at', at, '--send'], {
+    spawnSync(process.execPath, ['scripts/investment-report.ts', '--at', reportAt, '--send'], {
       encoding: 'utf8',
       env: {
         PATH: process.env.PATH,
@@ -307,15 +307,17 @@ test('the model receives the trading amount from the accepted ranking row', asyn
   );
 });
 
-for (const [label, rankedAt, error, expectedSymbols] of [
-  ['a missing', undefined, null, ['NEW', 'OUT']],
-  ['a future', '2026-11-27T12:01:00Z', 'RANKING_TIME_UNCONFIRMED', ['OUT']],
+for (const [label, rankedAt, reportAt, afterRetrieval, expectedSymbols] of [
+  ['missing', undefined, at, false, ['NEW', 'OUT']],
+  ['after the report time', '2026-11-27T12:01:00Z', at, false, ['OUT']],
+  ['after the retrieval time', '2026-11-27T13:00:00Z', '2026-11-27T13:30:00Z', true, ['OUT']],
 ]) {
-  test(`${label} ranking timestamp preserves the report's eligible holdings`, async (t) => {
+  test(`eligible holdings remain reviewable when the ranking timestamp is ${label}`, async (t) => {
     const { model, calls, result } = await report(
       t,
       [opinion('OUT', 'hold')],
       {
+        reportAt,
         holdings: { ...summary, items: [holding('OUT')] },
         rankings: {
           rankedAt,
@@ -334,16 +336,18 @@ for (const [label, rankedAt, error, expectedSymbols] of [
       { text: ['bars_limited'], refs: ['OUT.bars'] },
     );
     assert.equal(result.status, 0, result.stdout);
+    const retrievedAt = Date.parse(model.ranking.retrievedAt);
+    assert.ok(retrievedAt >= Date.parse(at));
+    if (rankedAt) assert.equal(Date.parse(rankedAt) > retrievedAt, afterRetrieval);
+    assert.equal(model.ranking.error, rankedAt ? 'RANKING_TIME_UNCONFIRMED' : null);
     assert.equal(model.ranking.rankedAt, null);
-    assert.ok(Date.parse(model.ranking.retrievedAt) >= Date.parse(rankedAt ?? at));
-    assert.equal(model.ranking.error, error);
     assert.deepEqual(
       model.listings.map(({ symbol }) => symbol),
       expectedSymbols,
     );
     assert.deepEqual(
       model.ranking.omissions.map(({ reason }) => reason),
-      error ? [] : ['fewer_than_requested', 'ranked_at_missing'],
+      rankedAt ? [] : ['fewer_than_requested', 'ranked_at_missing'],
     );
     assert.deepEqual(
       calls.filter(([command]) => command === 'stock'),
