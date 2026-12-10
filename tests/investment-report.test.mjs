@@ -65,10 +65,15 @@ function tossSteps([command, target]) {
       step('market-calendar/US', {
         today: {
           date: target,
-          regularMarket: {
-            startTime: target + 'T09:30:00-05:00',
-            endTime: target + 'T16:00:00-05:00',
-          },
+          regularMarket:
+            process.env.TEST_TAMPER === 'closed-first-week' &&
+            target >= '2026-11-02' &&
+            target <= '2026-11-06'
+              ? null
+              : {
+                  startTime: target + 'T09:30:00-05:00',
+                  endTime: target + 'T16:00:00-05:00',
+                },
         },
       }),
     ];
@@ -91,16 +96,20 @@ function tossSteps([command, target]) {
     return target.split(',').flatMap((symbol) => [
       stock(symbol),
       step('candles', {
-        nextBefore: null,
-        candles: [20, 19, 18, 17, 16, 13, 12, 11, 10, 9, 6, 5, 4, 3, 2].map((d) => ({
-          timestamp: '2026-11-' + String(d).padStart(2, '0') + 'T00:00:00-05:00',
-          openPrice: '10',
-          lowPrice: '9',
-          highPrice: '11',
-          closePrice: '10',
-          volume: '100',
-          currency: 'USD',
-        })),
+        nextBefore: process.env.TEST_TAMPER === 'older-bars' ? '2026-11-02T00:00:00-05:00' : null,
+        candles: [20, 19, 18, 17, 16, 13, 12, 11, 10, 9, 6, 5, 4, 3, 2]
+          .filter(
+            (day) => process.env.TEST_TAMPER !== 'one-listing-gap' || symbol !== 'S2' || day !== 17,
+          )
+          .map((d) => ({
+            timestamp: '2026-11-' + String(d).padStart(2, '0') + 'T00:00:00-05:00',
+            openPrice: '10',
+            lowPrice: '9',
+            highPrice: '11',
+            closePrice: '10',
+            volume: '100',
+            currency: 'USD',
+          })),
       }),
     ]);
   if (command === 'prices')
@@ -475,10 +484,68 @@ test('unmatched stock, bar and quote evidence is excluded with its gap', (t) => 
   ]);
 });
 
-test('a mismatched query-time price age excludes the quote batch but keeps both listings', (t) => {
+for (const [page, tamper] of [
+  ['no older page', ''],
+  ['an older page', 'older-bars'],
+]) {
+  test('full daily-bar coverage does not support a limitation with ' + page, (t) => {
+    const out = openReport(
+      t,
+      { opinions: [], feedback: { text: ['bars_limited'], refs: ['S1.bars'] } },
+      { TEST_SYMBOL_COUNT: '1', TEST_TAMPER: tamper },
+    );
+    const market = JSON.parse(out.events.find(({ kind }) => kind === 'model').body.input);
+    const [listing] = market.listings;
+    assert.equal(listing.bars.length, 15);
+    assert.deepEqual(listing.missingDates, []);
+    assert.equal(listing.olderBarPages, tamper ? 'yes' : 'no');
+    assert.equal(out.code, 2, out.stdout);
+    assert.equal(JSON.parse(out.stdout).reason, 'MODEL_RESPONSE_INVALID');
+    assert.match(out.events.at(-1).body.text, /MODEL_RESPONSE_INVALID/);
+  });
+}
+
+test('a daily-bar gap in another listing does not support the opinion', (t) => {
+  const out = openReport(
+    t,
+    {
+      opinions: [{ symbol: 'S1', action: 'defer', reason: ['bars_limited'], refs: ['S1.bars'] }],
+      feedback: { text: ['bars_limited'], refs: ['S2.bars'] },
+    },
+    { TEST_SYMBOL_COUNT: '2', TEST_TAMPER: 'one-listing-gap' },
+  );
+  const market = JSON.parse(out.events.find(({ kind }) => kind === 'model').body.input);
+  assert.deepEqual(
+    market.listings.map(({ symbol, missingDates }) => [symbol, missingDates]),
+    [
+      ['S1', []],
+      ['S2', ['2026-11-17']],
+    ],
+  );
+  assert.equal(out.code, 2, out.stdout);
+  assert.match(out.events.at(-1).body.text, /MODEL_RESPONSE_INVALID/);
+});
+
+test('an entirely closed week leaves the required daily-bar scope unestablished', (t) => {
   const out = openReport(
     t,
     { opinions: [], feedback: { text: ['bars_limited'], refs: ['S1.bars'] } },
+    { TEST_SYMBOL_COUNT: '1', TEST_TAMPER: 'closed-first-week' },
+  );
+  const market = JSON.parse(out.events.find(({ kind }) => kind === 'model').body.input);
+  assert.equal(market.calendar.gap, 'NO_WEEKLY_CLOSE');
+  assert.deepEqual(market.listings[0].missingDates, []);
+  assert.equal(out.code, 0, out.stdout);
+  assert.equal(JSON.parse(out.stdout).status, 'analyzed');
+  const telegram = out.events.at(-1).body.text;
+  assert.match(telegram, /판단에 필요한 주간 일봉 범위를 모두 확보하지 못해/);
+  assert.doesNotMatch(telegram, /MISSING_BAR/);
+});
+
+test('a mismatched query-time price age excludes the quote batch but keeps both listings', (t) => {
+  const out = openReport(
+    t,
+    { opinions: [], feedback: { text: ['quote_limited'], refs: ['S1.quote'] } },
     { TEST_TAMPER: 'quote-age-mismatch', TEST_SYMBOL_COUNT: '2' },
   );
   assert.equal(out.code, 0, out.stderr);
@@ -495,7 +562,12 @@ test('a mismatched query-time price age excludes the quote batch but keeps both 
 test('the report sends equal daily observations once and retains valid USD bars with dated gaps', (t) => {
   const out = openReport(
     t,
-    { opinions: [], feedback: { text: ['bars_limited'], refs: ['S1.bars'] } },
+    {
+      opinions: [
+        { symbol: 'S1', action: 'buy', reason: ['trend_flat', 'bars_limited'], refs: ['S1.bars'] },
+      ],
+      feedback: { text: ['bars_limited'], refs: ['S1.bars'] },
+    },
     { TEST_TAMPER: 'bars', TEST_SYMBOL_COUNT: '1' },
   );
   assert.equal(out.code, 0, out.stderr);
@@ -523,6 +595,10 @@ test('the report sends equal daily observations once and retains valid USD bars 
     { date: '2026-11-17', reason: 'CURRENCY_CONFLICT' },
   ]);
   const telegram = out.events.find(({ kind }) => kind === 'telegram').body.text;
+  assert.match(
+    telegram,
+    /S1 · 신규 매수\n주봉 방향이 뚜렷하지 않습니다\. 판단에 필요한 주간 일봉 범위를 모두 확보하지 못해/,
+  );
   for (const reason of ['MISSING_BAR', 'CONFLICTING_BAR', 'CURRENCY_CONFLICT'])
     assert.ok(telegram.includes('자료 한계 · ' + reason + ' · S1'), telegram);
 });

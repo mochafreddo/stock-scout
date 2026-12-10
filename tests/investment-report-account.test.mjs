@@ -257,7 +257,7 @@ test('the account and rankings share verified listings and expose only approved 
     'OUT · 매도',
     'COMMON · 추가 매수',
     'NEW · 신규 매수',
-    '일봉의 확보 범위가 좁아',
+    '판단에 필요한 주간 일봉 범위를 모두 확보하지 못해',
     '미국 거래대금 순위로 신규 검토 범위를 정했습니다.',
   ])
     assert.ok(text.includes(s), text);
@@ -552,7 +552,7 @@ test('many matched holdings retain their evidence and final feedback in one docu
     const block = reportText.split(symbol + ' · 유지\n')[1]?.split('\n\n')[0];
     assert.ok(block, symbol);
     for (const evidence of [
-      '일봉의 확보 범위가 좁아 주봉 해석에 한계가 있습니다.',
+      '판단에 필요한 주간 일봉 범위를 모두 확보하지 못해 주봉 해석에 한계가 있습니다.',
       '기존 보유 규모와 손익 노출을 고려했습니다.',
       '토스 미국 보유 종목 · ' + symbol + ' · 조회 ',
       '토스 수정 일봉 · 1개 · 최근 2026-11-20',
