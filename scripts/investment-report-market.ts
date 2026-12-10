@@ -84,8 +84,9 @@ export function collectionBudget() {
 export async function collectMarketEvidence(
   calendar: Calendar,
   budget: ReturnType<typeof collectionBudget>,
+  asOf: string | undefined,
 ) {
-  const { days, weeks, reportAt, tradeDate, nextRegularClose } = calendar;
+  const { days, weeks, reportAt: startedAt, tradeDate, nextRegularClose } = calendar;
   const stocks = new Map<string, Result>();
   function readStock(symbol: string) {
     const cached = stocks.get(symbol);
@@ -95,7 +96,7 @@ export async function collectMarketEvidence(
     return result;
   }
   const ranking = rankedListings(budget.read, (type) => securityTypes.has(type), {
-    reportAt,
+    asOf: asOf ?? null,
     readStock,
   });
   const { rows, ...coverage } = collectAccount(budget.read);
@@ -180,17 +181,14 @@ export async function collectMarketEvidence(
           return null;
         const timestamp = row.timestamp;
         if (timestamp !== undefined && timestamp !== null && !validTime(timestamp)) return null;
-        if (timestamp && laterThan(timestamp, quoteTime) && !laterThan(timestamp, reportAt))
+        if (timestamp && laterThan(timestamp, quoteTime) && (!asOf || !laterThan(timestamp, asOf)))
           return null;
-        const reportAge = priceAge(timestamp, row.priceAge.thresholdSeconds, reportAt);
         const opening = days.get(usDate.format(new Date(quoteTime)))?.startTime;
         return {
           lastPrice: row.lastPrice,
           currency: row.currency,
           ...(timestamp !== undefined ? { timestamp } : {}),
-          priceAge: row.priceAge,
-          reportAge,
-          classification: priceClassification(reportAge.exceedsThreshold),
+          priceAge: { ...row.priceAge, thresholdSeconds: row.priceAge.thresholdSeconds },
           session: 'unknown',
           retrievedAt: quoteTime,
           retrievedBeforeOpen: opening ? laterThan(opening, quoteTime) : null,
@@ -210,10 +208,25 @@ export async function collectMarketEvidence(
   for (let i = 0; i < listings.length; i += 20)
     evidence.push(...collectBatch(listings.slice(i, i + 20)));
   const withEarnings = await listingEarnings(calendar, evidence, budget.remaining);
+  const reportAt = asOf ?? new Date().toISOString();
+  const completed = withEarnings.map((listing) => {
+    const { quote } = listing;
+    if (!quote) return { ...listing, quote: null };
+    const reportAge = priceAge(quote.timestamp, quote.priceAge.thresholdSeconds, reportAt);
+    return {
+      ...listing,
+      quote: {
+        ...quote,
+        reportAge,
+        classification: priceClassification(reportAge.exceedsThreshold),
+      },
+    };
+  });
   if (withEarnings.some((l) => l.earnings.reason === budgetExhausted)) budget.skipped.add('SEC');
   return {
     account,
     skippedForBudget: [...budget.skipped],
+    startedAt,
     reportAt,
     tradeDate,
     calendar: {
@@ -242,7 +255,7 @@ export async function collectMarketEvidence(
       quote: 'tossinvest /api/v1/prices',
       earnings: 'SEC EDGAR 발행사 공시',
     },
-    listings: withEarnings,
+    listings: completed,
   };
 }
 export type MarketEvidence = Awaited<ReturnType<typeof collectMarketEvidence>>;

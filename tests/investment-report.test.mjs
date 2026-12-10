@@ -214,7 +214,7 @@ const opinion = {
     refs: ['S20.quote', 'S20.earnings'],
   },
 };
-function openReport(t, response = opinion, options = {}) {
+function openReport(t, response = opinion, { natural = false, ...options } = {}) {
   const f = fixture();
   t.after(f.close);
   const trace = join(f.directory, 'report.jsonl');
@@ -254,6 +254,27 @@ function openReport(t, response = opinion, options = {}) {
               ...rest,
             ];
           }
+          if (process.env.TEST_TAMPER==='collection-times') {
+            if (process.argv[2]==='rankings') {
+              value.retrievedAt = '2026-11-27T12:00:10Z';
+              value.source.rankedAt = process.env.TEST_RANKED_AT ?? '2026-11-27T12:00:08Z';
+            }
+            if (process.argv[2]==='prices') {
+              value.retrievedAt = '2026-11-27T12:00:22Z';
+              const quotes = [
+                ['2026-11-27T12:00:08Z', 14],
+                ['2026-11-27T11:45:30Z', 892],
+                ['2026-11-27T12:00:30Z', null, 'timestamp_future'],
+                [null, null, 'timestamp_null'],
+              ];
+              for (const [i,row] of value.data.entries()) {
+                const [timestamp, seconds, unavailableReason] = quotes[i];
+                row.timestamp = timestamp;
+                row.priceAge = {seconds, thresholdSeconds: 900, exceedsThreshold: seconds === null ? null : false,
+                  ...(unavailableReason ? {unavailableReason} : {})};
+              }
+            }
+          }
           if (process.env.TEST_TAMPER==='quote-ages' && process.argv[2]==='prices') {
             value.retrievedAt = '2026-11-27T11:59:00Z';
             const timestamps = ['2026-11-27T11:45:00Z','2026-11-27T11:44:59Z',null,undefined,'2026-11-27T12:01:00Z'];
@@ -277,11 +298,24 @@ function openReport(t, response = opinion, options = {}) {
           return expired ? 300000 : 0;
         };
       }
-      globalThis.fetch = ${reportFetch};
+      const fetch = ${reportFetch};
+      if (process.env.TEST_TAMPER==='collection-times') {
+        const RealDate = Date;
+        let now = Number(process.env.TEST_CLOCK_START);
+        globalThis.Date = class extends RealDate {
+          constructor(...args) { super(...(args.length ? args : [now])); }
+          static now() { return now; }
+        };
+        globalThis.fetch = (url, init) => {
+          if (url === 'https://www.sec.gov/files/company_tickers_exchange.json') now += 60000;
+          return fetch(url, init);
+        };
+      } else globalThis.fetch = fetch;
     }
   `,
   );
-  const result = spawnSync(process.execPath, [script, '--at', at, '--send'], {
+  const args = natural ? [script, '--send'] : [script, '--at', at, '--send'];
+  const result = spawnSync(process.execPath, args, {
     encoding: 'utf8',
     env: {
       PATH: process.env.PATH,
@@ -505,6 +539,18 @@ for (const [page, tamper] of [
   });
 }
 
+test('the report shows an older page alongside full daily coverage', (t) => {
+  const out = openReport(
+    t,
+    { opinions: [], feedback: { text: ['trend_flat'], refs: ['S1.bars'] } },
+    { TEST_SYMBOL_COUNT: '1', TEST_TAMPER: 'older-bars' },
+  );
+  assert.equal(out.code, 0, out.stdout);
+  const text = out.events.at(-1).body.text;
+  assert.match(text, /판단 대상 주 일봉 15\/15 확보 · 과거 페이지 있음/);
+  assert.doesNotMatch(text, /자료 한계 · next_page/);
+});
+
 test('a daily-bar gap in another listing does not support the opinion', (t) => {
   const out = openReport(
     t,
@@ -539,6 +585,10 @@ test('program feedback can cite multiple listings when one cited listing has a d
   );
   assert.equal(out.code, 0, out.stdout);
   assert.match(out.events.at(-1).body.text, /프로그램 사용 피드백\n판단에 필요한 주간 일봉 범위를/);
+  assert.match(
+    out.events.at(-1).body.text,
+    /판단 대상 주 일봉 14\/15 확보 · 미확보 2026-11-17 · 과거 페이지 없음/,
+  );
 });
 
 test('an entirely closed week leaves the required daily-bar scope unestablished', (t) => {
@@ -549,6 +599,10 @@ test('an entirely closed week leaves the required daily-bar scope unestablished'
   );
   const market = JSON.parse(out.events.find(({ kind }) => kind === 'model').body.input);
   assert.equal(market.calendar.gap, 'NO_WEEKLY_CLOSE');
+  assert.match(
+    out.events.at(-1).body.text,
+    /판단 대상 주 일봉 확보 여부 미확인 · 과거 페이지 미확인/,
+  );
   assert.deepEqual(market.listings[0].missingDates, []);
   assert.equal(out.code, 0, out.stdout);
   assert.equal(JSON.parse(out.stdout).status, 'analyzed');
@@ -719,4 +773,50 @@ for (const stage of ['bars', 'sec']) {
       assert.match(text, /S1 · 신규 매수/);
     },
   );
+}
+
+test('a natural report uses valid in-run observations and assesses all quotes at collection end', (t) => {
+  const out = openReport(
+    t,
+    {
+      opinions: [{ symbol: 'S1', action: 'buy', reason: ['quote_supports'], refs: ['S1.quote'] }],
+      feedback: { text: ['quote_limited'], refs: ['S2.quote', 'S3.quote', 'S4.quote'] },
+    },
+    { natural: true, TEST_TAMPER: 'collection-times', TEST_SYMBOL_COUNT: '4' },
+  );
+  assert.equal(out.code, 0, out.stdout + out.stderr);
+  const market = JSON.parse(out.events.find(({ kind }) => kind === 'model').body.input);
+  assert.equal(market.reportAt, '2026-11-27T12:01:00.000Z');
+  assert.equal(market.ranking.rankedAt, '2026-11-27T12:00:08Z');
+  assert.deepEqual(
+    market.listings.map(({ quote }) => quote && [quote.classification, quote.reportAge.seconds]),
+    [['within_threshold', 52], ['reference_price', 930], null, ['timestamp_unknown', null]],
+  );
+  assert.equal(market.listings[3].quote.reportAge.unavailableReason, 'timestamp_null');
+  assert.match(
+    out.events.at(-1).body.text,
+    /회차 시작 2026-11-27T12:00:00\.000Z\n보고 기준 2026-11-27T12:01:00\.000Z/,
+  );
+});
+
+for (const [name, options] of [
+  [
+    'natural execution rejects a ranking timestamp after its own retrieval',
+    {
+      natural: true,
+      TEST_RANKED_AT: '2026-11-27T12:00:11Z',
+    },
+  ],
+  ['an explicit cutoff rejects a later ranking even when retrieved after aggregation', {}],
+]) {
+  test(name, (t) => {
+    const out = openReport(t, opinion, {
+      TEST_TAMPER: 'collection-times',
+      TEST_SYMBOL_COUNT: '4',
+      ...options,
+    });
+    assert.equal(out.code, 2, out.stdout + out.stderr);
+    assert.equal(JSON.parse(out.stdout).reason, 'RANKING_TIME_UNCONFIRMED');
+    assert.ok(!out.events.some(({ kind }) => kind === 'model'));
+  });
 }

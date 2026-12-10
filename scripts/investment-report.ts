@@ -108,11 +108,16 @@ function references(market: MarketEvidence) {
       l.symbol + '.identity',
       `토스 상장 종목 · ${l.market} ${l.symbol} · 조회 ${l.identityRetrievedAt}`,
     );
+    const scheduleKnown = !l.barGaps.includes('WEEKLY_SCHEDULE_UNCONFIRMED');
+    const coverage = scheduleKnown
+      ? `판단 대상 주 일봉 ${l.bars.length}/${l.bars.length + l.missingDates.length} 확보`
+      : '판단 대상 주 일봉 확보 여부 미확인';
+    const missing = l.missingDates.length ? ` · 미확보 ${l.missingDates.join(', ')}` : '';
+    const pages = { yes: '있음', no: '없음', unknown: '미확인' }[l.olderBarPages ?? 'unknown'];
     refs[l.symbol + '.bars'] = {
-      text: `토스 수정 일봉 · ${l.bars.length}개 · 최근 ${l.bars.at(-1)?.timestamp ?? '미확인'} · 조회 ${l.barsRetrievedAt ?? '미확인'}`,
+      text: `토스 수정 일봉 · ${coverage}${missing} · 과거 페이지 ${pages} · 최근 ${l.bars.at(-1)?.timestamp ?? '미확인'} · 조회 ${l.barsRetrievedAt ?? '미확인'}`,
       available: !!l.bars.length,
-      coverageLimited:
-        l.missingDates.length > 0 || l.barGaps.includes('WEEKLY_SCHEDULE_UNCONFIRMED'),
+      coverageLimited: !scheduleKnown || l.missingDates.length > 0,
     };
     const quote = l.quote;
     let quoteText = '토스 시세 미확인';
@@ -150,6 +155,7 @@ function render(value: unknown, market: MarketEvidence) {
   }
   const lines = [
     `미국 주식 투자 검토 · ${market.tradeDate}`,
+    ...(market.startedAt === market.reportAt ? [] : [`회차 시작 ${market.startedAt}`]),
     `보고 기준 ${market.reportAt}`,
     refs.ranking.text,
     refs.holdings.text,
@@ -213,7 +219,7 @@ function render(value: unknown, market: MarketEvidence) {
       l.quoteGap,
       l.earnings.status === 'unknown' ? l.earnings.reason : null,
     ]) {
-      if (!reason) continue;
+      if (!reason || reason === 'next_page' || reason === 'pagination_unknown') continue;
       const group = gaps.get(reason) ?? [];
       group.push(l.symbol);
       gaps.set(reason, group);
@@ -343,14 +349,17 @@ async function assess(
   calendar: ReturnType<typeof reportCalendar>,
   state: ReportState,
   budget: ReturnType<typeof collectionBudget>,
+  asOf: string | undefined,
 ) {
-  const market = await collectMarketEvidence(calendar, budget);
-  return market.ranking.error && !market.account.holdings.length && !market.account.deferred.length
-    ? { reason: market.ranking.error }
-    : analyze(market, state);
+  const market = await collectMarketEvidence(calendar, budget, asOf);
+  const assessment =
+    market.ranking.error && !market.account.holdings.length && !market.account.deferred.length
+      ? { reason: market.ranking.error }
+      : await analyze(market, state);
+  return { ...assessment, reportAt: market.reportAt };
 }
 
-async function run(at: string) {
+async function run(at: string, asOf: string | undefined) {
   const tradeDate = usDate.format(new Date(at));
   const budget = collectionBudget();
   const config = telegramConfig();
@@ -371,7 +380,7 @@ async function run(at: string) {
     const model = state.previous('model');
     const previous = state.previous('delivery');
     if (previous) return { tradeDate, status: 'previously_attempted', model, delivery: previous };
-    let assessment: { text?: string; reason?: string };
+    let assessment: { text?: string; reason?: string; reportAt?: string };
     if (model) {
       assessment = {
         reason:
@@ -386,13 +395,15 @@ async function run(at: string) {
       if (calendar.status === 'closed') return { tradeDate, status: 'closed' };
       if (!calendar.days.has(tradeDate) && 'reason' in calendar)
         assessment = { reason: calendar.reason };
-      else assessment = await assess(calendar, state, budget);
+      else assessment = await assess(calendar, state, budget, asOf);
     }
     const { reason } = assessment;
     const text =
       assessment.text ??
       [
-        `미국 주식 분석 보류 · ${tradeDate}\n보고 기준 ${at}\n사유 · ${reason}`,
+        `미국 주식 분석 보류 · ${tradeDate}`,
+        ...(assessment.reportAt && assessment.reportAt !== at ? [`회차 시작 ${at}`] : []),
+        `보고 기준 ${assessment.reportAt ?? at}\n사유 · ${reason}`,
         ...(budget.skipped.size ? [budgetGap([...budget.skipped])] : []),
       ].join('\n');
     state.begin('delivery');
@@ -422,7 +433,7 @@ if (
   console.log(JSON.stringify({ status: 'error', reason: 'INPUT_INVALID' }));
   process.exitCode = 1;
 } else {
-  const result = await run(at);
+  const result = await run(at, flags[1]);
   console.log(JSON.stringify(result));
   process.exitCode =
     result.status === 'closed' || result.status === 'in_progress'
