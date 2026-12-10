@@ -1,6 +1,6 @@
 # 토스 조회 도구 전환 기록
 
-2026-11-10의 기존 KIS·내장 모델 경로 제거와 보존 범위를 기록한다. 아래 최종 검증 계획과 실행 범위는 해당 전환 작업에 한정한다. 이후 조회 개선의 설계·구현 연결은 [개선 기록](query-improvements.md), 현재 사용 계약은 [CLI 레퍼런스](toss-cli.md)와 [에이전트 사용 지침](toss-agent-usage.md)을 따른다.
+2026-11-10의 기존 KIS·내장 모델 경로 제거와 보존 범위를 기록한다. 아래 최종 검증 계획과 실행 범위는 해당 전환 작업에 한정한다. 이후 조회 개선의 설계·구현 연결은 [개선 기록](https://github.com/mochafreddo/stock-scout/blob/774bd6d3b46f1aed30c2a3482bda449f536fc570/docs/query-improvements.md), 현재 사용 계약은 [CLI 레퍼런스](toss-cli.md)와 [에이전트 사용 지침](toss-agent-usage.md)을 따른다.
 
 [#299](https://github.com/mochafreddo/stock-scout/issues/299)는 [#278의 통합 전환 명세](https://github.com/mochafreddo/stock-scout/issues/278)와 [#283의 계약](https://github.com/mochafreddo/stock-scout/issues/283#issuecomment-6686267791)에 따른 기존 제품 경로 제거다. 계획 기준 `ef64daa3d663e13af8e34001609aa5da4990dcc4`에서 착수 기준은 `aa914669a4d692891e3683112449149cca6b2512`로 바뀌었다. 착수 시 작업 트리는 깨끗했고 갱신한 `origin/main`과 HEAD가 같았다. 공개 검증 경계는 CLI 인수·stdout JSON·stderr·종료 코드·외부 HTTP다.
 
@@ -10,10 +10,10 @@
 
 | 관문 | 근거와 적용 범위 |
 | --- | --- |
-| 합성 검사 | [#295 연결 검증](toss-agent-validation.md), [#298 소비 검증](toss-agent-live-validation.md)의 실제 CLI·합성 HTTP 검사와 환경별 사용 근거를 확인했다. 과거 KIS·추천 검사 통과는 토스 검증으로 승계하지 않는다. |
-| 실제 시장 조회 | [#296](https://github.com/mochafreddo/stock-scout/issues/296)과 [시장 기록](toss-market-validation.md)에서 첫 시장 도구 모음·봉 다음 페이지·비어 있지 않은 최근 체결 필드 대조를 확인했다. 거래 제약은 문서상 규칙·세션과 종목별 미확인을 제공하는 범위로 사용자가 재결정했다. |
-| 실제 계좌 조회 | [#297](https://github.com/mochafreddo/stock-scout/issues/297)과 [계좌 기록](toss-account-validation.md)에서 첫 계좌 도구 모음·거래내역 및 일반 종료 주문의 실제 다음 페이지를 확인했다. 조건 주문의 실제 다음 페이지 표본 부재는 첫 인수 차단에서 제외하는 사용자 결정을 적용한다. |
-| Codex·dots 사용 | [#298](https://github.com/mochafreddo/stock-scout/issues/298)과 [환경별 기록](toss-agent-live-validation.md)에 따라 Codex 직접 실행과 사용자가 전달한 dots 실행 보고를 각각 적용한다. dots 화면·원본 로그를 Codex가 직접 검증한 것으로 표시하지 않는다. |
+| 합성 검사 | [#295 연결 검증](https://github.com/mochafreddo/stock-scout/blob/774bd6d3b46f1aed30c2a3482bda449f536fc570/docs/toss-agent-validation.md), [#298 소비 검증](https://github.com/mochafreddo/stock-scout/blob/774bd6d3b46f1aed30c2a3482bda449f536fc570/docs/toss-agent-live-validation.md)의 실제 CLI·합성 HTTP 검사와 환경별 사용 근거를 확인했다. 과거 KIS·추천 검사 통과는 토스 검증으로 승계하지 않는다. |
+| 실제 시장 조회 | [#296](https://github.com/mochafreddo/stock-scout/issues/296)과 [시장 기록](https://github.com/mochafreddo/stock-scout/blob/774bd6d3b46f1aed30c2a3482bda449f536fc570/docs/toss-market-validation.md)에서 첫 시장 도구 모음·봉 다음 페이지·비어 있지 않은 최근 체결 필드 대조를 확인했다. 거래 제약은 문서상 규칙·세션과 종목별 미확인을 제공하는 범위로 사용자가 재결정했다. |
+| 실제 계좌 조회 | [#297](https://github.com/mochafreddo/stock-scout/issues/297)과 [계좌 기록](https://github.com/mochafreddo/stock-scout/blob/774bd6d3b46f1aed30c2a3482bda449f536fc570/docs/toss-account-validation.md)에서 첫 계좌 도구 모음·거래내역 및 일반 종료 주문의 실제 다음 페이지를 확인했다. 조건 주문의 실제 다음 페이지 표본 부재는 첫 인수 차단에서 제외하는 사용자 결정을 적용한다. |
+| Codex·dots 사용 | [#298](https://github.com/mochafreddo/stock-scout/issues/298)과 [환경별 기록](https://github.com/mochafreddo/stock-scout/blob/774bd6d3b46f1aed30c2a3482bda449f536fc570/docs/toss-agent-live-validation.md)에 따라 Codex 직접 실행과 사용자가 전달한 dots 실행 보고를 각각 적용한다. dots 화면·원본 로그를 Codex가 직접 검증한 것으로 표시하지 않는다. |
 | 자료 전달·실계좌 접근 | [#294](https://github.com/mochafreddo/stock-scout/issues/294)와 [접근 준비](toss-access-readiness.md)의 개인 투자 판단을 위한 비공개 AI 조회·분석 결정, 공급자 조회 전용 권한 미보장에 대한 명시적 제한 수용, #297·#298의 계좌·소비 환경별 승인을 연결했다. 공급자가 자료별 학습·장기 보관을 개별 승인했거나 조회 전용 권한을 강제한다고 주장하지 않는다. |
 
 위 재결정과 승인 범위 안에서 선행 관문이 충족되어 제거를 진행했다. 새 계좌·소비 환경·자료 처리 범위의 승인을 이 기록으로 확대하지 않는다. #278 본문과 종료 상태는 변경하지 않는다.

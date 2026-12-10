@@ -337,16 +337,16 @@ Show one line per candidate with `구간 내 확인` if the release falls within
 
 In each actual consumer, ask the agent to read this document, discover the CLI, choose arguments for the normal market queries, follow the partial page and interpret the error. Record the consumer and execution host, commands, exit codes and its interpretation. A shell command run by Codex proves only that Codex path. A Node regression test proves the runner behavior, not that dots can discover or execute it.
 
-If dots cannot read this checkout or run a local process, record the observed limitation and ask whether to connect dots to this computer or reconsider the CLI interface. Evaluate each new consumer connection from its own evidence; use [the synthetic validation record](toss-agent-validation.md) for the accepted #295 observations. Do not add a server or drop a consumer automatically.
+If a consumer cannot read this checkout or run the CLI, record the observed limitation and ask the user how to connect that environment.
+
+<a name="real-data-consumer-exercise-298"></a>
+
+### Verify a consumer with real data
+
+For real queries, follow [the query procedure](#use-the-cli-for-a-user-request) and confirm the approved account, query budget, and transmission/storage scope. Use the approved runner without opening credential or selection files, copying credentials, or creating a client.
+
+Keep financial JSON in the approved consumer context. Shared evidence may record the consumer and host, revision, approved scope, safe command arguments, status and exit code, interpretation, and limits. Exclude raw responses, financial amounts, credentials, account identifiers, and live cursors. Distinguish direct observations from user reports. See [the transition record](toss-transition.md) for the initial consumer evidence.
 
 ## Extend to later commands
 
-Keep `node scripts/toss.ts --help` as the discovery entry point and [the reference](toss-cli.md) as the argument, JSON, limit and error-contract authority. Keep workflow, consumer validation and report-time classification in this document. Add a command-specific section there when a new query is implemented. Add a synthetic response at the existing external HTTP boundary and a public CLI regression check when extending this exercise; keep live state and fixture state separate. The accepted first-tool-set consumer observations are recorded in [the live consumer record](toss-agent-live-validation.md).
-
-## Real-data consumer exercise (#298)
-
-The completed first-tool-set exercise is preserved in [the #298 record](toss-agent-live-validation.md), separating direct Codex execution from user-reported dots observations. Its one-time command sweep is not a routine query checklist. Use [the transition record](toss-transition.md) for legacy-path removal and residual limits.
-
-For a new consumer, verify its own discovery, execution and interpretation path. Follow [the query procedure](#use-the-cli-for-a-user-request) and confirm the approved account, query budget, and transmission/storage scope before real queries. Do not open credential or selection files, copy credentials, or create a new client.
-
-Keep financial JSON in the approved consumer context. Shared evidence may record consumer/host, revision, approved scope, safe command arguments, status/exit code, interpretation and limits, but must exclude raw responses, financial amounts, credentials, account identifiers and live cursors. Distinguish direct observations from user reports.
+Document arguments and output in [the CLI reference](toss-cli.md). Add a synthetic response at the existing HTTP boundary and a public CLI regression check. Keep live state and fixture state separate.
