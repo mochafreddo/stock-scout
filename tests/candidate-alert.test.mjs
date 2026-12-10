@@ -345,6 +345,10 @@ test('original rank and decimal closes choose three, while conflicting, missing 
       ['DUP', 4],
     ],
   );
+  assert.equal(Object.hasOwn(out.report, 'source'), false);
+  assert.ok(
+    out.report.candidates.every((candidate) => !Object.hasOwn(candidate, 'tradingAmountUSD')),
+  );
   assert.deepEqual(out.report.candidates[0].closes, [
     '1.00000000000000001',
     '1.00000000000000002',
@@ -647,8 +651,8 @@ test('equal and falling closes are evaluated without producing a candidate', (t)
 
 test('active US listings are selected by numeric rank, preserving input order for ties', (t) => {
   const out = run(t, friday, marketAnswer, {
-    symbols: ['LATER', 'UNKNOWN', 'UP', 'ADR', 'DEAD', 'NEW', 'DUP', 'EXTRA'],
-    ranks: [9, 8, 1, 1, 3, 4, 6, 21],
+    symbols: ['LATER', 'UNKNOWN', 'UP', 'ADR', 'DEAD', 'NEW', 'DUP', 'BOTH', 'both', 'EXTRA'],
+    ranks: [9, 8, 1, 1, 3, 4, 6, 10, 11, 21],
     listingStatus: { UNKNOWN: 'NEW_STATUS', DEAD: 'DELISTED', NEW: 'SCHEDULED' },
   });
   assert.deepEqual(
@@ -657,7 +661,11 @@ test('active US listings are selected by numeric rank, preserving input order fo
   );
   assert.deepEqual(
     out.report.held.map((h) => [h.symbol, h.reason]),
-    [['UNKNOWN', 'LISTING_STATUS_UNKNOWN']],
+    [
+      ['UNKNOWN', 'LISTING_STATUS_UNKNOWN'],
+      ['BOTH', 'DUPLICATE_SYMBOL'],
+      ['both', 'DUPLICATE_SYMBOL'],
+    ],
   );
   assert.deepEqual(
     out.calls.filter(([c]) => c === 'candles-batch').map(([, symbols]) => symbols),

@@ -264,6 +264,94 @@ test('the account and rankings share verified listings and expose only approved 
   assert.doesNotMatch(text + result.stdout + result.stderr, /17\.125|135\.24|2348\.35|4567\.89/);
 });
 
+test('the model receives the trading amount from the accepted ranking row', async (t) => {
+  const rankedAt = '2026-11-27T11:00:00Z';
+  const rankings = {
+    rankedAt,
+    rankings: [
+      { symbol: 'COMMON', rank: 1, currency: 'USD', tradingAmount: '100' },
+      { symbol: 'NEW', rank: 2, currency: 'EUR', tradingAmount: '200' },
+      { symbol: 'COMMON', rank: 21, currency: 'USD', tradingAmount: '900' },
+    ].map((row) => ({
+      ...row,
+      tradingVolume: '10',
+      price: { lastPrice: '10', basePrice: '10', changeRate: '0' },
+    })),
+  };
+  const { model, calls, result } = await report(t, [opinion('COMMON', 'hold')], { rankings });
+  assert.equal(result.status, 0, result.stdout);
+  assert.deepEqual(
+    model.listings.map(({ symbol, rank, tradingAmountUSD }) => [symbol, rank, tradingAmountUSD]),
+    [
+      ['COMMON', 1, '100'],
+      ['NEW', 2, null],
+      ['OUT', null, null],
+    ],
+  );
+  assert.equal(model.ranking.rankedAt, rankedAt);
+  assert.ok(Date.parse(model.ranking.retrievedAt) >= Date.parse(at));
+  assert.deepEqual(model.ranking.omissions, [
+    { reason: 'fewer_than_requested' },
+    { reason: 'rank_outside_requested_range', rank: 21 },
+  ]);
+  assert.deepEqual(
+    calls.filter(([command]) => ['rankings', 'stock', 'candles-batch', 'prices'].includes(command)),
+    [
+      ['rankings', 'MARKET_TRADING_AMOUNT', '1d', '20'],
+      ['stock', 'COMMON'],
+      ['stock', 'NEW'],
+      ['stock', 'OUT'],
+      ['candles-batch', 'COMMON,NEW,OUT', 'count=100', 'adjusted=true', 'date=2026-11-20'],
+      ['prices', 'COMMON,NEW,OUT'],
+    ],
+  );
+});
+
+for (const [label, rankedAt, error, expectedSymbols] of [
+  ['a missing', undefined, null, ['NEW', 'OUT']],
+  ['a future', '2026-11-27T12:01:00Z', 'RANKING_TIME_UNCONFIRMED', ['OUT']],
+]) {
+  test(`${label} ranking timestamp preserves the report's eligible holdings`, async (t) => {
+    const { model, calls, result } = await report(
+      t,
+      [opinion('OUT', 'hold')],
+      {
+        holdings: { ...summary, items: [holding('OUT')] },
+        rankings: {
+          rankedAt,
+          rankings: [
+            {
+              symbol: 'NEW',
+              rank: 1,
+              currency: 'USD',
+              tradingVolume: '10',
+              tradingAmount: '100',
+              price: { lastPrice: '10', basePrice: '10', changeRate: '0' },
+            },
+          ],
+        },
+      },
+      { text: ['bars_limited'], refs: ['OUT.bars'] },
+    );
+    assert.equal(result.status, 0, result.stdout);
+    assert.equal(model.ranking.rankedAt, null);
+    assert.ok(Date.parse(model.ranking.retrievedAt) >= Date.parse(rankedAt ?? at));
+    assert.equal(model.ranking.error, error);
+    assert.deepEqual(
+      model.listings.map(({ symbol }) => symbol),
+      expectedSymbols,
+    );
+    assert.deepEqual(
+      model.ranking.omissions.map(({ reason }) => reason),
+      error ? [] : ['fewer_than_requested', 'ranked_at_missing'],
+    );
+    assert.deepEqual(
+      calls.filter(([command]) => command === 'stock'),
+      expectedSymbols.map((symbol) => ['stock', symbol]),
+    );
+  });
+}
+
 test('partial holdings keep the verified holding when rankings and USD buying power fail', async (t) => {
   const { model, text, result } = await report(
     t,
@@ -285,6 +373,8 @@ test('partial holdings keep the verified holding when rankings and USD buying po
   );
   assert.equal(model.account.holdingsStatus, 'partial');
   assert.equal(model.account.cashBuyingPowerUSD, null);
+  assert.equal(model.ranking.retrievedAt, null);
+  assert.equal(model.ranking.error, 'RESPONSE_INVALID');
   assert.doesNotMatch(JSON.stringify(model), /99871|"INVALID"/);
   for (const s of [
     'OUT · 유지',

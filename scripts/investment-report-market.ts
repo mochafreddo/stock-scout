@@ -12,7 +12,7 @@ import { collectAccount } from './investment-report-account.ts';
 import { matchesPriceQuery, priceAge, priceQuery } from './toss-prices.ts';
 import { usDate } from './toss-sessions.ts';
 import { securityTypes, usMarkets } from './toss-stock.ts';
-import { laterThan, nonnegativeDecimal, record, validTime } from './toss-values.ts';
+import { laterThan, record, validTime } from './toss-values.ts';
 
 type Calendar = ReturnType<typeof reportCalendar>;
 type Listing = ReturnType<typeof rankedListings>['eligible'][number];
@@ -93,34 +93,18 @@ export async function collectMarketEvidence(
   budget: ReturnType<typeof collectionBudget>,
 ) {
   const { days, weeks, reportAt, tradeDate, nextRegularClose } = calendar;
-  const amounts = new Map<string, string>();
-  let rankingRetrievedAt: string | null = null;
   const stocks = new Map<string, Result>();
-  function read(...args: string[]): Result {
-    const cached = args[0] === 'stock' && stocks.get(args[1]);
+  function readStock(symbol: string) {
+    const cached = stocks.get(symbol);
     if (cached) return cached;
-    const result = budget.read(...args);
-    if (args[0] === 'stock') stocks.set(args[1], result);
-    if (result.status === 'error' || !result.retrievedAt) return result;
-    if (args[0] === 'rankings') {
-      rankingRetrievedAt = result.retrievedAt;
-      if (
-        validTime(result.source.rankedAt) &&
-        (laterThan(result.source.rankedAt, reportAt) ||
-          laterThan(result.source.rankedAt, result.retrievedAt))
-      )
-        return { ...result, status: 'error', error: 'RANKING_TIME_UNCONFIRMED', data: [] };
-      for (const row of result.data)
-        if (
-          typeof row.symbol === 'string' &&
-          row.currency === 'USD' &&
-          nonnegativeDecimal(row.tradingAmount)
-        )
-          amounts.set(row.symbol, row.tradingAmount);
-    }
+    const result = budget.read('stock', symbol);
+    stocks.set(symbol, result);
     return result;
   }
-  const ranking = rankedListings(read, (type) => securityTypes.has(type));
+  const ranking = rankedListings(budget.read, (type) => securityTypes.has(type), {
+    reportAt,
+    readStock,
+  });
   const { rows, ...coverage } = collectAccount(budget.read);
   const holdings: Omit<(typeof rows)[number], 'name'>[] = [];
   const deferred: { symbol: string; reason: string }[] = [];
@@ -136,7 +120,7 @@ export async function collectMarketEvidence(
   }
   for (const { name, ...holding } of rows) {
     const { symbol } = holding;
-    const result = read('stock', symbol);
+    const result = readStock(symbol);
     const stock = result.data[0];
     if (
       duplicates.has(symbol.toUpperCase()) ||
@@ -171,6 +155,7 @@ export async function collectMarketEvidence(
         isinCode: stock.isinCode,
         securityType: stock.securityType,
         rank: null,
+        tradingAmountUSD: null,
       });
   }
   const account = { ...coverage, holdings, deferred };
@@ -226,7 +211,6 @@ export async function collectMarketEvidence(
       return {
         ...listing,
         identityRetrievedAt: stocks.get(listing.symbol)?.retrievedAt,
-        tradingAmountUSD: listing.rank === null ? null : (amounts.get(listing.symbol) ?? null),
         ...dailyBars(listing, batch, calendar, through),
         quote: observed,
         quoteGap: observed ? null : (prices.error ?? 'QUOTE_UNCONFIRMED'),
@@ -253,14 +237,8 @@ export async function collectMarketEvidence(
       gap: 'reason' in calendar ? calendar.reason : null,
     },
     ranking: {
-      provider: 'tossinvest',
-      endpoint: '/api/v1/rankings',
-      type: 'MARKET_TRADING_AMOUNT',
-      duration: '1d',
-      marketCountry: 'US',
-      count: 20,
+      ...ranking.source,
       rankedAt: ranking.rankedAt,
-      retrievedAt: rankingRetrievedAt,
       error: 'reason' in ranking ? ranking.reason : null,
       omissions: ranking.rankingOmissions.map(({ reason, rank, index }) => ({
         reason,

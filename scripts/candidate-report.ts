@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { adjustedBarOptions, dailyBarEvidence } from './daily-bar-evidence.ts';
-import { matchesRankingSource } from './toss-discovery.ts';
+import { matchesRankingSource, rankingsEndpoint } from './toss-discovery.ts';
 import {
   matchesSessionQuery,
   usDate as newYork,
@@ -13,6 +13,7 @@ import { isinPattern, matchesStockQuery, stockQuery, usMarkets } from './toss-st
 import {
   compareNonnegativeDecimals,
   laterThan,
+  nonnegativeDecimal,
   record,
   symbolPattern,
   validTime,
@@ -297,24 +298,46 @@ export function reportCalendar(reportAt: string, read = market) {
 export function rankedListings(
   read: typeof market,
   acceptsType: (securityType: string) => boolean,
+  {
+    reportAt,
+    readStock = (symbol) => read('stock', symbol),
+  }: { reportAt?: string; readStock?: (symbol: string) => MarketResult } = {},
 ) {
-  const eligible: Listing[] = [];
+  const source = {
+    provider: 'tossinvest',
+    endpoint: rankingsEndpoint,
+    type: 'MARKET_TRADING_AMOUNT',
+    duration: '1d',
+    marketCountry: 'US',
+    count: 20,
+  };
+  const rankings = read('rankings', source.type, source.duration, String(source.count));
+  const retrievedAt = rankings.status === 'error' ? null : rankings.retrievedAt;
+  const rankedAt = validTime(rankings.source.rankedAt) ? rankings.source.rankedAt : null;
+  const eligible: (Listing & { tradingAmountUSD: string | null })[] = [];
   const report = {
     eligible,
+    source: { ...source, retrievedAt },
     rankedAt: null as string | null,
     held: [] as Held[],
     rankingOmissions: [] as Row[],
     rankingUsableCount: 0,
   };
-  const rankings = read('rankings', 'MARKET_TRADING_AMOUNT', '1d', '20');
-  if (rankings.status === 'error' || rankings.data.length > 20)
+  if (
+    reportAt !== undefined &&
+    rankedAt !== null &&
+    retrievedAt !== null &&
+    (laterThan(rankedAt, reportAt) || laterThan(rankedAt, retrievedAt))
+  )
+    return { ...report, status: 'deferred', reason: 'RANKING_TIME_UNCONFIRMED' };
+  if (rankings.status === 'error' || rankings.data.length > source.count)
     return { ...report, status: 'deferred', reason: rankings.error ?? 'RANKINGS_UNAVAILABLE' };
-  report.rankedAt = validTime(rankings.source.rankedAt) ? rankings.source.rankedAt : null;
+  report.rankedAt = rankedAt;
   report.rankingOmissions = rankings.omissions;
-  const ranked: { rank: number; symbol: string }[] = [];
+  const ranked: { rank: number; symbol: string; tradingAmountUSD: string | null }[] = [];
   const seen = new Set<string>();
   const duplicates = new Set<string>();
-  for (const { rank, symbol } of rankings.data) {
+  for (const { rank, symbol, currency, tradingAmount } of rankings.data) {
     if (
       typeof rank !== 'number' ||
       !Number.isSafeInteger(rank) ||
@@ -323,22 +346,28 @@ export function rankedListings(
       !symbolPattern.test(symbol)
     )
       return { ...report, status: 'deferred', reason: 'INVALID_RANKING' };
-    if (rank > 20) {
+    if (rank > source.count) {
       report.rankingOmissions.push({ reason: 'rank_outside_requested_range', rank });
       continue;
     }
-    ranked.push({ rank, symbol });
+    ranked.push({
+      rank,
+      symbol,
+      tradingAmountUSD:
+        currency === 'USD' && nonnegativeDecimal(tradingAmount) ? tradingAmount : null,
+    });
     const key = symbol.toUpperCase();
     if (seen.has(key)) duplicates.add(key);
     seen.add(key);
   }
   report.rankingUsableCount = ranked.length;
-  for (const { rank, symbol } of ranked) {
+  for (const row of ranked) {
+    const { rank, symbol } = row;
     if (duplicates.has(symbol.toUpperCase())) {
       report.held.push({ rank, symbol, reason: 'DUPLICATE_SYMBOL' });
       continue;
     }
-    const result = read('stock', symbol);
+    const result = readStock(symbol);
     const stock = result.data[0];
     if (
       result.status !== 'success' ||
@@ -359,8 +388,7 @@ export function rankedListings(
       continue;
     }
     eligible.push({
-      rank,
-      symbol,
+      ...row,
       name: stock.name,
       market: stock.market,
       securityType: stock.securityType,
@@ -388,9 +416,11 @@ export function candidateReport(reportAt: string) {
     candleCoverage: [] as CandleCoverage[],
   };
   if (calendar.status !== 'open') return report;
-  const { eligible, ...ranking } = rankedListings(market, (type) =>
-    ['STOCK', 'FOREIGN_STOCK'].includes(type),
-  );
+  const {
+    eligible,
+    source: _source,
+    ...ranking
+  } = rankedListings(market, (type) => ['STOCK', 'FOREIGN_STOCK'].includes(type));
   Object.assign(report, ranking);
   if (ranking.status === 'deferred') return report;
   if (eligible.length) {
@@ -398,7 +428,7 @@ export function candidateReport(reportAt: string) {
     const symbols = eligible.map((listing) => listing.symbol).join(',');
     const through = newestWeek[newestWeek.length - 1];
     const batch = adjustedBars(symbols, through);
-    for (const listing of eligible) {
+    for (const { tradingAmountUSD: _tradingAmountUSD, ...listing } of eligible) {
       const result = evaluateBars(
         listing,
         batch,
