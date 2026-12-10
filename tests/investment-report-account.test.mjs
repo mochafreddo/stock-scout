@@ -579,7 +579,8 @@ test('many matched holdings retain their evidence and final feedback in one docu
       '판단에 필요한 주간 일봉 범위를 모두 확보하지 못해 주봉 해석에 한계가 있습니다.',
       '기존 보유 규모와 손익 노출을 고려했습니다.',
       '토스 미국 보유 종목 · ' + symbol + ' · 조회 ',
-      '토스 수정 일봉 · 1개 · 최근 2026-11-20',
+      '토스 수정 일봉 · 판단 대상 주 일봉 1/15 확보 · 미확보 2026-11-02',
+      '과거 페이지 없음 · 최근 2026-11-20',
       '토스 시세 · 10.50 USD · 원천 2026-11-27T11:30',
       'SEC 실적 일정 · 미확인 · SEC_CONTACT_UNCONFIGURED',
     ])
