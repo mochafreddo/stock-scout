@@ -139,6 +139,13 @@ export function candleBatchQuery(symbols: string | undefined, args: string[]) {
   return requested.map((symbol) => candleQuery(symbol, ['1d', ...args]));
 }
 
+const unavailableCandleSummary = {
+  returnedCount: null,
+  latestTimestamp: null,
+  latestTradeDate: null,
+  tradeDateUnavailableReason: null,
+};
+
 export async function queryCandleBatch(
   client: TossClient,
   requests: ReturnType<typeof candleBatchQuery>,
@@ -162,12 +169,7 @@ export async function queryCandleBatch(
       data.push({
         symbol: request.symbol,
         status: 'not_queried',
-        summary: {
-          returnedCount: null,
-          latestTimestamp: null,
-          latestTradeDate: null,
-          tradeDateUnavailableReason: null,
-        },
+        summary: { ...unavailableCandleSummary },
         data: [],
         source: rowSource,
         retrievedAt: new Date().toISOString(),
@@ -201,12 +203,7 @@ export async function queryCandleBatch(
       data.push({
         symbol: request.symbol,
         status: 'error',
-        summary: {
-          returnedCount: null,
-          latestTimestamp: null,
-          latestTradeDate: null,
-          tradeDateUnavailableReason: null,
-        },
+        summary: { ...unavailableCandleSummary },
         data: [],
         source: rowSource,
         retrievedAt: new Date().toISOString(),

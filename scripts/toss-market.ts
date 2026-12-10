@@ -19,14 +19,15 @@ export function marketQuery(
     if (args.length) throw new TossError('INPUT_INVALID');
     return { query, source: { symbol }, parse: orderbookResult };
   }
-  const count = args[0] ?? '50';
-  if (args.length > 1 || !/^(?:[1-9]|[1-4]\d|50)$/.test(count))
+  const rawCount = args[0] ?? '50';
+  if (args.length > 1 || !/^(?:[1-9]|[1-4]\d|50)$/.test(rawCount))
     throw new TossError('INPUT_INVALID');
-  query.set('count', count);
+  query.set('count', rawCount);
+  const count = Number(rawCount);
   return {
     query,
-    source: { symbol, count: Number(count), scope: 'provider_current_day_recent_trades' },
-    parse: (value: unknown) => tradesResult(value, Number(count)),
+    source: { symbol, count, scope: 'provider_current_day_recent_trades' },
+    parse: (value: unknown) => tradesResult(value, count),
   };
 }
 

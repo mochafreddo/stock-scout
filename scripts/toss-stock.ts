@@ -1,5 +1,5 @@
 import { type TossClient, TossError } from './toss-client.ts';
-import { currencyPattern, decimal, record, symbolPattern } from './toss-values.ts';
+import { currencyPattern, decimal, nonblankText, record, symbolPattern } from './toss-values.ts';
 
 export const securityTypes = new Set([
   'STOCK',
@@ -41,7 +41,7 @@ function stockChoice(row: Record<string, unknown>, symbol: string): StockChoice 
     symbol,
     market: row.market,
     isinCode: row.isinCode || null,
-    name: typeof row.name === 'string' && row.name.trim() ? row.name : null,
+    name: nonblankText(row.name) ? row.name : null,
   };
 }
 

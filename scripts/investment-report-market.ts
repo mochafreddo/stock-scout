@@ -21,26 +21,19 @@ type Result = ReturnType<typeof market>;
 function dailyBars(
   listing: Pick<Listing, 'symbol' | 'market' | 'isinCode'>,
   batch: Result | undefined,
-  calendar: Calendar,
+  dates: readonly string[],
+  days: Calendar['days'],
   through?: string,
 ) {
-  const dates = calendar.weeks.flat();
   if (!through || !batch)
     return {
       bars: [],
       barsRetrievedAt: null,
-      missingDates: dates,
+      missingDates: [...dates],
       barGaps: ['WEEKLY_SCHEDULE_UNCONFIRMED'],
     };
 
-  const evidence = dailyBarEvidence(
-    listing,
-    batch,
-    through,
-    dates,
-    calendar.days,
-    'CANDLES_UNAVAILABLE',
-  );
+  const evidence = dailyBarEvidence(listing, batch, through, dates, days, 'CANDLES_UNAVAILABLE');
   const barExclusions: { date: string; reason: string }[] = [...evidence.excluded].map(
     ([date, reason]) => ({ date, reason }),
   );
@@ -159,6 +152,7 @@ export async function collectMarketEvidence(
       });
   }
   const account = { ...coverage, holdings, deferred };
+  const dates = weeks.flat();
   const through = calendar.status === 'open' ? weeks.at(-1)?.at(-1) : undefined;
   function collectBatch(group: typeof listings) {
     const symbols = group.map((l) => l.symbol).join(',');
@@ -206,7 +200,7 @@ export async function collectMarketEvidence(
       return {
         ...listing,
         identityRetrievedAt: stocks.get(listing.symbol)?.retrievedAt,
-        ...dailyBars(listing, batch, calendar, through),
+        ...dailyBars(listing, batch, dates, days, through),
         quote: observed,
         quoteGap: observed ? null : (prices.error ?? 'QUOTE_UNCONFIRMED'),
       };

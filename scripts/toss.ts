@@ -183,7 +183,14 @@ try {
     );
     process.exit(0);
   }
-  function read(query: URLSearchParams) {
+  function read({
+    query,
+    source: requestSource,
+  }: {
+    query: URLSearchParams;
+    source?: Record<string, unknown>;
+  }) {
+    Object.assign(source, requestSource);
     return openClient().get(`${source.endpoint}?${query}`);
   }
   async function lookup() {
@@ -212,8 +219,7 @@ try {
     }
     if (command === 'sessions' || command === 'constraints') {
       const request = sessionQuery(command, symbols, rest);
-      Object.assign(source, request.source);
-      return request.parse(await read(request.query));
+      return request.parse(await read(request));
     }
     if (command === 'candles-batch') {
       const requests = candleBatchQuery(symbols, rest);
@@ -230,24 +236,22 @@ try {
     }
     if (command === 'orderbook' || command === 'trades') {
       const request = marketQuery(command, symbols, rest);
-      Object.assign(source, request.source);
-      return request.parse(await read(request.query));
+      return request.parse(await read(request));
     }
     if (command === 'rankings' || command === 'tradable') {
       const request = discoveryQuery(command, symbols, rest);
-      Object.assign(source, request.source);
-      const result = request.parse(await read(request.query));
+      const result = request.parse(await read(request));
       if ('source' in result) Object.assign(source, result.source);
       return result;
     }
     if (command === 'stock') {
       const request = stockQuery(symbols, rest);
-      return stockResult(await read(request.query), request.symbol, request.market, request.isin);
+      return stockResult(await read(request), request.symbol, request.market, request.isin);
     }
     if (command === 'prices') {
       const request = priceQuery(symbols, rest);
       return {
-        ...priceResult(await read(request.query), request),
+        ...priceResult(await read(request), request),
         staleAfterSeconds: request.staleAfterSeconds,
       };
     }

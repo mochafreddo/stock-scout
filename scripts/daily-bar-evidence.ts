@@ -25,7 +25,7 @@ export function dailyBarEvidence(
   listing: { symbol: string; market: string; isinCode: string | null },
   batch: { source: Row; data: Row[]; retrievedAt: string | null; error: string | null },
   through: string,
-  dates: string[],
+  dates: readonly string[],
   sessions: ReadonlyMap<string, { endTime: string } | null | undefined>,
   unavailable: string,
 ) {
@@ -98,9 +98,8 @@ export function dailyBarEvidence(
   } catch {
     return unavailableEvidence('INVALID_BAR');
   }
-  const discarded = new Set(
-    parsed.omissions.filter(({ reason }) => reason === 'invalid_item').map(({ index }) => index),
-  );
+  const invalidItems = parsed.omissions.filter(({ reason }) => reason === 'invalid_item');
+  const discarded = new Set(invalidItems.map(({ index }) => index));
   const required = new Set(dates);
   let parsedIndex = 0;
   for (const [index, row] of data.entries()) {
@@ -140,9 +139,6 @@ export function dailyBarEvidence(
         : page.nextBefore === undefined
           ? ('unknown' as const)
           : ('yes' as const),
-    omissions: [
-      ...omissions,
-      ...parsed.omissions.filter(({ reason }) => reason === 'invalid_item'),
-    ],
+    omissions: [...omissions, ...invalidItems],
   };
 }
