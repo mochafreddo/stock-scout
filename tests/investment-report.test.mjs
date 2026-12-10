@@ -526,6 +526,21 @@ test('a daily-bar gap in another listing does not support the opinion', (t) => {
   assert.match(out.events.at(-1).body.text, /MODEL_RESPONSE_INVALID/);
 });
 
+test('program feedback can cite multiple listings when one cited listing has a daily-bar gap', (t) => {
+  const out = openReport(
+    t,
+    { opinions: [], feedback: { text: ['bars_limited'], refs: ['S1.bars', 'S2.bars'] } },
+    { TEST_SYMBOL_COUNT: '2', TEST_TAMPER: 'one-listing-gap' },
+  );
+  const market = JSON.parse(out.events.find(({ kind }) => kind === 'model').body.input);
+  assert.deepEqual(
+    market.listings.map(({ missingDates }) => missingDates),
+    [[], ['2026-11-17']],
+  );
+  assert.equal(out.code, 0, out.stdout);
+  assert.match(out.events.at(-1).body.text, /프로그램 사용 피드백\n판단에 필요한 주간 일봉 범위를/);
+});
+
 test('an entirely closed week leaves the required daily-bar scope unestablished', (t) => {
   const out = openReport(
     t,

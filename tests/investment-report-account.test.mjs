@@ -368,9 +368,10 @@ test('partial holdings keep the verified holding when rankings and USD buying po
       power: { currency: 'KRW', cashBuyingPower: '99871' },
       rankings: null,
     },
-    { text: ['bars_limited'], refs: ['OUT.bars'] },
+    { text: ['bars_limited', 'holdings_limited'], refs: ['OUT.bars', 'holdings'] },
   );
   assert.equal(result.status, 0, result.stdout);
+  assert.match(text, /보유 자료 누락으로 개인화된 판단 범위가 제한됩니다/);
   assert.deepEqual(
     model.listings.map((l) => l.symbol),
     ['OUT', 'SKIPPED'],
@@ -442,6 +443,29 @@ for (const [symbol, action] of [
     assert.match(text, /MODEL_RESPONSE_INVALID/);
   });
 }
+
+test('complete holdings support a limitation only when a holding was deferred', async (t) => {
+  const limitation = { text: ['holdings_limited'], refs: ['holdings'] };
+  const complete = await report(t, [], {}, limitation);
+  assert.equal(complete.model.account.holdingsStatus, 'complete');
+  assert.deepEqual(complete.model.account.deferred, []);
+  assert.equal(complete.result.status, 2, complete.result.stdout);
+  assert.match(complete.text, /MODEL_RESPONSE_INVALID/);
+
+  const withDeferred = await report(
+    t,
+    [],
+    { holdings: { ...summary, items: [holding('OUT'), holding('DUAL')] } },
+    limitation,
+  );
+  assert.equal(withDeferred.model.account.holdingsStatus, 'complete');
+  assert.deepEqual(
+    withDeferred.model.account.deferred.map(({ symbol }) => symbol),
+    ['DUAL'],
+  );
+  assert.equal(withDeferred.result.status, 0, withDeferred.result.stdout);
+  assert.match(withDeferred.text, /보유 자료 누락으로 개인화된 판단 범위가 제한됩니다/);
+});
 
 test('an unavailable account source cannot support a positive claim in model feedback', async (t) => {
   const { text, result } = await report(

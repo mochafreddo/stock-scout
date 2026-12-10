@@ -22,7 +22,7 @@ const observations = {
   bars_limited: [
     'bars',
     '판단에 필요한 주간 일봉 범위를 모두 확보하지 못해 주봉 해석에 한계가 있습니다.',
-    null,
+    'limited',
   ],
   quote_supports: ['quote', '최근 시세가 주봉 판단을 뒷받침합니다.', true],
   quote_diverges: ['quote', '최근 시세와 주봉 방향이 엇갈립니다.', true],
@@ -35,35 +35,25 @@ const observations = {
   cash_limits: ['buyingPower', '현금 매수 여력이 추가 투자를 제한합니다.', true],
   cash_supports: ['buyingPower', '현금 매수 여력을 매수 검토에 반영했습니다.', true],
   cash_unknown: ['buyingPower', '현금 매수 여력을 확인하지 못했습니다.', false],
-  holdings_limited: ['holdings', '보유 자료 누락으로 개인화된 판단 범위가 제한됩니다.', null],
+  holdings_limited: ['holdings', '보유 자료 누락으로 개인화된 판단 범위가 제한됩니다.', 'limited'],
   identity_limited: ['identity', '확인한 상장 정보만으로는 투자 판단이 어렵습니다.', true],
   session_scope: ['calendar', '확인한 미국 거래일과 정규장을 기준으로 검토했습니다.', true],
 } as const;
 
-function explanation(
-  input: unknown,
-  cited: string[],
-  market: MarketEvidence,
-  refs: ReturnType<typeof references>,
-) {
+function explanation(input: unknown, cited: string[], refs: ReturnType<typeof references>) {
   if (!Array.isArray(input) || !input.length || new Set(input).size !== input.length) return;
   const lines: string[] = [];
   for (const key of input) {
     if (typeof key !== 'string' || !Object.hasOwn(observations, key)) return;
-    const [kind, text, requiredAvailability] = observations[key as keyof typeof observations];
+    const [kind, text, condition] = observations[key as keyof typeof observations];
     if (
       !cited.some(
         (ref) =>
           (ref === kind || ref.endsWith('.' + kind)) &&
-          (requiredAvailability === null || refs[ref].available === requiredAvailability) &&
-          (key !== 'bars_limited' || refs[ref].hasBarCoverageGap),
+          (condition === 'limited'
+            ? refs[ref].coverageLimited
+            : condition === null || refs[ref].available === condition),
       )
-    )
-      return;
-    if (
-      key === 'holdings_limited' &&
-      market.account.holdingsStatus === 'complete' &&
-      !market.account.deferred.length
     )
       return;
     lines.push(text);
@@ -72,8 +62,7 @@ function explanation(
 }
 
 function references(market: MarketEvidence) {
-  const refs: Record<string, { text: string; available: boolean; hasBarCoverageGap?: boolean }> =
-    {};
+  const refs: Record<string, { text: string; available: boolean; coverageLimited?: boolean }> = {};
   function add(key: string, text: string, available = true) {
     refs[key] = { text, available };
   }
@@ -95,11 +84,11 @@ function references(market: MarketEvidence) {
         : account.holdings.length || account.deferred.length
           ? '미국 보유 조회 완료'
           : '미국 보유 종목 없음';
-  add(
-    'holdings',
-    '토스 기본 계좌 · ' + holdingsText + ' · 조회 ' + (account.holdingsRetrievedAt ?? '미확인'),
-    account.holdingsStatus !== 'unavailable',
-  );
+  refs.holdings = {
+    text: `토스 기본 계좌 · ${holdingsText} · 조회 ${account.holdingsRetrievedAt ?? '미확인'}`,
+    available: account.holdingsStatus !== 'unavailable',
+    coverageLimited: account.holdingsStatus !== 'complete' || account.deferred.length > 0,
+  };
   add(
     'buyingPower',
     '토스 USD 매수 가능 금액 ' +
@@ -121,7 +110,7 @@ function references(market: MarketEvidence) {
     refs[l.symbol + '.bars'] = {
       text: `토스 수정 일봉 · ${l.bars.length}개 · 최근 ${l.bars.at(-1)?.timestamp ?? '미확인'} · 조회 ${l.barsRetrievedAt ?? '미확인'}`,
       available: !!l.bars.length,
-      hasBarCoverageGap:
+      coverageLimited:
         l.missingDates.length > 0 || l.barGaps.includes('WEEKLY_SCHEDULE_UNCONFIRMED'),
     };
     const quote = l.quote;
@@ -206,7 +195,7 @@ function render(value: unknown, market: MarketEvidence) {
         !cited.some((k) => /\.(bars|quote|earnings)$/.test(k) && refs[k].available))
     )
       return;
-    const reason = explanation(op.reason, cited, market, refs);
+    const reason = explanation(op.reason, cited, refs);
     if (!reason) return;
     seen.add(op.symbol);
     lines.push('', op.symbol + ' · ' + actions[action], reason, ...cited.map((k) => refs[k].text));
@@ -238,7 +227,7 @@ function render(value: unknown, market: MarketEvidence) {
   for (const [reason, symbols] of gaps) lines.push(`자료 한계 · ${reason} · ${symbols.join(', ')}`);
   const feedback = checkedRefs(value.feedback.refs);
   if (!feedback) return;
-  const feedbackText = explanation(value.feedback.text, feedback, market, refs);
+  const feedbackText = explanation(value.feedback.text, feedback, refs);
   if (!feedbackText) return;
   lines.push(
     '',
@@ -276,7 +265,7 @@ async function requestAssessment(
       store: false,
       instructions:
         instructions +
-        '\nreason과 feedback.text에는 아래 코드 중 하나 이상을 배열로 선택하고 대응하는 자료를 refs에 인용하세요. 코드별 자료, 의미, 자료 확보 조건(true=확인, false=미확인, null=어느 쪽이든): ' +
+        '\nreason과 feedback.text에는 아래 코드 중 하나 이상을 배열로 선택하고 대응하는 자료를 refs에 인용하세요. 코드별 자료, 의미, 자료 확보 조건(true=확인, false=미확인, limited=확보 범위 제한, null=어느 쪽이든): ' +
         JSON.stringify(observations),
       input: JSON.stringify(market),
       text: { format: { type: 'json_object' } },
