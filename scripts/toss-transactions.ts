@@ -1,7 +1,7 @@
 import { accountPage, accountPageQuery } from './toss-account-pagination.ts';
 import { TossError } from './toss-client.ts';
 import { validDate } from './toss-sessions.ts';
-import { decimal, items, record, validTime } from './toss-values.ts';
+import { decimal, items, nonblankText, record, validTime } from './toss-values.ts';
 
 const types = new Set([
   'BUY',
@@ -62,11 +62,11 @@ export function transactionResult(
     if (!record(row)) return;
     const output: Record<string, unknown> = {};
     for (const key of ['transactionType', 'marketCountry', 'currency']) {
-      if (typeof row[key] !== 'string' || !row[key].trim()) return;
+      if (!nonblankText(row[key])) return;
       output[key] = row[key];
     }
     for (const key of ['symbol', 'assetClass', 'isinCode']) {
-      if (row[key] !== null && (typeof row[key] !== 'string' || !row[key].trim())) return;
+      if (row[key] !== null && !nonblankText(row[key])) return;
       output[key] = row[key];
     }
     for (const key of [

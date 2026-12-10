@@ -1,6 +1,7 @@
-import { priceAge } from '../scripts/toss-prices.ts';
+import { priceAge, priceClassification } from '../scripts/toss-prices.ts';
 import {
   currencyPattern,
+  nonblankText,
   nonnegativeDecimal,
   record,
   symbolPattern,
@@ -9,7 +10,7 @@ import {
 import { readJsonInput, requireInput } from './consumer-input.mjs';
 
 const [asOf, ...extra] = process.argv.slice(2);
-if (!asOf || !validTime(asOf) || extra.length)
+if (!validTime(asOf) || extra.length)
   throw new TypeError('Usage: node examples/price-consumer.mjs REPORT_TIMESTAMP < prices.json');
 const query = readJsonInput();
 requireInput(
@@ -24,9 +25,7 @@ requireInput(
       ? query.omissions.length === 0
       : query.data.length > 0 &&
         query.omissions.length > 0 &&
-        query.omissions.every(
-          (item) => record(item) && typeof item.reason === 'string' && item.reason.trim(),
-        )),
+        query.omissions.every((item) => record(item) && nonblankText(item.reason))),
   'Expected a usable prices CLI response',
 );
 const prices = query.data.map((row) => {
@@ -50,12 +49,7 @@ const prices = query.data.map((row) => {
   return {
     ...row,
     priceAge: age,
-    classification:
-      age.exceedsThreshold === null
-        ? 'timestamp_unknown'
-        : age.exceedsThreshold
-          ? 'reference_price'
-          : 'within_threshold',
+    classification: priceClassification(age.exceedsThreshold),
   };
 });
 process.stdout.write(`${JSON.stringify({ query, report: { asOf, prices } })}\n`);

@@ -1,8 +1,10 @@
+import { candleBatchStatus } from '../scripts/toss-candles.ts';
 import { usMarkets } from '../scripts/toss-stock.ts';
 import {
   compareNonnegativeDecimals,
   decimal,
   laterThan,
+  nonblankText,
   record,
   symbolPattern,
   validTime,
@@ -107,12 +109,10 @@ if (batch && !emptyError) {
     states.every((status) => ['success', 'partial', 'error', 'not_queried'].includes(status)),
     'daily candle batch row status required',
   );
-  const expected = states.every((status) => status === 'success')
-    ? 'success'
-    : states.some((status) => status === 'success' || status === 'partial')
-      ? 'partial'
-      : 'error';
-  requireInput(output.status === expected, 'daily candle batch status must match its rows');
+  requireInput(
+    output.status === candleBatchStatus(states),
+    'daily candle batch status must match its rows',
+  );
 }
 const data = rows.map((row) => {
   if (row.status === 'error') assertSafeError(row.error);
@@ -122,7 +122,7 @@ const data = rows.map((row) => {
       'candle row must not have an error unless it failed',
     );
   if (row.status === 'not_queried')
-    requireInput(typeof row.reason === 'string' && row.reason.trim(), 'batch stop reason required');
+    requireInput(nonblankText(row.reason), 'batch stop reason required');
   if (row.status === 'error' || row.status === 'not_queried')
     requireInput(
       Array.isArray(row.data) && row.data.length === 0,
@@ -146,10 +146,7 @@ const data = rows.map((row) => {
     usMarkets.has(row.source.market) && row.source.dateTimeZone === 'America/New_York';
   requireInput(Array.isArray(row.data), 'CLI data must be an array');
   const bars = row.data.map((bar) => {
-    requireInput(
-      record(bar) && typeof bar.currency === 'string' && bar.currency.trim(),
-      'currency must be a nonempty string',
-    );
+    requireInput(record(bar) && nonblankText(bar.currency), 'currency must be a nonempty string');
     requireInput(decimal(bar.closePrice), 'closePrice must be a decimal string');
     requireInput(decimal(bar.volume), 'volume must be a decimal string');
     requireInput(Number(bar.closePrice) >= 0, 'closePrice must be nonnegative');

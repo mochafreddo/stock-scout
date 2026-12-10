@@ -4,6 +4,7 @@ import { validDate } from './toss-sessions.ts';
 import {
   decimal,
   items,
+  nonblankText,
   nonnegativeDecimal,
   record,
   symbolPattern,
@@ -60,7 +61,6 @@ function fields(
   }
   return result;
 }
-const text = (value: unknown) => typeof value === 'string' && value.trim().length > 0;
 const nullableDecimal = (value: unknown) => value === null || decimal(value);
 const conditionalDecimal = (value: unknown) => decimal(value, Number.POSITIVE_INFINITY);
 const nullableConditionalDecimal = (value: unknown) => value === null || conditionalDecimal(value);
@@ -68,12 +68,12 @@ const nullableTime = (value: unknown) => value === null || validTime(value);
 function condition(value: unknown) {
   return fields(
     value,
-    { type: text, status: text, orderSide: text },
+    { type: nonblankText, status: nonblankText, orderSide: nonblankText },
     {
       triggerPrice: nullableConditionalDecimal,
       targetProfitRate: nullableConditionalDecimal,
       orderPrice: nullableConditionalDecimal,
-      triggeredOrderId: (v) => v === null || text(v),
+      triggeredOrderId: (v) => v === null || nonblankText(v),
     },
   );
 }
@@ -83,13 +83,13 @@ function parseOrder(value: unknown, conditional: boolean) {
     const result = fields(
       value,
       {
-        conditionalOrderId: text,
-        type: text,
-        status: text,
-        symbol: text,
-        market: text,
+        conditionalOrderId: nonblankText,
+        type: nonblankText,
+        status: nonblankText,
+        symbol: nonblankText,
+        market: nonblankText,
         quantity: conditionalDecimal,
-        orderType: text,
+        orderType: nonblankText,
         createdAt: validTime,
       },
       { expireDate: validDate },
@@ -111,14 +111,14 @@ function parseOrder(value: unknown, conditional: boolean) {
     ...fields(
       value,
       {
-        orderId: text,
-        symbol: text,
-        side: text,
-        orderType: text,
-        timeInForce: text,
-        status: text,
+        orderId: nonblankText,
+        symbol: nonblankText,
+        side: nonblankText,
+        orderType: nonblankText,
+        timeInForce: nonblankText,
+        status: nonblankText,
         quantity: nonnegativeDecimal,
-        currency: text,
+        currency: nonblankText,
         orderedAt: validTime,
       },
       { price: nullableDecimal, orderAmount: nullableDecimal, canceledAt: nullableTime },

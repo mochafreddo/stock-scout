@@ -9,7 +9,7 @@ import {
 } from './candidate-report.ts';
 import { dailyBarEvidence } from './daily-bar-evidence.ts';
 import { collectAccount } from './investment-report-account.ts';
-import { matchesPriceQuery, priceAge, priceQuery } from './toss-prices.ts';
+import { matchesPriceQuery, priceAge, priceClassification, priceQuery } from './toss-prices.ts';
 import { usDate } from './toss-sessions.ts';
 import { securityTypes, usMarkets } from './toss-stock.ts';
 import { laterThan, record, validTime } from './toss-values.ts';
@@ -196,12 +196,7 @@ export async function collectMarketEvidence(
           ...(timestamp !== undefined ? { timestamp } : {}),
           priceAge: row.priceAge,
           reportAge,
-          classification:
-            reportAge.exceedsThreshold === null
-              ? 'timestamp_unknown'
-              : reportAge.exceedsThreshold
-                ? 'reference_price'
-                : 'within_threshold',
+          classification: priceClassification(reportAge.exceedsThreshold),
           session: 'unknown',
           retrievedAt: quoteTime,
           retrievedBeforeOpen: opening ? laterThan(opening, quoteTime) : null,

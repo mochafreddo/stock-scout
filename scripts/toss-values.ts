@@ -3,6 +3,10 @@ import { TossError } from './toss-client.ts';
 export const currencyPattern = /^[A-Z]{3}$/;
 export const symbolPattern = /^[A-Za-z0-9.-]+$/;
 
+export function nonblankText(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
 export function wholeSecondMillis(value: string) {
   return Date.parse(value.replace(/\.\d+/, ''));
 }

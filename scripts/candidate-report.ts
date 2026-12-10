@@ -3,12 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { adjustedBarOptions, dailyBarEvidence } from './daily-bar-evidence.ts';
 import { matchesRankingSource, rankingsEndpoint } from './toss-discovery.ts';
-import {
-  matchesSessionQuery,
-  usDate as newYork,
-  parseSessionInterval,
-  validDate,
-} from './toss-sessions.ts';
+import { matchesSessionQuery, parseSessionInterval, usDate, validDate } from './toss-sessions.ts';
 import { isinPattern, matchesStockQuery, stockQuery, usMarkets } from './toss-stock.ts';
 import {
   compareNonnegativeDecimals,
@@ -18,8 +13,6 @@ import {
   symbolPattern,
   validTime,
 } from './toss-values.ts';
-
-export { newYork };
 
 type Row = Record<string, unknown>;
 type MarketResult = {
@@ -37,15 +30,15 @@ function unavailable(error: string): MarketResult {
 }
 
 export function marketWithin(remainingMs: number, ...args: string[]): MarketResult {
-  // Let the CLI finish its 60s / 120s budget and release shared locks before the outer timeout.
-  if (remainingMs < (args[0] === 'candles-batch' ? 130_000 : 70_000))
-    return unavailable(budgetExhausted);
+  const maxCliTimeoutMs = 130_000;
+  const minimumWithLockCleanupMs = args[0] === 'candles-batch' ? maxCliTimeoutMs : 70_000;
+  if (remainingMs < minimumWithLockCleanupMs) return unavailable(budgetExhausted);
   const script =
     process.env.STOCK_SCOUT_MARKET_CLI ?? fileURLToPath(new URL('./toss.ts', import.meta.url));
   const result = spawnSync(process.execPath, [script, ...args], {
     encoding: 'utf8',
     maxBuffer: 4 * 1024 * 1024,
-    timeout: Math.min(130_000, remainingMs),
+    timeout: Math.min(maxCliTimeoutMs, remainingMs),
     killSignal: 'SIGKILL',
   });
   try {
@@ -105,7 +98,7 @@ export function marketWithin(remainingMs: number, ...args: string[]): MarketResu
       result.error &&
         'code' in result.error &&
         result.error.code === 'ETIMEDOUT' &&
-        remainingMs <= 130_000
+        remainingMs <= maxCliTimeoutMs
         ? budgetExhausted
         : 'CLI_RESULT_UNAVAILABLE',
     );
@@ -225,7 +218,7 @@ function evaluateBars(
 }
 
 export function reportCalendar(reportAt: string, read = market) {
-  const tradeDate = newYork.format(new Date(reportAt));
+  const tradeDate = usDate.format(new Date(reportAt));
   const days = new Map<string, ReturnType<typeof session>>();
   const response = read('sessions', tradeDate);
   const calendar = response.data[0];

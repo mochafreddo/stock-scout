@@ -126,3 +126,8 @@ export function priceAge(
     exceedsThreshold: laterThan(retrievedAt, timestamp, thresholdSeconds),
   };
 }
+
+export function priceClassification(exceedsThreshold: boolean | null) {
+  if (exceedsThreshold === null) return 'timestamp_unknown';
+  return exceedsThreshold ? 'reference_price' : 'within_threshold';
+}

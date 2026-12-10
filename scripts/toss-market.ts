@@ -1,5 +1,12 @@
 import { TossError } from './toss-client.ts';
-import { items, nonnegativeDecimal, record, symbolPattern, validTime } from './toss-values.ts';
+import {
+  items,
+  nonblankText,
+  nonnegativeDecimal,
+  record,
+  symbolPattern,
+  validTime,
+} from './toss-values.ts';
 
 export function marketQuery(
   command: 'orderbook' | 'trades',
@@ -23,9 +30,6 @@ export function marketQuery(
   };
 }
 
-function currency(value: unknown): value is string {
-  return typeof value === 'string' && value.trim().length > 0;
-}
 function level(row: Record<string, unknown>) {
   if (!nonnegativeDecimal(row.price) || !nonnegativeDecimal(row.volume)) return;
   return { price: row.price, volume: row.volume };
@@ -33,7 +37,7 @@ function level(row: Record<string, unknown>) {
 function orderbookResult(value: unknown) {
   if (
     !record(value) ||
-    !currency(value.currency) ||
+    !nonblankText(value.currency) ||
     !Array.isArray(value.asks) ||
     !Array.isArray(value.bids)
   )
@@ -73,7 +77,7 @@ function tradesResult(value: unknown, count: number) {
   return items(value, (row) => {
     if (!record(row)) return;
     const item = level(row);
-    if (!item || !currency(row.currency) || !validTime(row.timestamp)) return;
+    if (!item || !nonblankText(row.currency) || !validTime(row.timestamp)) return;
     return { ...item, timestamp: row.timestamp, currency: row.currency };
   });
 }

@@ -10,7 +10,7 @@ import {
   matchesStockQuery,
   stockQuery,
 } from './toss-stock.ts';
-import { record, symbolPattern, validTime } from './toss-values.ts';
+import { nonblankText, record, symbolPattern, validTime } from './toss-values.ts';
 
 const symbol = { type: 'string', pattern: symbolPattern.source, not: { pattern: '^-' } };
 const date = { type: 'string', format: 'date' };
@@ -215,10 +215,7 @@ export function matchesListingChoices(choices: unknown, args: string[]) {
       !symbolPattern.test(choice.symbol) ||
       typeof choice.market !== 'string' ||
       !marketPattern.test(choice.market) ||
-      !(
-        choice.name === null ||
-        (typeof choice.name === 'string' && choice.name.trim().length > 0)
-      ) ||
+      !(choice.name === null || nonblankText(choice.name)) ||
       !(
         choice.isinCode === null ||
         (typeof choice.isinCode === 'string' && isinPattern.test(choice.isinCode))

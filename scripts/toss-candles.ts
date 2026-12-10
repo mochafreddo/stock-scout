@@ -5,6 +5,7 @@ import {
   compareNonnegativeDecimals,
   items,
   laterThan,
+  nonblankText,
   nonnegativeDecimal,
   record,
   symbolPattern,
@@ -214,16 +215,18 @@ export async function queryCandleBatch(
       reportDiagnostic(detail.code);
     }
   }
-  const usable = data.some((row) => row.status === 'success' || row.status === 'partial');
   return {
     data,
     omissions: [],
-    status: data.every((row) => row.status === 'success')
-      ? 'success'
-      : usable
-        ? 'partial'
-        : 'error',
+    status: candleBatchStatus(data.map((row) => row.status)),
   };
+}
+
+export function candleBatchStatus(states: readonly unknown[]) {
+  if (states.every((status) => status === 'success')) return 'success';
+  return states.some((status) => status === 'success' || status === 'partial')
+    ? 'partial'
+    : 'error';
 }
 
 export async function queryCandlePage(client: TossClient, request: ReturnType<typeof candleQuery>) {
@@ -258,8 +261,7 @@ export function candleResult(value: unknown, { query, date }: ReturnType<typeof 
       compareNonnegativeDecimals(row.openPrice, row.highPrice) > 0 ||
       compareNonnegativeDecimals(row.closePrice, row.lowPrice) < 0 ||
       compareNonnegativeDecimals(row.closePrice, row.highPrice) > 0 ||
-      typeof row.currency !== 'string' ||
-      !row.currency.trim()
+      !nonblankText(row.currency)
     )
       return;
     return {

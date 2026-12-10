@@ -4,6 +4,7 @@ import { transactionQuery, transactionResult } from './toss-transactions.ts';
 import {
   currencyPattern,
   decimal,
+  nonblankText,
   nonnegativeDecimal,
   record,
   symbolPattern,
@@ -93,9 +94,7 @@ function holdingsResult(value: unknown, symbol?: string) {
       typeof row.symbol !== 'string' ||
       !symbolPattern.test(row.symbol) ||
       (symbol !== undefined && row.symbol !== symbol) ||
-      !['name', 'marketCountry', 'currency'].every(
-        (key) => typeof row[key] === 'string' && row[key].trim().length > 0,
-      ) ||
+      !['name', 'marketCountry', 'currency'].every((key) => nonblankText(row[key])) ||
       !decimal(row.quantity) ||
       !nonnegativeDecimal(row.lastPrice) ||
       !nonnegativeDecimal(row.averagePurchasePrice)
