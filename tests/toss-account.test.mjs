@@ -121,6 +121,32 @@ test('one account snapshot pins both the account and scopes until the next colle
   assert.match(next.stdout, /ACCOUNT_SCOPE_DENIED/);
 });
 
+for (const validHoldings of [true, false]) {
+  test(`account snapshot retains an empty holdings observation only when valid (${validHoldings})`, async (t) => {
+    const f = fixture();
+    t.after(f.close);
+    assert.equal((await selection(f, 741, ['holdings'])).status, 0);
+    const r = await runAccountCli(
+      f,
+      [accounts, holdings(validHoldings ? { ...overview, items: [] } : null)],
+      ['account-snapshot'],
+    );
+    const out = JSON.parse(r.stdout);
+    assert.equal(r.status, validHoldings ? 2 : 1, r.stdout);
+    if (validHoldings) {
+      assert.equal(out.status, 'partial');
+      assert.deepEqual(out.data[0].holdings.value, { rows: [], partial: false });
+    } else {
+      assert.equal(out.status, 'error');
+      assert.deepEqual(out.data, []);
+      assert.deepEqual(out.omissions, [
+        { field: 'holdings', reason: 'RESPONSE_INVALID' },
+        { field: 'buying-power', reason: 'ACCOUNT_SCOPE_DENIED' },
+      ]);
+    }
+  });
+}
+
 test('only financial requests receive the selected account header, including auth recovery', async () => {
   const expired = { status: 401, body: { error: { code: 'expired-token' } } };
   for (const [steps, expected] of [

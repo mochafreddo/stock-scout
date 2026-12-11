@@ -38,6 +38,7 @@ node scripts/toss.ts prices AAPL,MSFT staleAfterSeconds=300
 | `transactions FROM TO [limit=COUNT] [transactionTypes=TYPE,...] [cursor=CURSOR context=CONTEXT]` | [기간별 거래내역](#기간별-거래내역) |
 | `orders OPEN [symbol=SYMBOL] [from=DATE] [to=DATE]` 또는 `orders CLOSED [symbol=SYMBOL] [from=DATE] [to=DATE] [limit=COUNT] [cursor=CURSOR context=CONTEXT]` | [일반 주문](#일반조건-주문의-현재-상태) |
 | `conditional-orders OPEN\|CLOSED [symbol=SYMBOL] [limit=COUNT] [cursor=CURSOR context=CONTEXT]` | [조건 주문](#일반조건-주문의-현재-상태) |
+| `account-snapshot` | [미국 보유와 USD 매수 가능 금액](#기본-계좌와-보유매수-가능-금액) |
 | `holdings [SYMBOL]` | [보유](#기본-계좌와-보유매수-가능-금액) |
 | `buying-power CURRENCY` | [매수 가능 금액](#기본-계좌와-보유매수-가능-금액) |
 | `sessions DATE` | [미국 세션](#미국-세션과-거래-제약) |
@@ -230,6 +231,7 @@ stdout에는 JSON 하나를 출력하고 stderr에는 원자료·자격 증명·
 
 ```sh
 node scripts/toss.ts account-select /absolute/path/to/protected-selection.json
+node scripts/toss.ts account-snapshot
 node scripts/toss.ts holdings
 node scripts/toss.ts holdings AAPL
 node scripts/toss.ts buying-power USD
@@ -262,6 +264,12 @@ node scripts/toss.ts buying-power KRW
 출력의 `source.accountAlias`는 로컬 별칭입니다. 계좌번호·공급자 계좌 식별자·키·토큰과 미정의 응답 필드는 출력하지 않습니다. 수량·금액 등 필요한 금융자료는 보존합니다. `source.scope`는 포함 범위이며 최신성과 동일 시점 스냅샷은 미확인입니다. 공급자가 제공하지 않는 갱신 시각을 `retrievedAt`으로 채우지 않습니다. 보유·매수 가능 금액·계좌 목록 원문은 별도 파일이나 로그에 기본 저장하지 않습니다. stdout에는 금융자료가 있으므로 소비 에이전트의 대화·터미널 보관 정책과 공급자 허용을 함께 확인하세요.
 
 인증·권한·호출 제한·응답 오류와 부분 결과는 공통 계약을 따릅니다. 선택 계좌 확인과 금융 조회는 같은 인증·실행 예산을 사용하고 인증 복구·일시 오류 재시도에도 같은 계좌 헤더를 유지합니다. `--help`와 합성 검사 통과, 구현 완료나 이슈 라벨은 실제 계좌 접근·키 설정·실자료 전달의 승인이 아닙니다.
+
+보고서용 `account-snapshot`은 실행을 시작할 때 선택한 계좌와 권한으로 미국 보유 종목과 USD 현금 기반 매수 가능 금액을 차례로 조회합니다. `source.endpoint`는 `local:account-snapshot`입니다. 실행 중 계좌나 권한을 변경하면 다음 실행부터 적용됩니다.
+
+두 조회가 모두 완전하면 `success`·종료 코드 0입니다. `data[0].holdings.value`의 `rows`에는 미국 종목별 `symbol`, `name`, `quantity`, `averagePurchasePriceUSD`, `marketValueUSD`가 들어갑니다. 정상적으로 확인한 미국 보유 종목이 없으면 `rows=[]`, `partial=false`입니다. `data[0].power.value`는 USD 금액 문자열입니다. 각 조회의 `retrievedAt`은 해당 결과를 수집한 시각입니다.
+
+한 조회만 실패하거나 보유 행 일부를 확인할 수 없으면 `partial`·종료 코드 2로 사용 가능한 결과를 반환합니다. 실패한 조회에는 `value`와 `retrievedAt` 대신 `error`가 있고, 일부 행을 제외한 보유 결과에는 `value.partial=true`가 있습니다. 두 조회가 모두 실패하면 `error`·종료 코드 1, `data=[]`, `error.code=ACCOUNT_QUERY_FAILED`입니다. `omissions`의 `field`는 `holdings` 또는 `buying-power`이며, `reason`은 `ACCOUNT_SELECTION_REQUIRED`, `ACCOUNT_SCOPE_DENIED`, `RESPONSE_INVALID`, `ACCOUNT_QUERY_FAILED` 중 하나입니다. 선택 자체를 읽을 수 없으면 조회를 시작하기 전에 공통 오류를 반환합니다.
 
 ## 기간별 거래내역
 

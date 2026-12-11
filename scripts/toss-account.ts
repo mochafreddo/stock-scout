@@ -169,7 +169,7 @@ export async function accountSnapshot(client: TossClient) {
   const selected = client.selectedAccount();
   async function leg<T>(scope: 'holdings' | 'buying-power', parse: (value: unknown) => T) {
     try {
-      const query = new URLSearchParams(scope === 'buying-power' ? { currency: 'USD' } : undefined);
+      const { query } = accountQuery(scope, scope === 'buying-power' ? 'USD' : undefined, []);
       const result = await client.queryAccount(
         { scope, endpoint: '/api/v1/' + scope, query },
         (value) => ({ data: [parse(value)] }),
@@ -214,5 +214,7 @@ export async function accountSnapshot(client: TossClient) {
   if (holdings.error || holdings.value?.partial)
     omissions.push({ field: 'holdings', reason: holdings.error ?? 'RESPONSE_INVALID' });
   if (power.error) omissions.push({ field: 'buying-power', reason: power.error });
+  if (holdings.error && power.error)
+    return { status: 'error', data: [], error: { code: 'ACCOUNT_QUERY_FAILED' }, omissions };
   return { data: [{ holdings, power }], omissions };
 }

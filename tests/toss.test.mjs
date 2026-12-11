@@ -12,6 +12,7 @@ import {
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { gzipSync } from 'node:zlib';
 import {
   authState,
   closeRuns,
@@ -48,6 +49,37 @@ for (const failed of ['GET', 'POST']) {
   });
 }
 
+for (const truncated of [true, false]) {
+  test(`Toss CLI reads a ${truncated ? 'truncated 421' : 'gzip success'} without replay`, async (t) => {
+    const f = fixture();
+    t.after(f.close);
+    const methods = [];
+    const server = createServer((req, res) => {
+      methods.push(req.method);
+      req.resume();
+      if (req.method === 'POST') res.end(JSON.stringify(loopbackToken));
+      else if (truncated) {
+        res.writeHead(421, { 'content-length': '50' });
+        res.write('{', () => res.destroy());
+      } else {
+        res.writeHead(200, { 'content-encoding': 'gzip' });
+        res.end(gzipSync(JSON.stringify({ result: [price] })));
+      }
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise((resolve) => server.close(resolve)));
+    const r = await runCli(f, [], undefined, {
+      TEST_LOOPBACK_PORT: String(server.address().port),
+      TEST_REAL_CLOCK: '1',
+    });
+    assert.deepEqual(methods, ['POST', 'GET']);
+    const out = JSON.parse(r.stdout);
+    assert.equal(r.status, truncated ? 1 : 0, r.stdout);
+    if (truncated) assert.equal(out.error.code, 'UPSTREAM_ERROR');
+    else assert.equal(out.data[0].symbol, price.symbol);
+  });
+}
+
 test('Toss CLI shares a server cooldown with a peer and reserves the allowed retry', async (t) => {
   const f = fixture();
   t.after(f.close);
@@ -73,7 +105,11 @@ test('Toss CLI shares a server cooldown with a peer and reserves the allowed ret
     calls.map((call) => call.method),
     ['POST', 'GET', 'GET', 'GET'],
   );
-  assert.ok(calls[2].at - calls[1].at >= 2000000000n);
+  const gaps = calls.slice(1).map((call, i) => call.at - calls[i].at);
+  assert.ok(
+    gaps[0] >= 1000000000n && gaps[1] >= 2000000000n && gaps[2] >= 1000000000n,
+    gaps.join(', '),
+  );
 });
 
 test('Toss CLI preserves decimal prices and data time through real arguments and HTTP', async () => {

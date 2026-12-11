@@ -300,6 +300,27 @@ test('a later withdrawal supersedes only its stated period and release time', (t
   }
 });
 
+for (const sameFiling of [true, false]) {
+  test(`a withdrawal of the original date preserves its replacement (same filing: ${sameFiling})`, (t) => {
+    const denial = release.replace('will release', 'will not release') + 'on November 27, 2026.';
+    const when = '2026-12-02T14:00:00-05:00';
+    const later = '2:00 p.m. Eastern Time on December 2, 2026';
+    const change =
+      'Example Industries has rescheduled the release of its third quarter 2026 financial results from 1:00 p.m. Eastern Time on November 27, 2026 to ' +
+      later +
+      '.';
+    const notices = sameFiling
+      ? [initial, '<p>' + denial + '</p><p>' + release + 'at ' + later + '.</p>']
+      : [initial, change, denial];
+    const event = run(t, sources(notices)).report.candidates[0].earnings;
+    assert.deepEqual([event.status, event.when], ['outside', when]);
+    assert.deepEqual(
+      event.sources,
+      notices.map((_, i) => filing(i).exhibit),
+    );
+  });
+}
+
 test('a calendar date is conclusive only if its whole range is on one side; missing session keeps the verified timing', (t) => {
   const partial = run(t, sources([release + 'on November 27, 2026.'])).report.candidates[0]
     .earnings;

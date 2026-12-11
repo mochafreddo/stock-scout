@@ -21,6 +21,13 @@ import {
 import type { IncomingMessage } from 'node:http';
 import { request } from 'node:https';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
+import type { Readable, Transform } from 'node:stream';
+import {
+  createBrotliDecompress,
+  createGunzip,
+  createInflate,
+  createZstdDecompress,
+} from 'node:zlib';
 import { readBoundedUtf8 } from './read-bounded.ts';
 import { accountCursorPayload } from './toss-account-pagination.ts';
 import { classifyReadiness, validReadinessWait } from './toss-readiness.ts';
@@ -578,6 +585,33 @@ function retryableStatus(status: number) {
   return status === 429 || status >= 500;
 }
 
+const decoders = new Map<string, () => Transform>([
+  ['gzip', createGunzip],
+  ['x-gzip', createGunzip],
+  ['deflate', createInflate],
+  ['x-deflate', createInflate],
+  ['br', createBrotliDecompress],
+  ['zstd', createZstdDecompress],
+]);
+function decodedBody(incoming: IncomingMessage, encoding: string | null) {
+  if (!encoding) return incoming;
+  const encodings = encoding
+    .toLowerCase()
+    .split(',')
+    .map((value) => value.trim())
+    .reverse();
+  if (encodings.length > 5) throw new TossError('RESPONSE_INVALID');
+  const streams = [];
+  for (const name of encodings) {
+    const decoder = decoders.get(name);
+    if (!decoder) return incoming;
+    streams.push(decoder);
+  }
+  let body: Readable = incoming;
+  for (const decoder of streams) body = body.compose(decoder());
+  return body;
+}
+
 function sendOnce(
   url: URL,
   method: string,
@@ -586,7 +620,11 @@ function sendOnce(
   body?: string,
 ) {
   return new Promise<IncomingMessage>((resolve, reject) => {
-    const req = request(url, { method, headers, signal }, resolve);
+    const req = request(
+      url,
+      { method, headers: { 'accept-encoding': 'gzip, deflate, br, zstd', ...headers }, signal },
+      resolve,
+    );
     req.once('error', reject);
     req.end(body);
   });
@@ -919,7 +957,7 @@ export class TossClient {
           checkRequest();
           const chunks: Uint8Array[] = [];
           let bytes = 0;
-          for await (const chunk of incoming) {
+          for await (const chunk of decodedBody(incoming, headers.get('content-encoding'))) {
             checkRequest();
             bytes += chunk.length;
             if (bytes > 1048576) {
@@ -961,6 +999,8 @@ export class TossClient {
       } finally {
         controller.abort();
       }
+      if (receivedResponse?.status === 421 && !(error instanceof TossError))
+        return { response: receivedResponse, body: undefined, requestWall, requestShared };
       throw error instanceof TossError ? error : new TossError('NETWORK_ERROR');
     } finally {
       clearTimeout(timer);

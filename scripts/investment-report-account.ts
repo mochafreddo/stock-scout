@@ -22,12 +22,22 @@ export function collectAccount(read: typeof market) {
     snapshot.source.endpoint === 'local:account-snapshot' && snapshot.data.length === 1
       ? snapshot.data[0]
       : undefined;
+  function legError(field: string) {
+    if (
+      snapshot.source.endpoint === 'local:account-snapshot' &&
+      snapshot.error === 'ACCOUNT_QUERY_FAILED'
+    ) {
+      const omission = snapshot.omissions.find((item) => item.field === field);
+      if (omission) return safeAccountError(omission.reason);
+    }
+    return commonError;
+  }
   const holdings = data?.holdings;
   const power = data?.power;
   const rows: Holding[] = [];
   let holdingsStatus: 'complete' | 'partial' | 'unavailable' = 'unavailable';
   let holdingsRetrievedAt: string | null = null;
-  let holdingsError = commonError ?? 'RESPONSE_INVALID';
+  let holdingsError = legError('holdings') ?? 'RESPONSE_INVALID';
   if (!commonError && record(holdings)) {
     if (holdings.error !== undefined) holdingsError = safeAccountError(holdings.error);
     else if (
@@ -70,7 +80,7 @@ export function collectAccount(read: typeof market) {
     cashBuyingPowerUSD: validPower ? power.value : null,
     powerError: validPower
       ? null
-      : (commonError ??
+      : (legError('buying-power') ??
         (record(power) && power.error !== undefined
           ? safeAccountError(power.error)
           : 'RESPONSE_INVALID')),

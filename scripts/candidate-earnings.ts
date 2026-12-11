@@ -306,25 +306,26 @@ async function checkListing(
       (n.withdrawn === prior.when || n.withdrawn === prior.when.slice(0, 10))
     );
   }
-  const current = notices.filter((notice) => {
-    if (notice.withdrawn)
-      return (
-        notices.some((prior) => withdraws(notice, prior)) &&
-        !notices.some(
-          (n) => n.when && n.period === notice.period && laterThan(n.accepted, notice.accepted),
-        )
-      );
-    return !notices.some(
-      (n) =>
-        withdraws(n, notice) ||
-        (n.previous &&
-          n.previous === notice.when &&
-          n.period === notice.period &&
-          laterThan(n.accepted, notice.accepted)),
-    );
-  });
+  const current = notices.filter(
+    (notice) =>
+      !notice.withdrawn &&
+      !notices.some(
+        (n) =>
+          withdraws(n, notice) ||
+          (n.previous &&
+            n.previous === notice.when &&
+            n.period === notice.period &&
+            laterThan(n.accepted, notice.accepted)),
+      ),
+  );
+  const unresolvedWithdrawal = notices.some(
+    (n) =>
+      n.withdrawn &&
+      notices.some((prior) => withdraws(n, prior)) &&
+      !current.some((active) => active.when && active.period === n.period),
+  );
   const event = current[0];
-  if (!event?.when || current.some((n) => !n.when))
+  if (!event?.when || unresolvedWithdrawal || current.some((n) => !n.when))
     return unknown('RELEASE_TIMING_UNCONFIRMED', sources);
   if (current.some((n) => n.period !== event.period || n.when !== event.when))
     return unknown('CONFLICTING_ANNOUNCEMENTS', sources);
