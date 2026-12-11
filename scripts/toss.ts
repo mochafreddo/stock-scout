@@ -1,4 +1,4 @@
-import { accountQuery } from './toss-account.ts';
+import { accountQuery, accountSnapshot } from './toss-account.ts';
 import {
   candleBatchQuery,
   candleQuery,
@@ -54,6 +54,7 @@ const endpoints: Record<string, string> = {
   sessions: usCalendarEndpoint,
   constraints: usCalendarEndpoint,
   'account-select': 'local:account-selection',
+  'account-snapshot': 'local:account-snapshot',
   readiness: 'local:readiness',
   'order-draft': 'local:order-draft',
   'buying-power': '/api/v1/buying-power',
@@ -161,6 +162,7 @@ try {
               usage:
                 'node scripts/toss.ts conditional-orders OPEN|CLOSED [symbol=SYMBOL] [limit=COUNT] [cursor=CURSOR context=CONTEXT]',
             },
+            { name: 'account-snapshot', usage: 'node scripts/toss.ts account-snapshot' },
             { name: 'holdings', usage: 'node scripts/toss.ts holdings [SYMBOL]' },
             { name: 'buying-power', usage: 'node scripts/toss.ts buying-power CURRENCY' },
             { name: 'sessions', usage: 'node scripts/toss.ts sessions DATE' },
@@ -198,6 +200,10 @@ try {
     if (command === 'readiness') {
       if (symbols !== undefined) throw new TossError('INPUT_INVALID');
       return openClient().readiness();
+    }
+    if (command === 'account-snapshot') {
+      if (symbols !== undefined) throw new TossError('INPUT_INVALID');
+      return accountSnapshot(openClient());
     }
     if (isAccountScope(command)) {
       const request = accountQuery(command, symbols, rest);
@@ -276,7 +282,7 @@ try {
     const result = await lookup();
     const { data, omissions } = result;
     const status = 'status' in result ? result.status : omissions.length ? 'partial' : 'success';
-    if (command !== 'candles-batch') client?.check();
+    if (command !== 'candles-batch' && command !== 'account-snapshot') client?.check();
     const retrievedAt = new Date().toISOString();
     const output = serializeResult(
       {

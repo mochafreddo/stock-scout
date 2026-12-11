@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import fs, { appendFileSync, existsSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
 import { syncBuiltinESMExports } from 'node:module';
 import { mock } from 'node:test';
 import { setInterval as realInterval } from 'node:timers';
@@ -287,13 +290,12 @@ const authSteps = JSON.parse(process.env.TEST_AUTH_STEPS || '[]');
 
 const steps = JSON.parse(process.env.TEST_STEPS || '[]');
 let started = false;
-globalThis.fetch = async (url, init) => {
+async function scenario(url, init) {
   if (!started && process.env.TEST_START_DELAY)
     mock.timers.tick(Number(process.env.TEST_START_DELAY));
   started = true;
   const address = new URL(url);
   assert.equal(address.origin, 'https://openapi.tossinvest.com');
-  assert.equal(init.redirect, 'error');
   appendFileSync(
     process.env.TEST_TRACE,
     `${JSON.stringify({ path: address.pathname, query: address.search, method: init.method, at: Date.now(), nativeNs: nativeHrtime().toString(), sharedNs: process.hrtime.bigint().toString(), authorization: init.headers.authorization, account: init.headers['X-Tossinvest-Account'], body: init.body })}\n`,
@@ -446,4 +448,55 @@ globalThis.fetch = async (url, init) => {
     });
   }
   return response;
+}
+
+mock.method(https, 'request', (url, options, receive) => {
+  assert.equal(url.origin, 'https://openapi.tossinvest.com');
+  if (process.env.TEST_LOOPBACK_PORT) {
+    return http.request(
+      new URL(url.pathname + url.search, `http://127.0.0.1:${process.env.TEST_LOOPBACK_PORT}`),
+      options,
+      receive,
+    );
+  }
+  const req = new EventEmitter();
+  req.end = (body) => {
+    const onResponse = (response) => {
+      receive({
+        statusCode: response.status,
+        headers: Object.fromEntries(response.headers),
+        rawHeaders: [...response.headers].flat(),
+        async *[Symbol.asyncIterator]() {
+          const reader = response.body.getReader();
+          try {
+            for (;;) {
+              const part = await reader.read();
+              if (part.done) return;
+              yield part.value;
+            }
+          } finally {
+            void reader.cancel().catch(() => {});
+            reader.releaseLock();
+          }
+        },
+      });
+    };
+    scenario(url, { ...options, body }).then(onResponse, (err) => req.emit('error', err));
+  };
+  return req;
+});
+syncBuiltinESMExports();
+
+const nativeFetch = globalThis.fetch;
+globalThis.fetch = (url, init) => {
+  if (!process.env.TEST_LOOPBACK_PORT) return scenario(url, init);
+  const address = new URL(url);
+  assert.equal(address.origin, 'https://openapi.tossinvest.com');
+  return nativeFetch(
+    new URL(
+      address.pathname + address.search,
+      `http://127.0.0.1:${process.env.TEST_LOOPBACK_PORT}`,
+    ),
+    init,
+  );
 };

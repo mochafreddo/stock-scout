@@ -9,6 +9,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import {
@@ -20,6 +21,60 @@ import {
   runCli,
   waitForFile,
 } from './toss-cli-helper.mjs';
+
+const loopbackToken = issuedToken('synthetic-token', 86400).body;
+
+for (const failed of ['GET', 'POST']) {
+  test(`Toss CLI sends one ${failed} when the server returns HTTP 421`, async (t) => {
+    const f = fixture();
+    t.after(f.close);
+    const methods = [];
+    const server = createServer((req, res) => {
+      methods.push(req.method);
+      req.resume();
+      const fail = req.method === failed;
+      res.writeHead(fail ? 421 : 200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(fail ? { error: { code: 'unsupported-route' } } : loopbackToken));
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise((resolve) => server.close(resolve)));
+    const r = await runCli(f, [], undefined, {
+      TEST_LOOPBACK_PORT: String(server.address().port),
+      TEST_REAL_CLOCK: '1',
+    });
+    assert.deepEqual(methods, failed === 'GET' ? ['POST', 'GET'] : ['POST']);
+    assert.equal(r.status, 1, r.stderr);
+    assert.equal(JSON.parse(r.stdout).error.code, 'UPSTREAM_ERROR');
+  });
+}
+
+test('Toss CLI shares a server cooldown with a peer and reserves the allowed retry', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  const calls = [];
+  const server = createServer((req, res) => {
+    calls.push({ method: req.method, at: process.hrtime.bigint() });
+    req.resume();
+    if (req.method === 'POST') {
+      res.end(JSON.stringify(loopbackToken));
+    } else if (calls.length === 2) {
+      res.writeHead(429, { 'retry-after': '2' });
+      res.end('{}');
+    } else {
+      res.end(JSON.stringify({ result: [price] }));
+    }
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const env = { TEST_LOOPBACK_PORT: String(server.address().port), TEST_REAL_CLOCK: '1' };
+  const runs = await Promise.all([runCli(f, [], undefined, env), runCli(f, [], undefined, env)]);
+  for (const r of runs) assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(
+    calls.map((call) => call.method),
+    ['POST', 'GET', 'GET', 'GET'],
+  );
+  assert.ok(calls[2].at - calls[1].at >= 2000000000n);
+});
 
 test('Toss CLI preserves decimal prices and data time through real arguments and HTTP', async () => {
   const f = fixture();

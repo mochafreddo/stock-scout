@@ -539,6 +539,22 @@ for (const [page, tamper] of [
   });
 }
 
+test('empty opinions show daily coverage once per listing even when feedback cites only one', (t) => {
+  const out = openReport(
+    t,
+    { opinions: [], feedback: { text: ['trend_flat'], refs: ['S1.bars'] } },
+    { TEST_SYMBOL_COUNT: '2', TEST_TAMPER: 'one-listing-gap' },
+  );
+  assert.equal(out.code, 0, out.stdout);
+  const text = out.events.at(-1).body.text;
+  assert.match(text, /S1[^\n]*판단 대상 주 일봉 15\/15 확보 · 과거 페이지 없음/);
+  assert.match(
+    text,
+    /S2[^\n]*판단 대상 주 일봉 14\/15 확보 · 미확보 2026-11-17 · 과거 페이지 없음/,
+  );
+  assert.equal(text.match(/토스 수정 일봉/g)?.length, 2);
+});
+
 test('the report shows an older page alongside full daily coverage', (t) => {
   const out = openReport(
     t,

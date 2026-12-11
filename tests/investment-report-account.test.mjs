@@ -48,6 +48,13 @@ function steps(command, target, scenario) {
     sharesOutstanding: '10000',
   });
   switch (command) {
+    case 'account-snapshot':
+      return [
+        scenario.accounts,
+        scenario.holdingsFailure ?? ok('holdings', scenario.holdings),
+        scenario.accounts,
+        ok('buying-power', scenario.power),
+      ];
     case 'holdings':
       return [scenario.accounts, ok('holdings', scenario.holdings)];
     case 'buying-power':
@@ -241,8 +248,8 @@ test('the account and rankings share verified listings and expose only approved 
     /accountAlias|accountSeq|cost|accountNo|KRPRIVATE|908071|1246\.98|99887766554|profitLoss|2348\.11|synthetic-secret|synthetic-token|"primary"/i,
   );
   assert.deepEqual(
-    calls.filter(([cmd]) => ['holdings', 'buying-power'].includes(cmd)),
-    [['holdings'], ['buying-power', 'USD']],
+    calls.filter(([cmd]) => ['account-snapshot', 'holdings', 'buying-power'].includes(cmd)),
+    [['account-snapshot']],
   );
   assert.deepEqual(
     calls
@@ -262,6 +269,27 @@ test('the account and rankings share verified listings and expose only approved 
   ])
     assert.ok(text.includes(s), text);
   assert.doesNotMatch(text + result.stdout + result.stderr, /17\.125|135\.24|2348\.35|4567\.89/);
+});
+
+test('account failures retain independent safe reasons in the model and sent report', async (t) => {
+  const { model, text, result } = await report(t, [opinion('NEW', 'buy')], {
+    holdingsFailure: {
+      path: '/api/v1/holdings',
+      status: 400,
+      body: { error: { code: 'private-provider-detail', requestId: 'private-request-id' } },
+    },
+    power: { currency: 'KRW', cashBuyingPower: '20' },
+  });
+  assert.equal(result.status, 0, result.stdout);
+  assert.equal(model.account.holdingsError, 'ACCOUNT_QUERY_FAILED');
+  assert.equal(model.account.powerError, 'RESPONSE_INVALID');
+  assert.match(text, /보유 조회 실패[^\n]*ACCOUNT_QUERY_FAILED/);
+  assert.match(text, /USD 매수 가능 금액 미확인[^\n]*RESPONSE_INVALID/);
+  assert.match(text, /NEW · 신규 매수/);
+  assert.doesNotMatch(
+    JSON.stringify(model) + text,
+    /private-provider-detail|private-request-id|99887766554/,
+  );
 });
 
 test('the model receives the trading amount from the accepted ranking row', async (t) => {

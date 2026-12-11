@@ -95,7 +95,7 @@ function references(market: MarketEvidence) {
           ? '미국 보유 조회 완료'
           : '미국 보유 종목 없음';
   refs.holdings = {
-    text: `토스 기본 계좌 · ${holdingsText} · 조회 ${account.holdingsRetrievedAt ?? '미확인'}`,
+    text: `토스 기본 계좌 · ${holdingsText}${account.holdingsError ? ' · ' + account.holdingsError : ''} · 조회 ${account.holdingsRetrievedAt ?? '미확인'}`,
     available: account.holdingsStatus !== 'unavailable',
     coverageLimited: account.holdingsStatus !== 'complete' || account.deferred.length > 0,
   };
@@ -103,6 +103,7 @@ function references(market: MarketEvidence) {
     'buyingPower',
     '토스 USD 매수 가능 금액 ' +
       (account.cashBuyingPowerUSD === null ? '미확인' : '확인') +
+      (account.powerError ? ' · ' + account.powerError : '') +
       ' · 조회 ' +
       (account.powerRetrievedAt ?? '미확인'),
     account.cashBuyingPowerUSD !== null,
@@ -172,6 +173,7 @@ function render(value: unknown, market: MarketEvidence) {
   ];
   const seen = new Set<string>();
   const trendsByBarRef = new Map<string, string>();
+  const remainingBars = new Set(market.listings.map(({ symbol }) => symbol + '.bars'));
   const actions = {
     buy: '신규 매수',
     add: '추가 매수',
@@ -216,12 +218,14 @@ function render(value: unknown, market: MarketEvidence) {
     if (!reason) return;
     seen.add(op.symbol);
     lines.push('', op.symbol + ' · ' + actions[action], reason, ...cited.map((k) => refs[k].text));
+    for (const key of cited) remainingBars.delete(key);
   }
   for (const { symbol } of market.account.holdings)
     if (!seen.has(symbol)) lines.push(symbol + ' · 판단 보류 · 모델의 보유 의견 없음');
   for (const { symbol, reason } of market.account.deferred)
     lines.push(symbol + ' · 판단 보류 · ' + reason);
   if (!value.opinions.length) lines.push('추천 종목 없음');
+  for (const key of remainingBars) lines.push(key + ' · ' + refs[key].text);
   const gaps = new Map<string, string[]>();
   for (const l of market.listings) {
     for (const reason of [
@@ -250,7 +254,7 @@ function render(value: unknown, market: MarketEvidence) {
     '',
     '프로그램 사용 피드백',
     feedbackText,
-    ...feedback.map((k) => k + ' · ' + refs[k].text),
+    ...feedback.map((k) => (k.endsWith('.bars') ? k : k + ' · ' + refs[k].text)),
   );
   return lines.join('\n');
 }
