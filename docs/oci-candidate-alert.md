@@ -99,8 +99,23 @@ WantedBy=timers.target
 
 아래 절차는 기존 릴리스와 두 drop-in을 확인한 뒤 실행합니다. 두 서비스 모두 `90-stock-scout-release.conf` 하나만 drop-in으로 사용한다면 검토한 로컬 커밋의 [릴리스 전환 스크립트](../scripts/oci-release-switch.sh)를 OCI로 전달해 다음과 같이 실행하세요. 기대하는 번들 SHA-256은 전송 전에 발행한 번들에서 구하세요. `BASE_SHA`와 `FULL_SHA`에는 각각 확인한 설치본과 게시한 대상의 전체 SHA를 지정합니다.
 
+전송 전에는 저장소에서 다음 명령으로 대상 커밋의 스크립트를 전용 임시 디렉터리 `LOCAL_STAGE`에 꺼내세요.
+
+```sh
+git show "${FULL_SHA}:scripts/oci-release-switch.sh" > "$LOCAL_STAGE/oci-release-switch.sh"
+```
+
+OCI에 접속한 상태에서는 아래 명령을 실행하세요.
+
 ```sh
 sudo -n /bin/bash /absolute/path/oci-release-switch.sh "$BASE_SHA" "$FULL_SHA" "$BUNDLE_REF" "$BUNDLE" "$BUNDLE_SHA256"
+```
+
+로컬에서 SSH로 실행하고 배포 인자를 실행 기록에 남길 때는 다음 명령을 기록 도구에 전달하세요. `OCI_HOST`에는 승인된 SSH 대상, `SWITCH`와 `BUNDLE`에는 전송한 파일의 OCI 절대 경로를 지정하세요. 이 예제의 경로와 번들 참조 이름에는 영문자, 숫자, 점, 밑줄, 하이픈, 슬래시를 사용하세요.
+
+```sh
+ssh -o BatchMode=yes "$OCI_HOST" \
+  "sudo -n /bin/bash '$SWITCH' '$BASE_SHA' '$FULL_SHA' '$BUNDLE_REF' '$BUNDLE' '$BUNDLE_SHA256'"
 ```
 
 스크립트는 번들 검증부터 네트워크가 격리된 합성 점검, 두 drop-in 교체, 설정 및 SHA 재확인까지 수행합니다. 성공하면 `DEPLOYED`와 백업 경로를 출력합니다. `ROLLBACK_VERIFIED`가 표시되면 기존 설정을 확인한 상태입니다. 어느 쪽이든 기존 파일을 복원하지 못하면 설정이 섞인 채 적용되지 않도록 `daemon-reload`를 생략합니다. 스크립트가 끝난 뒤에 수동으로 복구하세요. 강제 중단이나 `ROLLBACK_UNVERIFIED` 뒤에는 백업 경로를 보존하고 아래 5단계에 따라 두 유닛의 유효한 설정을 확인하세요. 합성 점검을 통과한 준비 릴리스도 두 유닛이 이전 설정을 가리키고 있다면 다음 시도에서 검증해 재사용할 수 있습니다.
