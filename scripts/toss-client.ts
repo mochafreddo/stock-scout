@@ -961,9 +961,9 @@ export class TossClient {
             checkRequest();
             bytes += chunk.length;
             if (bytes > 1048576) {
-              if (!token || !retryableStatus(response.status))
-                throw new TossError('RESPONSE_INVALID');
-              return { response, body: undefined };
+              if (response.status === 421 || (token && retryableStatus(response.status)))
+                return { response, body: undefined };
+              throw new TossError('RESPONSE_INVALID');
             }
             chunks.push(chunk);
           }

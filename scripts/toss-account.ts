@@ -214,7 +214,10 @@ export async function accountSnapshot(client: TossClient) {
   if (holdings.error || holdings.value?.partial)
     omissions.push({ field: 'holdings', reason: holdings.error ?? 'RESPONSE_INVALID' });
   if (power.error) omissions.push({ field: 'buying-power', reason: power.error });
-  if (holdings.error && power.error)
+  if (
+    power.error &&
+    (!holdings.value || (holdings.value.partial && holdings.value.rows.length === 0))
+  )
     return { status: 'error', data: [], error: { code: 'ACCOUNT_QUERY_FAILED' }, omissions };
   return { data: [{ holdings, power }], omissions };
 }

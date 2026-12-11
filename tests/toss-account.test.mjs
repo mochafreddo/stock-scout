@@ -121,16 +121,21 @@ test('one account snapshot pins both the account and scopes until the next colle
   assert.match(next.stdout, /ACCOUNT_SCOPE_DENIED/);
 });
 
-for (const validHoldings of [true, false]) {
-  test(`account snapshot retains an empty holdings observation only when valid (${validHoldings})`, async (t) => {
+for (const [label, validHoldings, response] of [
+  ['empty list', true, () => ({ ...overview, items: [] })],
+  [
+    'KR holdings only',
+    true,
+    () => ({ ...overview, items: [{ ...holding, marketCountry: 'KR', currency: 'KRW' }] }),
+  ],
+  ['invalid response', false, () => null],
+  ['summary with invalid rows', false, () => ({ ...overview, items: [{}] })],
+]) {
+  test(`account snapshot retains an empty holdings observation only when valid (${label})`, async (t) => {
     const f = fixture();
     t.after(f.close);
     assert.equal((await selection(f, 741, ['holdings'])).status, 0);
-    const r = await runAccountCli(
-      f,
-      [accounts, holdings(validHoldings ? { ...overview, items: [] } : null)],
-      ['account-snapshot'],
-    );
+    const r = await runAccountCli(f, [accounts, holdings(response())], ['account-snapshot']);
     const out = JSON.parse(r.stdout);
     assert.equal(r.status, validHoldings ? 2 : 1, r.stdout);
     if (validHoldings) {

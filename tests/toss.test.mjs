@@ -25,8 +25,13 @@ import {
 
 const loopbackToken = issuedToken('synthetic-token', 86400).body;
 
-for (const failed of ['GET', 'POST']) {
-  test(`Toss CLI sends one ${failed} when the server returns HTTP 421`, async (t) => {
+for (const [failed, oversized] of [
+  ['GET', false],
+  ['POST', false],
+  ['GET', true],
+  ['POST', true],
+]) {
+  test(`Toss CLI sends one ${failed} when the server returns HTTP 421 (oversized: ${oversized})`, async (t) => {
     const f = fixture();
     t.after(f.close);
     const methods = [];
@@ -35,7 +40,11 @@ for (const failed of ['GET', 'POST']) {
       req.resume();
       const fail = req.method === failed;
       res.writeHead(fail ? 421 : 200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify(fail ? { error: { code: 'unsupported-route' } } : loopbackToken));
+      res.end(
+        fail && oversized
+          ? Buffer.alloc(1048577, ' ')
+          : JSON.stringify(fail ? { error: { code: 'unsupported-route' } } : loopbackToken),
+      );
     });
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     t.after(() => new Promise((resolve) => server.close(resolve)));
@@ -46,6 +55,12 @@ for (const failed of ['GET', 'POST']) {
     assert.deepEqual(methods, failed === 'GET' ? ['POST', 'GET'] : ['POST']);
     assert.equal(r.status, 1, r.stderr);
     assert.equal(JSON.parse(r.stdout).error.code, 'UPSTREAM_ERROR');
+    if (failed === 'POST') {
+      const readiness = await runCli(f, [], ['readiness'], { TEST_REAL_CLOCK: '1' });
+      const state = JSON.parse(readiness.stdout).data[0];
+      assert.equal(state.token, 'missing');
+      assert.equal(state.reasons.includes('AUTH_ISSUANCE_UNKNOWN'), false);
+    }
   });
 }
 
