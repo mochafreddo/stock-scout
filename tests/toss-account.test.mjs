@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { fixture, runAccountCli, runCli, selectAccount } from './toss-cli-helper.mjs';
+import { fixture, runAccountCli, runCli, selectAccount, waitForFile } from './toss-cli-helper.mjs';
 
 function selection(
   f,
@@ -84,6 +84,41 @@ test('account queries use the latest protected selection when an open file is re
       }
     });
   }
+});
+
+test('one account snapshot pins both the account and scopes until the next collection', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  assert.equal((await selection(f)).status, 0);
+  const gate = join(f.directory, 'holdings-gate');
+  const run = runCli(
+    f,
+    [accounts, { ...holdings(overview), gate: true }, accounts, buying],
+    ['account-snapshot'],
+    { TEST_GATE: gate },
+  );
+  try {
+    await waitForFile(gate + '.ready', run);
+    assert.equal((await selection(f, 852, ['buying-power'])).status, 0);
+  } finally {
+    writeFileSync(gate, '');
+  }
+  const first = await run;
+  assert.equal(first.status, 0, first.stdout);
+  const financial = (requests) =>
+    requests.filter((r) => ['/api/v1/holdings', '/api/v1/buying-power'].includes(r.path));
+  assert.deepEqual(
+    financial(first.requests).map((r) => r.account),
+    ['741', '741'],
+  );
+  const next = await runAccountCli(f, [accounts, buying], ['account-snapshot']);
+  assert.deepEqual(
+    financial(next.requests)
+      .slice(2)
+      .map((r) => [r.path, r.account]),
+    [['/api/v1/buying-power', '852']],
+  );
+  assert.match(next.stdout, /ACCOUNT_SCOPE_DENIED/);
 });
 
 test('only financial requests receive the selected account header, including auth recovery', async () => {

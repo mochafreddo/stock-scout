@@ -1,5 +1,6 @@
 import type { market } from './candidate-report.ts';
-import { decimal, nonnegativeDecimal, record, symbolPattern } from './toss-values.ts';
+import { safeAccountError } from './toss-account.ts';
+import { decimal, nonnegativeDecimal, record, symbolPattern, validTime } from './toss-values.ts';
 
 type Holding = {
   symbol: string;
@@ -10,77 +11,68 @@ type Holding = {
 };
 
 export function collectAccount(read: typeof market) {
-  const holdings = read('holdings');
-  const power = read('buying-power', 'USD');
-  const items = holdings.data[0]?.items;
-  const source = holdings.source;
-  const validSource =
-    holdings.status !== 'error' &&
-    holdings.data.length === 1 &&
-    source.endpoint === '/api/v1/holdings' &&
-    source.scope === 'KR_US_stocks_excluding_options_bonds' &&
-    source.quantityUnit === 'securities' &&
-    source.priceUnit === 'currency_per_security' &&
-    source.symbol === undefined &&
-    typeof source.accountAlias === 'string';
-  const summaryOnly =
-    holdings.omissions.length > 0 &&
-    holdings.omissions.every(
-      ({ reason, field, index }) =>
-        reason === 'invalid_summary' &&
-        index === undefined &&
-        typeof field === 'string' &&
-        ['totalPurchaseAmount', 'marketValue', 'profitLoss', 'dailyProfitLoss'].includes(field),
-    );
-  let holdingsStatus: 'complete' | 'partial' | 'unavailable' = validSource
-    ? holdings.status === 'partial' && !summaryOnly
-      ? 'partial'
-      : 'complete'
-    : 'unavailable';
+  const snapshot = read('account-snapshot');
+  const commonError =
+    snapshot.status === 'error'
+      ? snapshot.retrievedAt === null && snapshot.error === 'CLI_RESULT_UNAVAILABLE'
+        ? 'CLI_RESULT_UNAVAILABLE'
+        : safeAccountError(snapshot.error)
+      : null;
+  const data =
+    snapshot.source.endpoint === 'local:account-snapshot' && snapshot.data.length === 1
+      ? snapshot.data[0]
+      : undefined;
+  const holdings = data?.holdings;
+  const power = data?.power;
   const rows: Holding[] = [];
-  if (validSource && Array.isArray(items)) {
-    for (const item of items) {
-      if (record(item) && item.marketCountry === 'KR') continue;
-      if (
-        !record(item) ||
-        item.marketCountry !== 'US' ||
-        item.currency !== 'USD' ||
-        typeof item.symbol !== 'string' ||
-        !symbolPattern.test(item.symbol) ||
-        typeof item.name !== 'string' ||
-        !decimal(item.quantity) ||
-        !nonnegativeDecimal(item.averagePurchasePrice) ||
-        !record(item.marketValue) ||
-        !decimal(item.marketValue.amount)
-      ) {
-        holdingsStatus = 'partial';
-        continue;
+  let holdingsStatus: 'complete' | 'partial' | 'unavailable' = 'unavailable';
+  let holdingsError = commonError ?? 'RESPONSE_INVALID';
+  if (!commonError && record(holdings)) {
+    if (holdings.error !== undefined) holdingsError = safeAccountError(holdings.error);
+    else if (
+      validTime(holdings.retrievedAt) &&
+      record(holdings.value) &&
+      typeof holdings.value.partial === 'boolean' &&
+      Array.isArray(holdings.value.rows)
+    ) {
+      holdingsStatus = holdings.value.partial ? 'partial' : 'complete';
+      for (const row of holdings.value.rows) {
+        if (
+          !record(row) ||
+          typeof row.symbol !== 'string' ||
+          !symbolPattern.test(row.symbol) ||
+          typeof row.name !== 'string' ||
+          !decimal(row.quantity) ||
+          !nonnegativeDecimal(row.averagePurchasePriceUSD) ||
+          !decimal(row.marketValueUSD)
+        ) {
+          holdingsStatus = 'partial';
+          continue;
+        }
+        const { symbol, name, quantity, averagePurchasePriceUSD, marketValueUSD } = row;
+        rows.push({ symbol, name, quantity, averagePurchasePriceUSD, marketValueUSD });
       }
-      rows.push({
-        symbol: item.symbol,
-        name: item.name,
-        quantity: item.quantity,
-        averagePurchasePriceUSD: item.averagePurchasePrice,
-        marketValueUSD: item.marketValue.amount,
-      });
     }
-  } else if (validSource) holdingsStatus = 'partial';
-  const amount = power.data[0];
+  }
   const validPower =
-    power.status === 'success' &&
-    power.data.length === 1 &&
-    power.source.endpoint === '/api/v1/buying-power' &&
-    power.source.currency === 'USD' &&
-    power.source.scope === 'cash_based_excluding_margin' &&
-    typeof power.source.accountAlias === 'string' &&
-    (!validSource || source.accountAlias === power.source.accountAlias) &&
-    amount.currency === 'USD' &&
-    decimal(amount.cashBuyingPower);
+    !commonError &&
+    record(power) &&
+    power.error === undefined &&
+    validTime(power.retrievedAt) &&
+    decimal(power.value);
   return {
     rows,
     holdingsStatus,
-    holdingsRetrievedAt: holdings.retrievedAt,
-    cashBuyingPowerUSD: validPower ? String(amount.cashBuyingPower) : null,
-    powerRetrievedAt: power.retrievedAt,
+    holdingsError: holdingsStatus === 'complete' ? null : holdingsError,
+    holdingsRetrievedAt:
+      holdingsStatus !== 'unavailable' && record(holdings) ? holdings.retrievedAt : null,
+    cashBuyingPowerUSD: validPower ? power.value : null,
+    powerError: validPower
+      ? null
+      : (commonError ??
+        (record(power) && power.error !== undefined
+          ? safeAccountError(power.error)
+          : 'RESPONSE_INVALID')),
+    powerRetrievedAt: validPower ? power.retrievedAt : null,
   };
 }

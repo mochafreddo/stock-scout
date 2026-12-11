@@ -717,17 +717,18 @@ export class TossClient {
   async queryAccount<T extends { data: unknown[]; page?: { nextCursor?: unknown } }>(
     request: { scope: AccountScope; endpoint: string; query: URLSearchParams; context?: string },
     parse: (value: unknown) => T,
-    onSelected: (alias: string) => void,
+    onSelected: ((alias: string) => void) | undefined,
+    account = this.selectedAccount(),
   ) {
     const { scope, endpoint, query, context } = request;
-    const account = this.selectedAccount(scope);
+    if (!account.scopes.includes(scope)) throw new TossError('ACCOUNT_SCOPE_DENIED');
     if (
       context !== undefined &&
       context !==
         this.accountCursorContext(account.accountSeq, query, query.get('cursor') ?? '', endpoint)
     )
       throw new TossError('INPUT_INVALID');
-    onSelected(account.alias);
+    onSelected?.(account.alias);
     const accounts = await this.get('/api/v1/accounts');
     if (
       !Array.isArray(accounts) ||
@@ -761,7 +762,7 @@ export class TossClient {
       },
     };
   }
-  private selectedAccount(scope: AccountScope) {
+  selectedAccount() {
     let selected: AccountSelection;
     try {
       const value = readLatest(join(this.directory, 'account.json'));
@@ -771,7 +772,6 @@ export class TossClient {
     } catch {
       throw new TossError('ACCOUNT_SELECTION_REQUIRED');
     }
-    if (!selected.scopes.includes(scope)) throw new TossError('ACCOUNT_SCOPE_DENIED');
     this.accountIdentifiers.add(selected.accountSeq);
     return selected;
   }

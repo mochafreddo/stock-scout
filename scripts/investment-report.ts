@@ -86,7 +86,7 @@ function references(market: MarketEvidence) {
           ? '미국 보유 조회 완료'
           : '미국 보유 종목 없음';
   refs.holdings = {
-    text: `토스 기본 계좌 · ${holdingsText} · 조회 ${account.holdingsRetrievedAt ?? '미확인'}`,
+    text: `토스 기본 계좌 · ${holdingsText}${account.holdingsError ? ' · ' + account.holdingsError : ''} · 조회 ${account.holdingsRetrievedAt ?? '미확인'}`,
     available: account.holdingsStatus !== 'unavailable',
     coverageLimited: account.holdingsStatus !== 'complete' || account.deferred.length > 0,
   };
@@ -94,6 +94,7 @@ function references(market: MarketEvidence) {
     'buyingPower',
     '토스 USD 매수 가능 금액 ' +
       (account.cashBuyingPowerUSD === null ? '미확인' : '확인') +
+      (account.powerError ? ' · ' + account.powerError : '') +
       ' · 조회 ' +
       (account.powerRetrievedAt ?? '미확인'),
     account.cashBuyingPowerUSD !== null,

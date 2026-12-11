@@ -1,4 +1,4 @@
-import { type AccountScope, TossError } from './toss-client.ts';
+import { type AccountScope, type TossClient, TossError } from './toss-client.ts';
 import { orderQuery, orderResult } from './toss-orders.ts';
 import { transactionQuery, transactionResult } from './toss-transactions.ts';
 import {
@@ -152,4 +152,67 @@ function buyingPowerResult(value: unknown, currency: string) {
   )
     throw new TossError('RESPONSE_INVALID');
   return { data: [{ currency, cashBuyingPower: value.cashBuyingPower }], omissions: [] };
+}
+
+export function safeAccountError(code: unknown) {
+  switch (code) {
+    case 'ACCOUNT_SELECTION_REQUIRED':
+    case 'ACCOUNT_SCOPE_DENIED':
+    case 'RESPONSE_INVALID':
+      return code;
+    default:
+      return 'ACCOUNT_QUERY_FAILED';
+  }
+}
+
+export async function accountSnapshot(client: TossClient) {
+  const selected = client.selectedAccount();
+  async function leg<T>(scope: 'holdings' | 'buying-power', parse: (value: unknown) => T) {
+    try {
+      const query = new URLSearchParams(scope === 'buying-power' ? { currency: 'USD' } : undefined);
+      const result = await client.queryAccount(
+        { scope, endpoint: '/api/v1/' + scope, query },
+        (value) => ({ data: [parse(value)] }),
+        undefined,
+        selected,
+      );
+      client.check();
+      const value = result.data[0];
+      if (client.containsSecret(JSON.stringify(value))) throw new TossError('SENSITIVE_OUTPUT');
+      return { value, retrievedAt: new Date().toISOString() };
+    } catch (error) {
+      return { error: safeAccountError(error instanceof TossError ? error.code : undefined) };
+    }
+  }
+  const holdings = await leg('holdings', (value) => {
+    const parsed = holdingsResult(value);
+    let partial = parsed.omissions.some(({ reason }) => reason !== 'invalid_summary');
+    const rows = [];
+    for (const row of parsed.data[0].items ?? []) {
+      if (row.marketCountry === 'KR') continue;
+      if (row.marketCountry !== 'US' || row.currency !== 'USD') {
+        partial = true;
+        continue;
+      }
+      if (client.containsAccountIdentifier(JSON.stringify([row.symbol, row.name])))
+        throw new TossError('SENSITIVE_OUTPUT');
+      rows.push({
+        symbol: row.symbol,
+        name: row.name,
+        quantity: row.quantity,
+        averagePurchasePriceUSD: row.averagePurchasePrice,
+        marketValueUSD: row.marketValue.amount,
+      });
+    }
+    return { rows, partial };
+  });
+  const power = await leg(
+    'buying-power',
+    (value) => buyingPowerResult(value, 'USD').data[0].cashBuyingPower,
+  );
+  const omissions = [];
+  if (holdings.error || holdings.value?.partial)
+    omissions.push({ field: 'holdings', reason: holdings.error ?? 'RESPONSE_INVALID' });
+  if (power.error) omissions.push({ field: 'buying-power', reason: power.error });
+  return { data: [{ holdings, power }], omissions };
 }
