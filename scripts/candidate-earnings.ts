@@ -137,6 +137,7 @@ function releaseTime(text: string) {
 type Notice = {
   when: string | null;
   previous?: string;
+  withdrawn?: string;
   period: string;
   source: string;
   accepted: string;
@@ -148,7 +149,7 @@ function announcements(raw: string, base: string, name: string, accepted: string
   const release = new RegExp(
     '^' +
       actor +
-      '(?: issued a news release announcing that it| announced that it)? will release its (' +
+      '(?: issued a news release announcing that it| announced that it)? will (not |no longer )?release its (' +
       period +
       ') financial results ',
     'i',
@@ -197,9 +198,10 @@ function announcements(raw: string, base: string, name: string, accepted: string
         when = releaseTime(tail);
       }
       found.push({
-        when: when ?? null,
+        when: releaseMatch?.[1] ? null : (when ?? null),
+        withdrawn: releaseMatch?.[1] ? when : undefined,
         previous,
-        period: match[1].toLowerCase(),
+        period: (releaseMatch ? releaseMatch[2] : match[1]).toLowerCase(),
         source: base + file,
         accepted,
       });
@@ -295,16 +297,32 @@ async function checkListing(
   }
   if (!notices.length) return unknown('NO_SUPPORTED_ISSUER_ANNOUNCEMENT', [identity]);
   const sources = [...new Set(notices.map((n) => n.source))];
-  const current = notices.filter(
-    (notice) =>
-      !notices.some(
-        (n) =>
-          n.previous &&
+  function withdraws(n: Notice, prior: Notice) {
+    return (
+      n.withdrawn &&
+      prior.when &&
+      n.period === prior.period &&
+      laterThan(n.accepted, prior.accepted) &&
+      (n.withdrawn === prior.when || n.withdrawn === prior.when.slice(0, 10))
+    );
+  }
+  const current = notices.filter((notice) => {
+    if (notice.withdrawn)
+      return (
+        notices.some((prior) => withdraws(notice, prior)) &&
+        !notices.some(
+          (n) => n.when && n.period === notice.period && laterThan(n.accepted, notice.accepted),
+        )
+      );
+    return !notices.some(
+      (n) =>
+        withdraws(n, notice) ||
+        (n.previous &&
           n.previous === notice.when &&
           n.period === notice.period &&
-          laterThan(n.accepted, notice.accepted),
-      ),
-  );
+          laterThan(n.accepted, notice.accepted)),
+    );
+  });
   const event = current[0];
   if (!event?.when || current.some((n) => !n.when))
     return unknown('RELEASE_TIMING_UNCONFIRMED', sources);
