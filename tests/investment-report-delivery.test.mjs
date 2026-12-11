@@ -85,7 +85,7 @@ function marketFixture() {
   );
 }
 
-async function fixture(t, { reply, listingCount = 1 } = {}) {
+async function fixture(t, { reply, listingCount = 1, secPages = {} } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'investment-delivery-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const state = join(root, 'state');
@@ -105,7 +105,9 @@ async function fixture(t, { reply, listingCount = 1 } = {}) {
       };
     }
     const original = globalThis.fetch;
+    const secPages = ${JSON.stringify(secPages)};
     globalThis.fetch = (url, init) => {
+      if (Object.hasOwn(secPages, url)) return new Response(secPages[url]);
       const { hostname, pathname } = new URL(url);
       if (!['api.openai.com', 'api.telegram.org'].includes(hostname)) throw Error('unexpected HTTP');
       if (process.env.STOP_BEFORE === pathname.split('/').at(-1)) process.kill(process.pid, 'SIGKILL');
@@ -200,6 +202,44 @@ async function fixture(t, { reply, listingCount = 1 } = {}) {
   }
   return { start, events, state };
 }
+
+test('the delivered report cites the original release and the date-only withdrawal', async (t) => {
+  const accessions = ['0000000123-26-000001', '0000000123-26-000002'];
+  const secPages = {
+    'https://www.sec.gov/files/company_tickers_exchange.json': JSON.stringify({
+      fields: ['cik', 'ticker', 'exchange'],
+      data: [[123, 'RPT1', 'NYSE']],
+    }),
+    'https://data.sec.gov/submissions/CIK0000000123.json': JSON.stringify({
+      cik: '0000000123',
+      name: 'Report stock',
+      tickers: ['RPT1'],
+      exchanges: ['NYSE'],
+      filings: {
+        recent: {
+          form: ['8-K', '8-K'],
+          accessionNumber: accessions,
+          acceptanceDateTime: ['2026-11-24T20:00:00Z', '2026-11-25T20:00:00Z'],
+        },
+      },
+    }),
+  };
+  const exhibits = accessions.map((accession, i) => {
+    const base = `https://www.sec.gov/Archives/edgar/data/123/${accession.replaceAll('-', '')}/`;
+    const timing = i ? 'on December 2, 2026' : 'at 1:00 p.m. Eastern Time on December 2, 2026';
+    const notice = `Report stock will ${i ? 'not ' : ''}release its third quarter 2026 financial results ${timing}.`;
+    secPages[base + accession + '.txt'] =
+      '<DOCUMENT>\n<TYPE>EX-99.1\n<FILENAME>results.htm\n<TEXT>' + notice + '</TEXT>\n</DOCUMENT>';
+    return base + 'results.htm';
+  });
+  const f = await fixture(t, { secPages });
+  const contact = { STOCK_SCOUT_SEC_USER_AGENT: 'Test contact@example.invalid' };
+  const out = await f.start(at, contact).done;
+  assert.equal(out.code, 0, out.stdout + out.stderr);
+  const text = f.events.at(-1).message.text;
+  assert.match(text, /SEC 실적 일정 · 미확인/);
+  for (const url of exhibits) assert.ok(text.includes(url));
+});
 
 test('a long investment report arrives as one complete UTF-8 document', async (t) => {
   const f = await fixture(t, { listingCount: 20 });
