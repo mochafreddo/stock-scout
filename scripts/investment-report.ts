@@ -162,6 +162,7 @@ function render(value: unknown, market: MarketEvidence) {
     refs.buyingPower.text,
   ];
   const seen = new Set<string>();
+  const remainingBars = new Set(market.listings.map(({ symbol }) => symbol + '.bars'));
   const actions = {
     buy: '신규 매수',
     add: '추가 매수',
@@ -206,12 +207,14 @@ function render(value: unknown, market: MarketEvidence) {
     if (!reason) return;
     seen.add(op.symbol);
     lines.push('', op.symbol + ' · ' + actions[action], reason, ...cited.map((k) => refs[k].text));
+    for (const key of cited) remainingBars.delete(key);
   }
   for (const { symbol } of market.account.holdings)
     if (!seen.has(symbol)) lines.push(symbol + ' · 판단 보류 · 모델의 보유 의견 없음');
   for (const { symbol, reason } of market.account.deferred)
     lines.push(symbol + ' · 판단 보류 · ' + reason);
   if (!value.opinions.length) lines.push('추천 종목 없음');
+  for (const key of remainingBars) lines.push(key + ' · ' + refs[key].text);
   const gaps = new Map<string, string[]>();
   for (const l of market.listings) {
     for (const reason of [
@@ -240,7 +243,7 @@ function render(value: unknown, market: MarketEvidence) {
     '',
     '프로그램 사용 피드백',
     feedbackText,
-    ...feedback.map((k) => k + ' · ' + refs[k].text),
+    ...feedback.map((k) => (k.endsWith('.bars') ? k : k + ' · ' + refs[k].text)),
   );
   return lines.join('\n');
 }
