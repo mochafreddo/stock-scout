@@ -10,10 +10,10 @@
 - [0021 훅은 스냅샷의 lockfile로 개발 의존성을 준비한다](0021-pnpm-snapshot-dependencies.md)
 - [0022 주문 초안은 호출자가 제공한 일정으로 오프라인에서 검증한다](0022-offline-order-draft-validation.md): 합의한 설계이며 구현 완료를 뜻하지 않는다.
 - [0023 주문 검토 카드에 선택한 상장 종목을 보존한다](0023-order-draft-listing-identity.md)
-- [0024 예약 Dot은 비공개 MCP로 시장 자료를 조회한다](0024-private-mcp-for-scheduled-dot.md): Dot 사용 종료에 따른 정리 순서는 [ADR 0027](0027-oci-ai-investment-report.md#검증과-전환)을 따른다.
+- [0024 예약 Dot은 비공개 MCP로 시장 자료를 조회한다](0024-private-mcp-for-scheduled-dot.md): 종료된 예약 경로의 설계 이력이다. 운영 전환은 [ADR 0027](0027-oci-ai-investment-report.md#검증과-전환)에 기록했다.
 - [0025 API 주문 제출은 먼저 모의 서버에서 검증한다](0025-mock-only-order-submission.md): 합성 주문 검증은 완료했으며 실주문은 범위에서 제외한다.
 - [0026 후보 알림 작업과 조회 CLI를 한 저장소에서 관리한다](0026-colocate-candidate-alert-worker.md): 실운영 인수는 [#475](https://github.com/mochafreddo/stock-scout/issues/475)에서 확인한다.
-- [0027 OCI에서 수집한 자료로 AI가 투자 검토 보고서를 작성한다](0027-oci-ai-investment-report.md): 합의한 설계이며 구현과 운영 인수는 후속 작업이다.
+- [0027 OCI에서 수집한 자료로 AI가 투자 검토 보고서를 작성한다](0027-oci-ai-investment-report.md): 운영 인수는 [#484](https://github.com/mochafreddo/stock-scout/issues/484)에 기록했다.
 
 현재 실행 흐름은 [구조 설명](../architecture.md), 인수·JSON 계약은 [CLI 레퍼런스](../toss-cli.md)를 따른다. 이 색인은 결정의 적용 관계를 안내하며 실행 계약을 별도로 유지하지 않는다.
 

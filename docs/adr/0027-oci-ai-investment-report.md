@@ -26,4 +26,6 @@ AI는 한 번에 받은 자료로 매수·매도·유지·보류 의견과 우�
 
 설계 검토 기준은 로컬과 원격 `main`에서 확인한 [`487c2c9`](https://github.com/mochafreddo/stock-scout/commit/487c2c986982552fea0dff763fb53f1437b4b1f7)이다. 공개 Toss CLI와 보고서 실행 명령의 `--send`에서 토스·OpenAI·텔레그램을 모의 처리한다. 순위 밖 보유 종목 포함, 전송 필드와 출력 가림, 근거 참조 검사, 정상 빈 결과·자료 누락·모델 실패, 긴 보고서 전달, 동시 실행 및 중단 후 재실행을 검증한다. 저장소의 전체 합성 검사와 타입 검사, 린트를 실행한다.
 
-새 AI 보고서의 실제 OCI 예약·토스 조회·지정 모델 응답·텔레그램 수신은 별도 운영 인수에서 확인한다. Dot 전용 경로를 정리하기 전에 [#475](https://github.com/mochafreddo/stock-scout/issues/475)에서 기존 주봉 후보 알림이 지정 개인 채팅에 실제로 도착했는지 확인한다. 그다음 OpenAI 쪽 예약과 MCP 연결 상태를 확인하고, 저장소에서 [ADR 0024](0024-private-mcp-for-scheduled-dot.md)의 Dot 전용 경로와 운영 문서를 정리한다. 정리 범위와 확인 기준은 [#485](https://github.com/mochafreddo/stock-scout/issues/485)를 따른다.
+기존 주봉 후보 알림의 실제 OCI 예약·토스 조회·지정 개인 채팅 수신은 [#475](https://github.com/mochafreddo/stock-scout/issues/475)에서, 새 AI 보고서의 예약·조회·지정 모델 응답·수신은 [#484](https://github.com/mochafreddo/stock-scout/issues/484)에서 인수했다. 기존 알림 인수 후 [#485](https://github.com/mochafreddo/stock-scout/issues/485) 범위에서 [ADR 0024](0024-private-mcp-for-scheduled-dot.md)의 Dot 전용 실행 경로와 현행 운영 안내를 정리했다.
+
+2026-12-11에 OpenAI 예약 목록을 조회했으나 기존 21:00 KST Stock Scout 예약에 해당하는 항목을 식별하지 못했다. ChatGPT 앱 권한 설정에는 `Stock Scout Market Pilot`이 표시되고 기본 권한을 상속한다. 이 설정에서 해당 MCP 연결의 활성 여부와 기존 예약에 연결됐는지는 확인할 수 없었다. OpenAI 쪽 예약 상태와 MCP 연결 상태는 미확인이다.

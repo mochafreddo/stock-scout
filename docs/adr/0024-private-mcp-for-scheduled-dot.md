@@ -1,5 +1,7 @@
 # 예약 Dot은 비공개 MCP로 시장 자료를 조회한다
 
+이 결정은 종료된 Mac 예약 Dot 경로의 설계 이력이다. 현재 예약 운영은 [ADR 0027](0027-oci-ai-investment-report.md#검증과-전환)을 따른다. 당시 [운영 안내](https://github.com/mochafreddo/stock-scout/blob/9e0c7f527cc32a7059ee8c24624f22f658ffe3a9/docs/scheduled-dot-market.md)와 [실제 예약 인수 #360](https://github.com/mochafreddo/stock-scout/issues/360)을 보존한다.
+
 예약 Dot은 분석 중 후속 조회를 선택할 수 있어야 한다. 로컬 실행기를 직접 호출하는 예약 환경에서는 macOS 부팅 세션 정보 읽기가 차단되어 준비 점검을 통과하지 못했다. Mac에서 기존 승인 CLI가 토스 인증·조회·호출 제한을 맡고, 예약 Dot은 OpenAI의 비공개 MCP 터널을 통해 조회를 요청하고 결과를 분석한다.
 
 2026-11-24 KST 예약 검증에서 Dot은 합성 순위 응답을 바탕으로 일봉을 후속 조회했다. 별도 실연동에서는 실제 시장 시세 한 건을 받아 공급자 가격 시각과 CLI 조회 시각을 구분했다. 이 결과는 연결 방식의 검증이며 반복 운영, 절전 후 동작과 장애 복구는 검증하지 않았다.
@@ -34,7 +36,7 @@
 
 ## 시장 조회 실행 시작 보고
 
-2026-11-30 후속 검토에서 [시장 조회 실행 시작](../../GLOSSARY.md#language)을 관측한 시점에 응답 단계를 `query`로 바꾸기로 했다. 준비 점검에 성공했어도 시장 조회 실행기를 시작하지 못하면 `stage=admission`과 `CLI_RESULT_UNAVAILABLE`을 반환한다. 실행기 시작 뒤 출력을 확인하지 못하면 같은 오류 코드에 `stage=query`를 반환한다. 두 경우의 구분에는 회차 예산 차감에 쓰는 시작 관측을 함께 사용한다. [후속 결정과 검증 경계](https://github.com/mochafreddo/stock-scout/blob/774bd6d3b46f1aed30c2a3482bda449f536fc570/docs/review-remediation-2026-11-30.md)
+2026-11-30 후속 검토에서 [시장 조회 실행 시작](https://github.com/mochafreddo/stock-scout/blob/9e0c7f527cc32a7059ee8c24624f22f658ffe3a9/GLOSSARY.md#language)을 관측한 시점에 응답 단계를 `query`로 바꾸기로 했다. 준비 점검에 성공했어도 시장 조회 실행기를 시작하지 못하면 `stage=admission`과 `CLI_RESULT_UNAVAILABLE`을 반환한다. 실행기 시작 뒤 출력을 확인하지 못하면 같은 오류 코드에 `stage=query`를 반환한다. 두 경우의 구분에는 회차 예산 차감에 쓰는 시작 관측을 함께 사용한다. [후속 결정과 검증 경계](https://github.com/mochafreddo/stock-scout/blob/774bd6d3b46f1aed30c2a3482bda449f536fc570/docs/review-remediation-2026-11-30.md)
 
 ## 공유 대기 후 시장 조회 재요청
 

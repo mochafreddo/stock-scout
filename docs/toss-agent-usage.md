@@ -1,10 +1,8 @@
 # Toss CLI instructions for local agents
 
-Use these instructions in the repository root when choosing queries, interpreting results, or connecting a local agent, including Codex and OpenAI dots. Use [the CLI reference](toss-cli.md) as the authority for arguments, JSON fields, limits and errors. Discover the current command list with `node scripts/toss.ts --help`; it requires no authentication.
+Use these instructions in the repository root when choosing queries, interpreting results, or connecting a local agent, such as Codex. Use [the CLI reference](toss-cli.md) as the authority for arguments, JSON fields, limits and errors. Discover the current command list with `node scripts/toss.ts --help`; it requires no authentication.
 
 Actual Toss data, account access, credential setup and transmission to external models require the applicable [access conditions](toss-access-readiness.md) and task-specific authorization. Reuse existing authorization within its scope. Historical acceptance and synthetic exercises do not authorize new accounts, consumer environments or transmission/storage scope.
-
-For the existing approved 21:00 KST Dot schedule, follow the [scheduled query instructions](#run-scheduled-market-queries). The [operator guide](scheduled-dot-market.md) covers Mac setup, session limits and the observed scheduled run that queried US market rankings and followed up with prices. Apply the access conditions above to new consumer environments and to account, holdings and order access.
 
 ## Use the CLI for a user request
 
@@ -34,42 +32,6 @@ When displaying a negative `quantity` from `conditional-orders`, preserve the or
 For account queries, use the existing approved selection and scopes. If the request needs an unapproved account or scope, report that prerequisite instead of changing selection or opening credential files. Keep arguments and response details in the approved consumer context; shared evidence should contain only the safe metadata described in [the real-data exercise](#real-data-consumer-exercise-298).
 
 Continue with [result interpretation](#interpret-query-results), [daily coverage](#choose-daily-queries-and-follow-up-pages), and [report-time price classification](#classify-prices-at-report-time). For a swing report, also [check candidate earnings releases](#check-candidate-earnings-releases). Use [the synthetic exercise](#synthetic-connection-exercise) to verify a consumer path before approved real queries.
-
-## Run scheduled market queries
-
-Use the argument schemas from `tools/list`. The adapter starts one market query at a time from 20:55 KST until 21:20 KST, excluding the closing time. Each session allows up to 16 started market queries, including failures, partial results and follow-up pages. Readiness checks do not count toward the budget. Keep queries within the approved market data scope. [Session limits and shutdown](scheduled-dot-market.md#조회와-종료)
-
-| Tool | What to check |
-| --- | --- |
-| `rankings` | Check the US market ranking criteria and returned securities before choosing follow-up queries. |
-| `stock` | Resolve shared symbols using the listing market and any confirmed ISIN. |
-| `candles` | Check the actual trade-date coverage and omissions on the returned daily-bar page. |
-| `prices` | Preserve each symbol's price as a decimal string and retain its currency. When a symbol has multiple listings, require separate evidence before assigning a price to a specific listing. |
-| `sessions` | For the New York date of retrieval, compare `today.regularMarket.startTime` with the retrieval time to determine whether the query preceded the regular open. Defer that determination if the opening time is unavailable. |
-
-Apply the [follow-up page rules](#follow-up-pages) to daily bars. Track all requested boundaries for the same query, including the first response's `source.before` when starting with a date. Compare `page.nextBefore` with each prior boundary as an instant, using its UTC offset and full fractional-second precision. Stop on a repeated instant and report the confirmed coverage and the coverage the repetition left unconfirmed. If a new boundary is available and another page is needed, pass the exact `page.nextBefore` as `before`, omit `date` and keep the same symbol, interval, count and adjustment setting.
-
-### Retry after a shared wait
-
-When `WAIT_REQUIRED` is the only blocker in a `stage=readiness` response and `response.data[0].retryAfterMs` is available, wait at least that many milliseconds from receipt of the response. Defer all other market queries until the shared wait ends. If the same session is still open and has budget left, retry once with the same tool and arguments. When retrying multiple queries, wait for each response before sending the next request. Each request rechecks the connection, deadline, budget and readiness. The adapter returns blockers immediately. [CLI wait-time contract](toss-cli.md#로컬-조회-준비-점검)
-
-Skip the retry if the wait duration is unavailable or the earliest time the wait can end is 21:20 KST or later. If the retry is also blocked, report what data is missing and why.
-
-### Report scheduled query results
-
-| Observation in this session | How to report it |
-| --- | --- |
-| Blocked at `stage=admission` or `stage=readiness` | Report that the market query did not start and give the deadline, budget or readiness reason. |
-| `WAIT_REQUIRED` at `stage=readiness` | Report that the market query has yet to start because a wait is required (`대기 중으로 시장 조회 미시작`). Use the [retry result](#retry-after-a-shared-wait) to determine whether it started later. |
-| `stage=query`, `error`, exit code 1 | Report a market query failure with the safe error code from the response. |
-| `stage=query`, `partial`, exit code 2 | Distinguish data received, omissions and remaining pages. If only some queries in the session succeeded, describe only the coverage obtained. |
-| `CLI_RESULT_UNAVAILABLE` at `stage=admission` or `stage=readiness` | Report that the market query did not start and used none of the session budget. At `admission`, readiness passed but the market query launcher failed to start. |
-| `CLI_RESULT_UNAVAILABLE` at `stage=query` | Report that the local market query launcher started and used one query from the session budget, and that the result could not be confirmed. The launcher starting does not establish that an HTTP request was sent to the provider. |
-| Delivery of the response to Dot is unconfirmed | Report that the result could not be confirmed. An unobserved response establishes neither an empty result nor a provider failure. |
-
-For daily bars, distinguish a last page with `nextBefore=null` from a partial result with `pagination_unknown`. Report an empty list confirmed by `success` and exit code 0 as empty within that query's scope. For prices, show the CLI retrieval time (`retrievedAt`) and provider price time (`timestamp`) separately. Preserve a missing or null provider timestamp and label the price time as unconfirmed. State the report timestamp, actual data coverage and any judgments deferred. Leave gaps visible without filling them with prices or daily bars from prior sessions. [Price classification](#classify-prices-at-report-time)
-
-For weekly analysis, report older-page availability and daily-bar coverage for the analysis week for each symbol. When computing weekly bars, apply the rules for [weekly coverage](#report-weekly-daily-bar-coverage) and [excluding daily bars retrieved before the regular close](#exclude-daily-bars-retrieved-before-the-regular-close).
 
 ## Prepare a manual Toss app BUY or SELL draft
 
@@ -184,7 +146,7 @@ On this error, stop the query chain, including holdings and open-order follow-up
 
 Example consumer report: “DEMO: judgment deferred because market data could not be retrieved (`AUTH_STATE_TRANSITION_REQUIRED`). Holdings and open orders were not queried after that failure. The error indicates a local reservation-state transition prerequisite; it does not establish provider authentication rejection. Recovery requires the executor, waiting-period and approval checks in the recovery guide. No investment recommendation follows from this failure alone.” Adapt this example to the actual results; do not claim account queries were skipped if they ran earlier.
 
-The scenario reuses `fixture` and `runCli` in `tests/toss-cli-helper.mjs` and the external HTTP boundary in `tests/toss-http-mock.mjs`. Extend that boundary for future readiness exercises rather than injecting fabricated stdout or adding live credentials. Keep readiness assertions separate: a read-only check must also preserve directory modification time and must not create transient locks. This scenario and the consumer guide are synthetic/code coverage, not observations of Toss or dots and not proof that a consumer follows the guide.
+The scenario reuses `fixture` and `runCli` in `tests/toss-cli-helper.mjs` and the external HTTP boundary in `tests/toss-http-mock.mjs`. Extend that boundary for future readiness exercises rather than injecting fabricated stdout or adding live credentials. Keep readiness assertions separate: a read-only check must also preserve directory modification time and must not create transient locks. This scenario and the consumer guide are synthetic/code coverage, not observations of Toss or the consumer environment and not proof that a consumer follows the guide.
 
 ### Check changed candle analysis before real queries
 
@@ -335,7 +297,7 @@ Show one line per candidate with `구간 내 확인` if the release falls within
 
 ## Verify each consumer separately
 
-In each actual consumer, ask the agent to read this document, discover the CLI, choose arguments for the normal market queries, follow the partial page and interpret the error. Record the consumer and execution host, commands, exit codes and its interpretation. A shell command run by Codex proves only that Codex path. A Node regression test proves the runner behavior, not that dots can discover or execute it.
+In each actual consumer, ask the agent to read this document, discover the CLI, choose arguments for the normal market queries, follow the partial page and interpret the error. Record the consumer and execution host, commands, exit codes and its interpretation. A shell command run by Codex proves only that Codex path. A Node regression test proves the runner behavior, not that another consumer can discover or execute it.
 
 If a consumer cannot read this checkout or run the CLI, record the observed limitation and ask the user how to connect that environment.
 
