@@ -551,6 +551,35 @@ test('the report shows an older page alongside full daily coverage', (t) => {
   assert.doesNotMatch(text, /자료 한계 · next_page/);
 });
 
+for (const [scenario, reason, feedback, feedbackRefs, invalid] of [
+  ['conflicting opinion', ['trend_up', 'trend_down'], ['ranking_scope'], ['ranking'], true],
+  ['conflicting feedback', ['trend_down'], ['trend_flat'], ['S1.bars'], true],
+  ['conflict within feedback', ['trend_flat'], ['trend_down', 'trend_up'], ['S2.bars'], true],
+  ['ambiguous feedback', ['trend_flat'], ['trend_up', 'trend_down'], ['S1.bars', 'S2.bars'], false],
+  ['different listings', ['trend_down'], ['trend_up'], ['S2.bars'], false],
+  ['consistent feedback', ['trend_flat'], ['trend_flat'], ['S1.bars'], false],
+]) {
+  test('attributed weekly trends: ' + scenario, (t) => {
+    const out = openReport(
+      t,
+      {
+        opinions: [{ symbol: 'S1', action: 'buy', reason, refs: ['S1.bars'] }],
+        feedback: { text: feedback, refs: feedbackRefs },
+      },
+      { TEST_SYMBOL_COUNT: '2' },
+    );
+    assert.deepEqual(
+      out.events.map(({ kind }) => kind).filter((kind) => kind === 'model' || kind === 'telegram'),
+      ['model', 'telegram'],
+    );
+    assert.equal(out.code, invalid ? 2 : 0, out.stdout + out.stderr);
+    if (invalid) {
+      assert.equal(JSON.parse(out.stdout).reason, 'MODEL_RESPONSE_INVALID');
+      assert.match(out.events.at(-1).body.text, /분석 보류/);
+    } else assert.equal(JSON.parse(out.stdout).status, 'analyzed');
+  });
+}
+
 test('a daily-bar gap in another listing does not support the opinion', (t) => {
   const out = openReport(
     t,

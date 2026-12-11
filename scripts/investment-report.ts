@@ -41,22 +41,31 @@ const observations = {
   session_scope: ['calendar', '확인한 미국 거래일과 정규장을 기준으로 검토했습니다.', true],
 } as const;
 
-function explanation(input: unknown, cited: string[], refs: ReturnType<typeof references>) {
+function explanation(
+  input: unknown,
+  cited: string[],
+  refs: ReturnType<typeof references>,
+  trendsByBarRef: Map<string, string>,
+) {
   if (!Array.isArray(input) || !input.length || new Set(input).size !== input.length) return;
   const lines: string[] = [];
   for (const key of input) {
     if (typeof key !== 'string' || !Object.hasOwn(observations, key)) return;
     const [kind, text, condition] = observations[key as keyof typeof observations];
-    if (
-      !cited.some(
-        (ref) =>
-          (ref === kind || ref.endsWith('.' + kind)) &&
-          (condition === 'limited'
-            ? refs[ref].coverageLimited
-            : condition === null || refs[ref].available === condition),
-      )
-    )
-      return;
+    const matching = cited.filter(
+      (ref) =>
+        (ref === kind || ref.endsWith('.' + kind)) &&
+        (condition === 'limited'
+          ? refs[ref].coverageLimited
+          : condition === null || refs[ref].available === condition),
+    );
+    if (!matching.length) return;
+    if (key.startsWith('trend_') && matching.length === 1) {
+      const ref = matching[0];
+      const prior = trendsByBarRef.get(ref);
+      if (prior !== undefined && prior !== key) return;
+      trendsByBarRef.set(ref, key);
+    }
     lines.push(text);
   }
   return lines.join(' ');
@@ -162,6 +171,7 @@ function render(value: unknown, market: MarketEvidence) {
     refs.buyingPower.text,
   ];
   const seen = new Set<string>();
+  const trendsByBarRef = new Map<string, string>();
   const actions = {
     buy: '신규 매수',
     add: '추가 매수',
@@ -202,7 +212,7 @@ function render(value: unknown, market: MarketEvidence) {
         !cited.some((k) => /\.(bars|quote|earnings)$/.test(k) && refs[k].available))
     )
       return;
-    const reason = explanation(op.reason, cited, refs);
+    const reason = explanation(op.reason, cited, refs, trendsByBarRef);
     if (!reason) return;
     seen.add(op.symbol);
     lines.push('', op.symbol + ' · ' + actions[action], reason, ...cited.map((k) => refs[k].text));
@@ -234,7 +244,7 @@ function render(value: unknown, market: MarketEvidence) {
   for (const [reason, symbols] of gaps) lines.push(`자료 한계 · ${reason} · ${symbols.join(', ')}`);
   const feedback = checkedRefs(value.feedback.refs);
   if (!feedback) return;
-  const feedbackText = explanation(value.feedback.text, feedback, refs);
+  const feedbackText = explanation(value.feedback.text, feedback, refs, trendsByBarRef);
   if (!feedbackText) return;
   lines.push(
     '',
