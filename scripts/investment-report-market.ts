@@ -96,7 +96,7 @@ export async function collectMarketEvidence(
     return result;
   }
   const ranking = rankedListings(budget.read, (type) => securityTypes.has(type), {
-    timeValidation: { asOf },
+    asOf,
     readStock,
   });
   const { rows, ...coverage } = collectAccount(budget.read);
