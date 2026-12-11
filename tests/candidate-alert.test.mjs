@@ -317,6 +317,13 @@ test('Friday before its early close uses the preceding three weeks and preserves
   );
 });
 
+test('candidate evaluation is deferred when the ranking is timestamped after retrieval', (t) => {
+  const out = run(t, friday, marketAnswer, { symbols: ['UP'], rankedAt: '2026-11-27T18:15:01Z' });
+  assert.equal(out.report.status, 'deferred');
+  assert.equal(out.report.reason, 'RANKING_TIME_UNCONFIRMED');
+  assert.deepEqual(out.report.candidates, []);
+});
+
 test('original rank and decimal closes choose three, while conflicting, missing and unqueried rows stay visible', (t) => {
   const symbols = [
     'ETF',

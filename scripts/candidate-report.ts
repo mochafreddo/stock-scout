@@ -292,9 +292,9 @@ export function rankedListings(
   read: typeof market,
   acceptsType: (securityType: string) => boolean,
   {
-    timeValidation,
+    asOf,
     readStock = (symbol) => read('stock', symbol),
-  }: { timeValidation?: { asOf?: string }; readStock?: (symbol: string) => MarketResult } = {},
+  }: { asOf?: string; readStock?: (symbol: string) => MarketResult } = {},
 ) {
   const source = {
     provider: 'tossinvest',
@@ -317,11 +317,9 @@ export function rankedListings(
     rankingUsableCount: 0,
   };
   if (
-    timeValidation &&
     rankedAt !== null &&
     retrievedAt !== null &&
-    (laterThan(rankedAt, retrievedAt) ||
-      (timeValidation.asOf !== undefined && laterThan(rankedAt, timeValidation.asOf)))
+    (laterThan(rankedAt, retrievedAt) || (asOf !== undefined && laterThan(rankedAt, asOf)))
   )
     return { ...report, status: 'deferred', reason: 'RANKING_TIME_UNCONFIRMED' };
   if (rankings.status === 'error' || rankings.data.length > source.count)
