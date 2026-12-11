@@ -18,6 +18,8 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
+import type { IncomingMessage } from 'node:http';
+import { request } from 'node:https';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { readBoundedUtf8 } from './read-bounded.ts';
 import { accountCursorPayload } from './toss-account-pagination.ts';
@@ -576,7 +578,21 @@ function retryableStatus(status: number) {
   return status === 429 || status >= 500;
 }
 
-function failure(response: Response, body: unknown) {
+function sendOnce(
+  url: URL,
+  method: string,
+  headers: Record<string, string>,
+  signal: AbortSignal,
+  body?: string,
+) {
+  return new Promise<IncomingMessage>((resolve, reject) => {
+    const req = request(url, { method, headers, signal }, resolve);
+    req.once('error', reject);
+    req.end(body);
+  });
+}
+
+function failure(response: Pick<Response, 'status' | 'headers'>, body: unknown) {
   const envelope = body && typeof body === 'object' && 'error' in body ? body.error : undefined;
   const raw =
     envelope && typeof envelope === 'object' && 'code' in envelope
@@ -597,6 +613,7 @@ function failure(response: Response, body: unknown) {
   const accessCode = accessFailureCode(response.status);
   let code = 'UPSTREAM_ERROR';
   if (accessCode) code = accessCode;
+  else if (response.status === 421) code = 'UPSTREAM_ERROR';
   else if (providerCode === 'account-not-found' || providerCode === 'account-header-required')
     code = 'ACCOUNT_SELECTION_REQUIRED';
   else if (
@@ -829,8 +846,8 @@ export class TossClient {
     const abort = () =>
       rejectDeadline(new TossError(this.signal.aborted ? 'INTERRUPTED' : 'TIMEOUT'));
     signal.addEventListener('abort', abort, { once: true });
-    let flight: Promise<Response> | undefined;
-    let receivedResponse: Response | undefined;
+    let flight: Promise<IncomingMessage> | undefined;
+    let receivedResponse: Pick<Response, 'status' | 'ok' | 'headers'> | undefined;
     let requestShared = 0n;
     let requestWall = 0,
       requestStarted = 0,
@@ -854,34 +871,39 @@ export class TossClient {
           requestStarted = performance.now();
           requestLimit = Math.max(1, Math.floor(Math.min(15000, this.remaining())));
           timer = setTimeout(() => controller.abort(), requestLimit);
-          flight = fetch(`https://openapi.tossinvest.com${path}`, {
-            method: token ? 'GET' : 'POST',
-            redirect: 'error',
-            signal,
-            headers: token
+          flight = sendOnce(
+            new URL(`https://openapi.tossinvest.com${path}`),
+            token ? 'GET' : 'POST',
+            token
               ? {
                   authorization: `Bearer ${token}`,
                   ...(account === undefined ? {} : { 'X-Tossinvest-Account': account }),
                 }
               : { 'content-type': 'application/x-www-form-urlencoded' },
-            ...(token
-              ? {}
-              : {
-                  body: new URLSearchParams({
-                    grant_type: 'client_credentials',
-                    client_id: this.clientId,
-                    client_secret: this.clientSecret,
-                  }).toString(),
-                }),
-          });
+            signal,
+            token
+              ? undefined
+              : new URLSearchParams({
+                  grant_type: 'client_credentials',
+                  client_id: this.clientId,
+                  client_secret: this.clientSecret,
+                }).toString(),
+          );
           void flight.catch(() => {});
         },
       );
       const result = await Promise.race([
         deadline,
         (async () => {
-          const response = await flight;
-          if (!response) throw new TossError('NETWORK_ERROR');
+          const incoming = await flight;
+          if (!incoming?.statusCode) throw new TossError('NETWORK_ERROR');
+          const status = incoming.statusCode;
+          if ([301, 302, 303, 307, 308].includes(status) && incoming.headers.location)
+            throw new TossError('NETWORK_ERROR');
+          const headers = new Headers();
+          for (let i = 0; i < incoming.rawHeaders.length; i += 2)
+            headers.append(incoming.rawHeaders[i], incoming.rawHeaders[i + 1]);
+          const response = { status, ok: status >= 200 && status < 300, headers };
           receivedResponse = response;
           let cooldownMs = 0;
           let oversized = false;
@@ -895,27 +917,19 @@ export class TossClient {
           if (cooldownMs > 0) this.coordination.publishCooldown(cooldownMs);
           if (oversized) throw new TossError('RESPONSE_INVALID');
           checkRequest();
-          const reader = response.body?.getReader();
           const chunks: Uint8Array[] = [];
           let bytes = 0;
-          try {
-            if (reader)
-              for (;;) {
-                const part = await reader.read();
-                checkRequest();
-                if (part.done) break;
-                bytes += part.value.length;
-                if (bytes > 1048576) {
-                  if (!token || !retryableStatus(response.status))
-                    throw new TossError('RESPONSE_INVALID');
-                  void reader.cancel().catch(() => {});
-                  return { response, body: undefined };
-                }
-                chunks.push(part.value);
-              }
-          } finally {
-            reader?.releaseLock();
+          for await (const chunk of incoming) {
+            checkRequest();
+            bytes += chunk.length;
+            if (bytes > 1048576) {
+              if (!token || !retryableStatus(response.status))
+                throw new TossError('RESPONSE_INVALID');
+              return { response, body: undefined };
+            }
+            chunks.push(chunk);
           }
+          checkRequest();
           let body: unknown;
           try {
             body = parseJson(
@@ -1026,7 +1040,7 @@ export class TossClient {
         recovered = false,
         retried = false;
       for (;;) {
-        let result: { response: Response; body: unknown };
+        let result: { response: Pick<Response, 'status' | 'ok' | 'headers'>; body: unknown };
         try {
           result = await this.transmit(path, token, account);
         } catch (error) {
