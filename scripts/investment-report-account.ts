@@ -26,6 +26,7 @@ export function collectAccount(read: typeof market) {
   const power = data?.power;
   const rows: Holding[] = [];
   let holdingsStatus: 'complete' | 'partial' | 'unavailable' = 'unavailable';
+  let holdingsRetrievedAt: string | null = null;
   let holdingsError = commonError ?? 'RESPONSE_INVALID';
   if (!commonError && record(holdings)) {
     if (holdings.error !== undefined) holdingsError = safeAccountError(holdings.error);
@@ -36,6 +37,7 @@ export function collectAccount(read: typeof market) {
       Array.isArray(holdings.value.rows)
     ) {
       holdingsStatus = holdings.value.partial ? 'partial' : 'complete';
+      holdingsRetrievedAt = holdings.retrievedAt;
       for (const row of holdings.value.rows) {
         if (
           !record(row) ||
@@ -64,8 +66,7 @@ export function collectAccount(read: typeof market) {
     rows,
     holdingsStatus,
     holdingsError: holdingsStatus === 'complete' ? null : holdingsError,
-    holdingsRetrievedAt:
-      holdingsStatus !== 'unavailable' && record(holdings) ? holdings.retrievedAt : null,
+    holdingsRetrievedAt,
     cashBuyingPowerUSD: validPower ? power.value : null,
     powerError: validPower
       ? null
