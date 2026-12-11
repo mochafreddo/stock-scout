@@ -281,6 +281,25 @@ test('an explicit replacement identifies the prior release; a later conflicting 
   );
 });
 
+test('a later withdrawal supersedes only its stated period and release time', (t) => {
+  const denial = release.replace('will release', 'will not release');
+  const replacement = release + 'on December 2, 2026.';
+  for (const [notice, next, status, when] of [
+    [denial + 'on November 27, 2026.', [], 'unknown', null],
+    [denial + 'at 1:00 p.m. Eastern Time on November 27, 2026.', [], 'unknown', null],
+    [denial + 'at 2:00 p.m. Eastern Time on November 27, 2026.', [], 'inside', earlyClose],
+    [denial.replace('third', 'fourth') + 'on November 27, 2026.', [], 'inside', earlyClose],
+    [denial + 'on November 27, 2026.', [replacement], 'outside', '2026-12-02'],
+  ]) {
+    const result = run(t, sources([initial, notice, ...next])).report.candidates[0].earnings;
+    assert.deepEqual([result.status, result.when], [status, when], notice);
+    if (status !== 'inside') {
+      const exhibits = [initial, notice, ...next].map((_, i) => filing(i).exhibit);
+      assert.deepEqual(result.sources, exhibits);
+    }
+  }
+});
+
 test('a calendar date is conclusive only if its whole range is on one side; missing session keeps the verified timing', (t) => {
   const partial = run(t, sources([release + 'on November 27, 2026.'])).report.candidates[0]
     .earnings;
