@@ -519,7 +519,7 @@ test('ambiguous ranked holdings are deferred while the union can exceed a candle
       price: { lastPrice: '10', basePrice: '10', changeRate: '0' },
     })),
   };
-  const { model, calls, text, result } = await report(t, [opinion('OUT', 'defer')], {
+  const { model, calls, readEvents, result } = await report(t, [opinion('OUT', 'defer')], {
     rankings,
     holdings: {
       ...summary,
@@ -544,8 +544,14 @@ test('ambiguous ranked holdings are deferred while the union can exceed a candle
     calls.filter(([cmd, id]) => cmd === 'stock' && id === 'DUAL'),
     [['stock', 'DUAL']],
   );
-  assert.ok(text.includes('DUAL · 판단 보류 · IDENTITY_AMBIGUOUS'));
-  assert.ok(text.includes('OUT · 판단 보류'));
+  const events = readEvents();
+  assert.equal(events.length, 2);
+  assert.deepEqual(events[0].model, model);
+  const { document } = events[1];
+  assert.equal(typeof document, 'string');
+  assert.ok([...document].length > 4096);
+  assert.ok(document.includes('DUAL · 판단 보류 · IDENTITY_AMBIGUOUS'));
+  assert.ok(document.includes('OUT · 판단 보류'));
 });
 
 test('a holding with an unknown type remains usable, while an invalid stock row defers review', async (t) => {
