@@ -105,9 +105,10 @@ function openRecord(
     (stat.mode & 0o777) !== 0o600
   )
     throw new Error('owner_unavailable');
-  const db = new DatabaseSync(path);
+  // Simultaneous BEGINs can both return SQLITE_BUSY while upgrading transient read locks.
+  const db = new DatabaseSync(path, { timeout: 50 });
   try {
-    db.exec('PRAGMA locking_mode=EXCLUSIVE; PRAGMA synchronous=EXTRA; BEGIN EXCLUSIVE; COMMIT;');
+    db.exec('PRAGMA synchronous=EXTRA; BEGIN EXCLUSIVE; PRAGMA locking_mode=EXCLUSIVE; COMMIT;');
     if (initial) {
       db.exec(
         'CREATE TABLE owner(id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL, checksum TEXT NOT NULL)',

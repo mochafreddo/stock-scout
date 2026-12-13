@@ -17,6 +17,7 @@ import {
 } from '../scripts/trading-order-owner.ts';
 import { simulateTradingRisk } from '../scripts/trading-risk.ts';
 import { executionFixture } from './trading-execution-fixture.mjs';
+import { pairContenders } from './trading-sqlite-contention.mjs';
 
 async function setup(t, reply) {
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'synthetic-owner-')));
@@ -69,6 +70,7 @@ function start({ directory, port }, mode = 'normal') {
   const worker = fileURLToPath(new URL('./trading-order-owner-worker.mjs', import.meta.url));
   const child = spawn(process.execPath, [worker, directory, String(port), mode], {
     env: {},
+    stdio: mode === 'contend' ? ['ignore', 'pipe', 'pipe', 'pipe'] : 'pipe',
     timeout: 10000,
   });
   const stdout = text(child.stdout);
@@ -80,6 +82,38 @@ function start({ directory, port }, mode = 'normal') {
   });
   return { child, done };
 }
+
+test('simultaneous account opens retain one owner across commits and dispatch each order once', async (t) => {
+  const fixture = await setup(t);
+  const pair = pairContenders(t);
+  const results = await Promise.all(
+    Array.from({ length: 2 }, () => {
+      const { child, done } = start(fixture, 'contend');
+      pair(child);
+      return done;
+    }),
+  );
+  const [busy, winner] = results.sort((a, b) => a.length - b.length);
+  assert.deepEqual(busy, [{ status: 'held', reason: 'owner_busy' }]);
+  assert.deepEqual(
+    winner.map((row) => row.status),
+    ['accepted', 'accepted'],
+  );
+  assert.deepEqual(
+    fixture.requests.map((row) => row.side),
+    ['SELL', 'BUY'],
+  );
+  const { sessions, attempts } = fixture.read();
+  assert.equal(sessions.length, 1);
+  assert.deepEqual(
+    attempts.map((row) => row.receipt.orderId),
+    ['mock-1', 'mock-2'],
+  );
+  assert.deepEqual(
+    attempts.map((row) => row.order.clientOrderId),
+    fixture.requests.map((row) => row.clientOrderId),
+  );
+});
 
 test('a competing process cannot dispatch while the first owns the account', async (t) => {
   const waiting = Promise.withResolvers();

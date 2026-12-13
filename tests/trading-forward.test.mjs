@@ -11,7 +11,6 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { candleQuery } from '../scripts/toss-candles.ts';
@@ -22,6 +21,7 @@ import {
 } from '../scripts/trading-forward.ts';
 import { replayTradingHistory } from '../scripts/trading-replay.ts';
 import { freezeTradingStrategies } from '../scripts/trading-strategy.ts';
+import { pairContenders } from './trading-sqlite-contention.mjs';
 
 const dates = ['2025-09-22', '2025-09-23', '2025-09-24', '2025-09-25', '2025-09-26'];
 const strategies = freezeTradingStrategies({
@@ -375,22 +375,16 @@ test('unsafe permissions, lost writes, damaged records and missing storage canno
 test('simultaneous processes commit one fill and send no requests', async (t) => {
   const directory = start(t);
   const input = JSON.stringify([directory, plan, day(0, [100])]);
-  const gates = { begin: [], close: [] };
+  const pair = pairContenders(t);
   const attempts = Array.from(
     { length: 2 },
     () =>
       new Promise((resolve, reject) => {
         const child = spawn(process.execPath, ['tests/trading-forward-child.mjs'], {
-          stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
+          stdio: ['pipe', 'ignore', 'pipe', 'pipe'],
           timeout: 15000,
         });
-        createInterface({ input: child.stdout }).on('line', (stage) => {
-          const gate = gates[stage];
-          gate.push(child.stdio[3]);
-          if (gate.length === 2) {
-            for (const pipe of gate) pipe.write('x');
-          }
-        });
+        pair(child);
         let error = '';
         child.stderr.on('data', (chunk) => {
           error += chunk;
@@ -401,8 +395,6 @@ test('simultaneous processes commit one fill and send no requests', async (t) =>
       }),
   );
   assert.deepEqual((await Promise.all(attempts)).sort(), [0, 1]);
-  assert.equal(gates.begin.length, 2);
-  assert.equal(gates.close.length, 2);
   const saved = readTradingForward(directory);
   assert.equal(saved.days.length, 1);
   assert.equal(saved.days[0].orders.length, 1);
