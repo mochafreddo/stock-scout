@@ -1,7 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
-import { createServer, type IncomingMessage } from 'node:http';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { validDate } from './toss-sessions.ts';
 import { reconcileTradingAccount, type TradingAccountSnapshot } from './trading-account.ts';
 import { readTradingAdjudication, submitTradingDecision } from './trading-adjudication.ts';
@@ -12,14 +12,24 @@ import {
   flushTradingNotifications,
   monitorTradingNotifications,
 } from './trading-notification-workflow.ts';
-import { readTradingOwner, submitTradingControl } from './trading-order-owner.ts';
+import {
+  readTradingOwner,
+  submitTradingControl,
+  submitTradingSupervision,
+} from './trading-order-owner.ts';
 import { readTradingReport, type TradingReportSource } from './trading-report.ts';
 import { readTradingReportConfig } from './trading-report-config.ts';
 import { reportDayPage, reportPage, unavailableReportPage } from './trading-report-page.ts';
+import {
+  currentStart,
+  type SupervisionSettings,
+  supervisionStatus,
+} from './trading-supervision.ts';
+import { currentTradingSlot, runTradingOrderJob } from './trading-transition.ts';
 
 export type TradingConsoleState = Omit<
   ConsoleStatus,
-  'strategyApproved' | 'liveOrders' | 'account' | 'control'
+  'strategyApproved' | 'liveOrders' | 'account' | 'control' | 'limited'
 > & {
   accountId: string;
   account?: { asOf: string; snapshot: TradingAccountSnapshot };
@@ -61,6 +71,7 @@ export async function startTradingConsole({
   forwardReport,
   adjudicationDirectory,
   control,
+  supervision,
 }: {
   passphrase: string;
   approvedAccountId: string | null;
@@ -68,13 +79,51 @@ export async function startTradingConsole({
   forwardReport?: TradingReportSource;
   adjudicationDirectory?: string;
   control?: TradingControlSource;
+  supervision?: SupervisionSettings;
 }) {
   if (passphrase.trim().length < 16 || passphrase.length > 256 || /[\r\n]/.test(passphrase)) {
     throw new Error('접속 암호는 한 줄로 16~256자를 입력하세요.');
   }
+  const limited =
+    supervision && control && forwardReport && adjudicationDirectory
+      ? { settings: supervision, control, report: forwardReport, adjudicationDirectory }
+      : undefined;
   const expected = digest(passphrase);
   const lifetime = 15 * 60;
   let session: { cookie: string; nonce: string; expiresAt: number } | undefined;
+  let stream:
+    | {
+        id: string;
+        pulse: string;
+        lastSeen: number;
+        login: NonNullable<typeof session>;
+        response: ServerResponse;
+      }
+    | undefined;
+  function connected(id: string) {
+    const now = Date.now();
+    if (
+      !stream ||
+      stream.id !== id ||
+      !session ||
+      stream.login !== session ||
+      stream.response.destroyed ||
+      stream.response.writableEnded ||
+      !stream.response.socket?.writable ||
+      !server.listening ||
+      now >= session.expiresAt ||
+      now < stream.lastSeen ||
+      now - stream.lastSeen >= 5000
+    )
+      return false;
+    const state = readStatus();
+    return (
+      state?.mode === 'paper' &&
+      state.accountId === approvedAccountId &&
+      state.accountId === control?.scope.accountId &&
+      state.strategyVersion === control.scope.strategyVersion
+    );
+  }
   const server = createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader(
@@ -96,6 +145,7 @@ export async function startTradingConsole({
         res.writeHead(401, { 'Content-Type': 'text/html; charset=utf-8' }).end(loginPage(true));
         return;
       }
+      stream?.response.end();
       session = {
         cookie: `${cookieName}=${randomBytes(32).toString('hex')}`,
         nonce: randomBytes(24).toString('hex'),
@@ -113,7 +163,10 @@ export async function startTradingConsole({
       adjudicationDirectory &&
       req.url === '/adjudication' &&
       (req.method === 'GET' || req.method === 'POST');
-    const action = control && req.url === '/control' && req.method === 'POST';
+    const supervise = limited && req.url === '/supervision' && req.method === 'POST';
+    const pulse = limited && req.url === '/supervision/pulse' && req.method === 'POST';
+    const action =
+      pulse || supervise || (control && req.url === '/control' && req.method === 'POST');
     const logout = req.method === 'POST' && req.url === '/logout';
     const date = req.url?.startsWith('/reports/') ? req.url.slice(9) : undefined;
     const reportRequest =
@@ -140,6 +193,7 @@ export async function startTradingConsole({
       return;
     }
     if (logout) {
+      stream?.response.end();
       session = undefined;
       res
         .writeHead(303, {
@@ -159,6 +213,24 @@ export async function startTradingConsole({
         res.writeHead(403).end();
         return;
       }
+    }
+    if (pulse) {
+      try {
+        if (
+          stream &&
+          form?.size === 1 &&
+          form.get('pulse') === stream.pulse &&
+          connected(stream.id)
+        ) {
+          stream.lastSeen = Date.now();
+          res.writeHead(204).end();
+          return;
+        }
+      } catch {
+        stream?.response.end();
+      }
+      res.writeHead(403).end();
+      return;
     }
     function currentState() {
       const state = readStatus();
@@ -181,6 +253,7 @@ export async function startTradingConsole({
       state = null;
     }
     if (!state || !approvedAccountId?.trim() || state.accountId !== approvedAccountId) {
+      stream?.response.end();
       const error = state ? 'account_not_approved' : 'status_unknown';
       res.writeHead(state ? 403 : 503).end(json ? JSON.stringify({ error }) : deniedPage(error));
       return;
@@ -229,6 +302,9 @@ export async function startTradingConsole({
       }
       return;
     }
+    let started: string | undefined;
+    let connectedNow = false;
+    let limits: ConsoleStatus['limited'];
     let currentControl: ConsoleStatus['control'];
     if (control) {
       const { directory, scope } = control;
@@ -252,6 +328,23 @@ export async function startTradingConsole({
             return;
           }
           form.delete('nonce');
+
+          if (supervise && limited) {
+            const id = submitTradingSupervision(limited, form);
+            if (!id) {
+              res.writeHead(409).end('현재 승인 범위를 다시 확인하세요.');
+              return;
+            }
+            stream?.response.end();
+            if (form.get('action') === 'activate') {
+              res.writeHead(303, { Location: '/' }).end();
+              return;
+            }
+            started = id;
+          }
+        }
+        if (form && !supervise) {
+          if (form.get('action') === 'stop') stream?.response.end();
           let snapshot: TradingAccountSnapshot | undefined;
           if (form.get('action') === 'approve_loss' || form.get('action') === 'approve_reset') {
             const current = session;
@@ -290,8 +383,19 @@ export async function startTradingConsole({
           res.writeHead(303, { Location: '/' }).end();
           return;
         }
-        currentControl = controlStatus(scope, readTradingOwner(directory, scope));
+        const record = readTradingOwner(directory, scope);
+        currentControl = controlStatus(scope, record);
+        if (limited) {
+          limits = supervisionStatus(limited, record);
+          const id = started || stream?.id;
+          connectedNow =
+            !!id &&
+            limits.approved &&
+            currentStart(record, limits.target, id) &&
+            (id === started || connected(id));
+        }
       } catch {
+        if (action) stream?.response.end();
         res
           .writeHead(503)
           .end(
@@ -317,19 +421,66 @@ export async function startTradingConsole({
       strategyApproved:
         state.strategyVersion.trim().length > 0 &&
         state.strategyVersion === state.approvedStrategyVersion,
-      supervision: state.supervision,
+      limited: limits,
+      supervision: limited ? (connectedNow ? 'connected' : 'disconnected') : state.supervision,
       restrictions: state.restrictions,
       liveOrders: false,
     };
-    res.end(
-      json
-        ? JSON.stringify(status)
-        : statusPage(status, forwardReport !== undefined && state.mode === 'paper', session.nonce),
+    const withReports = forwardReport !== undefined && state.mode === 'paper';
+    if (!started || !connectedNow) {
+      res.end(json ? JSON.stringify(status) : statusPage(status, withReports, session.nonce));
+      return;
+    }
+    const token = randomBytes(24).toString('hex');
+    stream = { id: started, login: session, response: res, pulse: token, lastSeen: Date.now() };
+    const policy = res.getHeader('Content-Security-Policy');
+    res.setHeader(
+      'Content-Security-Policy',
+      `${policy}; script-src 'nonce-${token}'; connect-src 'self'`,
     );
+    res.write(statusPage(status, withReports, session.nonce, token));
+    const heartbeat = setInterval(() => {
+      try {
+        if (
+          !connected(started) ||
+          !limited ||
+          !currentTradingSlot(limited.settings.slot, limited.control.now())
+        )
+          res.end();
+      } catch {
+        res.end();
+      }
+    }, 1000);
+    res.once('close', () => {
+      clearInterval(heartbeat);
+      if (stream?.response === res) stream = undefined;
+    });
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  return server;
+  return Object.assign(server, {
+    runSupervisedOrders(
+      plan: Parameters<typeof runTradingOrderJob>[4],
+      io: Parameters<typeof runTradingOrderJob>[5],
+      riskDay?: Parameters<typeof runTradingOrderJob>[6],
+    ) {
+      if (!limited) throw new Error('supervision_unavailable');
+      const { control, report, settings } = limited;
+      const source = { ...control, scope: structuredClone(control.scope) };
+      return runTradingOrderJob(
+        source,
+        report,
+        settings.slot,
+        settings.evidence,
+        structuredClone(plan),
+        {
+          ...io,
+          supervision: { context: limited, id: stream?.id, connected },
+        },
+        riskDay,
+      );
+    },
+  });
 }
 
 if (import.meta.main) {

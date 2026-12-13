@@ -2,6 +2,8 @@ import { displayAccountUnits, type reconcileTradingAccount } from './trading-acc
 
 import type { controlStatus } from './trading-control.ts';
 
+import type { supervisionStatus } from './trading-supervision.ts';
+
 const modes = { paper: '모의 운용', supervised: '제한적 실전', unattended: '무인 실전' };
 const supervision = {
   connected: '연결됨',
@@ -13,6 +15,7 @@ const supervision = {
 
 export type ConsoleStatus = {
   control?: ReturnType<typeof controlStatus>;
+  limited?: ReturnType<typeof supervisionStatus>;
   account?: ReturnType<typeof reconcileTradingAccount>['summary'];
   mode: keyof typeof modes;
   accountLabel: string;
@@ -252,7 +255,63 @@ function notificationSection(notification: NonNullable<ConsoleStatus['control']>
     <p>${deliveries[notification.delivery]} · 사용자 수신 미확인</p></section>`;
 }
 
-export function statusPage(status: ConsoleStatus, withReports = false, nonce = '') {
+function supervisionSection(status: ConsoleStatus, nonce: string) {
+  const { limited, control } = status;
+  if (!limited || !control) return '';
+  const usd = (value: string) => `${displayAccountUnits(BigInt(value), 2)} USD`;
+  const won = (value: string) => `${displayAccountUnits(BigInt(value), 4)}원`;
+  const { risk, approved, eligible } = limited;
+  return `<section><h2>제한적 실전 연습 · 합성 자료</h2>
+    <p>미국 거래일 ${escapeText(limited.date)} · ${approved ? '활성화 승인됨' : '활성화 보류'}</p>
+    <dl>
+    <div class="row"><dt>운용 자금</dt><dd>${limited.initialKrw}원</dd></div>
+    <div class="row"><dt>위험 기준점</dt><dd>${won(risk.basisKrwE4)}</dd></div>
+    <div class="row"><dt>낙폭 / 손실 한도</dt><dd>${risk.drawdownPercent.map((v, i) => `${v}% / ${won(risk.lossKrwE4[i])}`).join(' · ')}</dd></div>
+    <div class="row"><dt>연 변동성 경고 기준</dt><dd>${limited.annualVolatilityLimit ?? '미설정'}</dd></div>
+    <div class="row"><dt>매도 허용 종목</dt><dd>${limited.sellListingIds.map(escapeText).join(', ') || '없음'}</dd></div>
+    <div class="row"><dt>기존·수동 매도 승인</dt><dd>${limited.manual.map((row) => escapeText(`${row.listingId} ${row.quantity}주`)).join(', ') || '없음'}</dd></div>
+    <div class="row"><dt>제안 누적 매수 한도</dt><dd>${usd(limited.buyCapUsdCents)}</dd></div>
+    <div class="row"><dt>기존 승인 한도</dt><dd>${usd(limited.approvedCapUsdCents)}</dd></div>
+    <div class="row"><dt>확정 매수 비용</dt><dd>${usd(limited.spentUsdCents)}</dd></div>
+    <div class="row"><dt>미확인·미체결 예약</dt><dd>${usd(limited.reservedUsdCents)}</dd></div>
+    <div class="row"><dt>남은 매수 한도</dt><dd>${usd(limited.remainingUsdCents)}</dd></div>
+    </dl>
+    ${limited.approvedAt ? `<p>최근 승인 ${escapeText(limited.approvedAt)}</p>` : ''}
+    ${limited.startedAt ? `<p>최근 감독 시작 ${escapeText(limited.startedAt)}</p>` : ''}
+    ${
+      !eligible
+        ? '<p class="warning">전략 채택과 전환 근거, 계좌 대조와 회차를 확인하세요.</p>'
+        : status.supervision === 'connected'
+          ? '<p>이 화면을 닫으면 감독이 끝납니다. 최신 한도는 새 탭에서 확인하세요.</p><a href="/" target="_blank" rel="noopener">최신 현황 열기</a>'
+          : `<form method="post" action="/supervision">
+      <input type="hidden" name="nonce" value="${nonce}">
+      <input type="hidden" name="revision" value="${control.revision}">
+      <input type="hidden" name="target" value="${limited.target}">
+      ${approved ? '<button name="action" value="start">이번 회차 감독 시작</button>' : '<button name="action" value="activate">표시한 범위로 합성 운용 승인</button>'}</form>`
+    }
+    </section>`;
+}
+
+function supervise(token: string) {
+  return `<script nonce="${token}">
+    async function pulse() {
+      try {
+        const response = await fetch('/supervision/pulse', {
+          method: 'POST', body: new URLSearchParams({ pulse: '${token}' }),
+          signal: AbortSignal.timeout(3000), redirect: 'error'
+        });
+        if (response.status === 204) {
+          setTimeout(pulse, 1000);
+          return;
+        }
+      } catch {}
+      location.replace('/');
+    }
+    pulse();
+  </script>`;
+}
+
+export function statusPage(status: ConsoleStatus, withReports = false, nonce = '', pulse?: string) {
   const { mode, accountLabel, strategyVersion, strategyApproved } = status;
   const restrictions = [
     ...status.restrictions,
@@ -278,6 +337,7 @@ export function statusPage(status: ConsoleStatus, withReports = false, nonce = '
       <div class="row"><dt>전략 승인</dt><dd>${strategyApproved ? '승인됨' : '<span class="warning">미승인</span>'}</dd></div>
       <div class="row"><dt>감독 연결</dt><dd>${supervision[status.supervision]}</dd></div>
     </dl></section>
+    ${supervisionSection(status, nonce)}${pulse ? supervise(pulse) : ''}
     <section><h2>현재 제한</h2>${
       restrictions.length
         ? `<ul>${restrictions.map((item) => `<li>${escapeText(item)}</li>`).join('')}</ul>`

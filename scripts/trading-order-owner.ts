@@ -50,6 +50,13 @@ import {
   type RiskScope,
   simulateTradingRisk,
 } from './trading-risk.ts';
+import {
+  applySupervision,
+  type SupervisedDispatch,
+  type SupervisionContext,
+  type SupervisionRecord,
+  supervisionHold,
+} from './trading-supervision.ts';
 
 export type CancellationReason = 'buy_stop' | 'strategy_stop' | 'emergency_stop';
 type Cancellation = {
@@ -60,6 +67,7 @@ type Cancellation = {
 };
 type Receipt = Awaited<ReturnType<ExecutionOwner['submit']>>;
 export type TradingOwnerRecord = {
+  supervision?: SupervisionRecord;
   control: TradingControl;
   notifications?: TradingNotifications;
   journal: RiskJournal;
@@ -82,7 +90,7 @@ function openRecord(
   directory: string,
   scope: RiskScope,
   initial?: RiskJournal,
-  notifications = false,
+  options?: { notifications?: boolean; supervision?: boolean },
 ) {
   if (!privateStateDirectory(directory)) throw new Error('owner_unavailable');
   const path = join(directory, `orders-${digest(scope.accountId)}.sqlite`);
@@ -105,7 +113,8 @@ function openRecord(
       const data = JSON.stringify({
         control: { revision: randomUUID(), manual: false, failures: [], history: [] },
         journal: initial,
-        ...(notifications && { notifications: newTradingNotifications() }),
+        ...(options?.notifications && { notifications: newTradingNotifications() }),
+        ...(options?.supervision && { supervision: { approvals: [], starts: [] } }),
         sessions: [],
         attempts: [],
         mismatch: false,
@@ -179,10 +188,10 @@ export function initializeTradingOwner(
   directory: string,
   scope: RiskScope,
   journal: RiskJournal,
-  options?: { notifications?: boolean },
+  options?: { notifications?: boolean; supervision?: boolean },
 ) {
   simulateTradingRisk(scope, [], journal);
-  openRecord(directory, scope, journal, options?.notifications).close();
+  openRecord(directory, scope, journal, options).close();
 }
 
 export function readTradingOwner(directory: string, scope: RiskScope) {
@@ -197,6 +206,22 @@ function markFailure(control: TradingControl, reason: TradingFailure, at: string
   if (!control.failures.includes(reason)) control.failures.push(reason);
   control.history.push({ action: 'failure', failures: [reason], at });
   control.revision = randomUUID();
+}
+
+export function submitTradingSupervision(context: SupervisionContext, form: URLSearchParams) {
+  const { directory, scope } = context.control;
+  const record = openRecord(directory, scope);
+  try {
+    const { state } = record;
+    if (dispatchStop(state.control)) return false;
+    const id = applySupervision(context, form, state);
+    if (!id) return false;
+    state.control.revision = randomUUID();
+    record.save();
+    return id;
+  } finally {
+    record.close();
+  }
 }
 
 export function submitTradingControl(
@@ -352,8 +377,9 @@ export function verifyTradingDaily(
   report: TradingReportSource,
   date: string,
   at: string,
+  owner: TradingOwnerRecord = readTradingOwner(source.directory, source.scope),
 ) {
-  const { notifications } = readTradingOwner(source.directory, source.scope);
+  const { notifications } = owner;
   const attempt = notifications?.daily[date];
   const delivery =
     attempt?.status === 'accepted' && attempt.target === notificationTarget(source, 'daily')
@@ -573,7 +599,9 @@ function notification(state: TradingOwnerRecord) {
   return null;
 }
 
-type ExecutionIO = Pick<ExecutionOwner, 'now' | 'refresh' | 'authorize' | 'submit'>;
+type ExecutionIO = Pick<ExecutionOwner, 'now' | 'refresh' | 'authorize' | 'submit'> & {
+  supervision?: SupervisedDispatch;
+};
 
 function verifiedRisk(
   plan: ExecutionPlan,
@@ -622,12 +650,24 @@ export async function runTradingOwner(
     record.save(at);
     const reason = dispatchStop(state.control) ?? notification(state);
     if (reason) return [{ status: 'held', reason }];
+    function supervisionBlock() {
+      const hold = supervisionHold(io.supervision, state, plan.scope, pending);
+      if (hold === 'transition') {
+        if (pending) pending.receipt = { status: 'not_sent' };
+        const time = io.now();
+        markFailure(state.control, hold, time);
+        record.save(time);
+      }
+      return hold;
+    }
+    const hold = supervisionBlock();
+    if (hold) return [{ status: 'held', reason: hold }];
     const result = await executeTradingSession(plan, {
       now: io.now,
       authorize(attempt) {
         if (io.authorize(attempt) !== true || dispatchStop(state.control)) return false;
         record.verify();
-        return true;
+        return !supervisionBlock();
       },
       async refresh(listingId) {
         const revision = state.control.revision;

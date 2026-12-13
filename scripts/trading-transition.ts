@@ -12,6 +12,7 @@ import {
 import {
   readTradingOwner,
   recordTradingFailure,
+  type TradingOwnerRecord,
   verifyTradingDaily,
 } from './trading-order-owner.ts';
 import { readTradingReport, type TradingReportSource } from './trading-report.ts';
@@ -29,7 +30,7 @@ function syntheticJob({ mode, trigger }: Slot) {
   return mode === 'synthetic' && (trigger === 'scheduled' || trigger === 'manual');
 }
 
-function current(slot: Slot, at: string) {
+export function currentTradingSlot(slot: Slot, at: string) {
   const { date, opensAt, closesAt } = slot;
   return (
     syntheticJob(slot) &&
@@ -48,7 +49,7 @@ export async function runTradingReportJob(
   slot: Slot & { action: 'inspect' | 'daily' },
 ) {
   const at = source.now();
-  if (!current(slot, at)) return null;
+  if (!currentTradingSlot(slot, at)) return null;
   if (slot.action === 'inspect') {
     const generated = readTradingReport(report, source.scope, at).days.some(
       (day) => day.date === slot.date && day.evidence,
@@ -56,7 +57,7 @@ export async function runTradingReportJob(
     return generated ? 'generated' : null;
   }
   if (slot.action !== 'daily') return null;
-  return notifyTradingDaily(source, report, slot.date, (time) => current(slot, time));
+  return notifyTradingDaily(source, report, slot.date, (time) => currentTradingSlot(slot, time));
 }
 
 const required = {
@@ -108,6 +109,7 @@ export function assessTradingTransition(
   source: Parameters<typeof notifyTradingDaily>[0],
   report: TradingReportSource,
   evidence: TradingTransitionEvidence = {},
+  owner?: TradingOwnerRecord,
 ) {
   const at = source.now();
   const { version, observedAt, receipt, approval } = evidence;
@@ -124,7 +126,7 @@ export function assessTradingTransition(
   )
     blockers.push('observedAt');
   const target = approvedTradingNotificationTarget(source.notificationChannel, 'daily');
-  const daily = receipt && verifyTradingDaily(source, report, receipt.date, at);
+  const daily = receipt && verifyTradingDaily(source, report, receipt.date, at, owner);
   if (!daily?.delivery) blockers.push('delivery');
   if (!daily?.generated) blockers.push('report');
   if (
@@ -170,7 +172,7 @@ export async function runTradingOrderJob(
 ): Promise<ExecutionResult[]> {
   if (slot.action !== 'orders') return [{ status: 'held', reason: 'wrong_job' }];
   const now = source.now();
-  if (!current(slot, now) || slot.date !== plan.day.date) {
+  if (!currentTradingSlot(slot, now) || slot.date !== plan.day.date) {
     if (syntheticJob(slot) && validTime(now)) {
       const state = readTradingOwner(source.directory, source.scope);
       if (
@@ -204,6 +206,6 @@ export async function runTradingOrderJob(
   const snapshot = await source.snapshot();
   return runTradingWithNotifications(source, plan, snapshot, {
     ...io,
-    authorize: (attempt) => current(slot, source.now()) && io.authorize(attempt),
+    authorize: (attempt) => currentTradingSlot(slot, source.now()) && io.authorize(attempt),
   });
 }
