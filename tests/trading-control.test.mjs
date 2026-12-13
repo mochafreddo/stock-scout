@@ -610,6 +610,119 @@ test('a confirmed loss during pre-send refresh remains binding on the next refre
   assert.deepEqual((await restarted.read()).reasons, ['strategy_stop']);
 });
 
+for (const [rate, orders, reasons] of [
+  [700, [], ['strategy_stop']],
+  [800, ['SELL'], ['buy_stop']],
+  [1000, ['SELL', 'BUY'], []],
+]) {
+  test(`pre-send refresh repairs today's missing flows at FX ${rate} and preserves restrictions after rebound`, async (t) => {
+    const { source, owner, open, run, requests } = await setup(t);
+    const refresh = owner.refresh;
+    const { day } = refresh().risk;
+    await trading.monitorTradingControl(source, { ...day, flows: null });
+    owner.refresh = (id) => {
+      const check = refresh();
+      if (id?.startsWith('NYSE:E')) {
+        check.snapshot.exchange.data = String(rate);
+        check.risk.day.account.krwPerUsdHundredths = BigInt(rate * 100);
+        check.risk.journal = simulateTradingRisk(source.scope, [check.risk.day]).journal;
+      }
+      return check;
+    };
+    const results = await run();
+    assert.deepEqual(
+      requests.map((order) => order.side),
+      orders,
+    );
+    assert.deepEqual(
+      results.map((row) => row.reason ?? row.status),
+      [
+        orders.length ? 'accepted' : 'risk_restricted',
+        orders.length === 2 ? 'accepted' : 'risk_restricted',
+      ],
+    );
+    const saved = trading.readTradingOwner(source.directory, source.scope);
+    assert.equal(saved.journal.pendingDate, null);
+    assert.equal(saved.deferredRisk, undefined);
+    await trading.monitorTradingControl(source, day);
+    const restarted = await open();
+    assert.deepEqual((await restarted.read()).reasons, reasons);
+  });
+}
+
+for (const correction of [
+  'complete',
+  'rewritten flow',
+  'wrong account',
+  'wrong journal',
+  'review',
+  'wrong valuation',
+]) {
+  test(`pre-send repair checks deferred transfers and prior history (${correction})`, async (t) => {
+    const { source, owner, requests, run } = await setup(t);
+    const { now, refresh } = owner;
+    owner.now = () => '2025-09-29T13:45:00Z';
+    const yesterday = refresh();
+    const prior = { ...yesterday.risk.day, date: '2025-09-29' };
+    await trading.monitorTradingControl(source, { ...prior, flows: null });
+    owner.now = now;
+    const {
+      snapshot,
+      risk: { day },
+    } = refresh();
+    const flow = { kind: 'cash', beforeKrwE4: 10000000000n, amountKrwE4: 100000000n };
+    day.flows = [flow];
+    snapshot.exchange.data = '700';
+    day.account.krwPerUsdHundredths = 70000n;
+    source.snapshot = () => snapshot;
+    await trading.monitorTradingControl(source, day);
+    await trading.monitorTradingControl(
+      source,
+      { ...day, flows: null },
+      {
+        day: prior,
+        snapshot: yesterday.snapshot,
+      },
+    );
+    const read = () => trading.readTradingOwner(source.directory, source.scope);
+    const before = read();
+    assert.equal(before.journal.pendingDate, day.date);
+    owner.refresh = () => {
+      const check = refresh();
+      const current = check.risk.day;
+      current.flows = correction === 'rewritten flow' ? [] : [flow];
+      if (correction === 'review') current.review = { stage: 30, userApproved: true };
+      if (correction === 'wrong valuation') current.account.krwPerUsdHundredths = 80000n;
+      check.risk.journal = simulateTradingRisk(source.scope, [prior, current]).journal;
+      if (correction === 'wrong account') current.accountId = 'other';
+      if (correction === 'wrong journal') check.risk.journal.entries.shift();
+      return check;
+    };
+    const results = await run();
+    assert.deepEqual(requests, []);
+    const saved = read();
+    if (correction === 'complete') {
+      assert.deepEqual(
+        results.map((row) => row.reason),
+        ['risk_restricted', 'risk_restricted'],
+      );
+      assert.equal(saved.journal.pendingDate, null);
+      assert.equal(saved.deferredRisk, undefined);
+      const replay = simulateTradingRisk(source.scope, [], saved.journal);
+      assert.deepEqual(
+        replay.history.map((row) => row.currentStage),
+        [0, 30, 0],
+      );
+      assert.equal(replay.stage, 30);
+      assert.equal(replay.pnlKrwE4, -100000000n);
+    } else {
+      assert.equal(results[0].reason, 'risk_unconfirmed');
+      assert.deepEqual(saved.journal, before.journal);
+      assert.deepEqual(saved.deferredRisk, before.deferredRisk);
+    }
+  });
+}
+
 test('owner monitoring requires dated pending evidence and a fresh account reconciliation after restart', async (t) => {
   const { source, owner, open, requests } = await setup(t);
   const app = await open();

@@ -97,7 +97,7 @@ export function observeTradingNotifications(
     reasons.push(current.manual ? 'control_stopped' : 'control_resumed');
   if (
     current.risk.stage !== previous.risk.stage ||
-    current.risk.crossings > (previous.risk.crossings ?? 0) ||
+    current.risk.crossings > previous.risk.crossings ||
     current.risk.unconfirmed !== previous.risk.unconfirmed
   )
     reasons.push('risk_changed');

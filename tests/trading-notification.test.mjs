@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { json } from 'node:stream/consumers';
 import { test } from 'node:test';
 import { startTradingConsole } from '../scripts/trading-console.ts';
@@ -638,6 +639,94 @@ for (const mode of [
     }
   });
 }
+
+test('a complete pre-send repair cannot bypass its pending risk notification', async (t) => {
+  const { monitorTradingNotifications, flushTradingNotifications } = await import(
+    '../scripts/trading-notification-workflow.ts'
+  );
+  const { control, owner, state, inbox, run } = await setup(t);
+  const { day } = owner.refresh().risk;
+  assert.equal(await monitorTradingNotifications(control, { ...day, flows: null }), 'accepted');
+  const results = await run();
+  assert.deepEqual(
+    results.map((row) => row.reason),
+    ['risk_restricted', 'risk_restricted'],
+  );
+  assert.equal(state().journal.pendingDate, null);
+  assert.equal(state().notifications.immediate.status, 'pending');
+  assert.deepEqual(state().attempts, []);
+  assert.equal(await flushTradingNotifications(control), 'accepted');
+  assert.deepEqual(
+    inbox.requests.map(({ path }) => path),
+    ['/notifications', '/notifications'],
+  );
+});
+
+function persistLegacyNotice({ directory, scope }) {
+  const digest = (value) => createHash('sha256').update(value).digest('hex');
+  const db = new DatabaseSync(join(directory, `orders-${digest(scope.accountId)}.sqlite`));
+  try {
+    const stored = JSON.parse(db.prepare('SELECT data FROM owner WHERE id=1').get().data);
+    assert.equal(stored.notifications.immediate.status, 'accepted');
+    delete stored.notifications.observed.risk.crossings;
+    const data = JSON.stringify(stored);
+    db.prepare('UPDATE owner SET data=?, checksum=? WHERE id=1').run(data, digest(data));
+  } finally {
+    db.close();
+  }
+}
+
+test('reopening an accepted legacy stop never replays it, and a new stop alerts once', async (t) => {
+  const { monitorTradingNotifications, flushTradingNotifications } = await import(
+    '../scripts/trading-notification-workflow.ts'
+  );
+  const { control, owner, state, inbox } = await setup(t);
+  const {
+    snapshot,
+    risk: { day },
+  } = owner.refresh();
+  control.snapshot = () => snapshot;
+  snapshot.exchange.data = '800';
+  day.account.krwPerUsdHundredths = 80000n;
+  assert.equal(await monitorTradingNotifications(control, day), 'accepted');
+  const accepted = state();
+  persistLegacyNotice(control);
+  assert.equal(await flushTradingNotifications(control), null);
+  assert.equal(await monitorTradingNotifications(control, day), null);
+  assert.deepEqual(state().control, accepted.control);
+  assert.deepEqual(state().notifications.immediate, accepted.notifications.immediate);
+  assert.equal(simulateTradingRisk(control.scope, [], state().journal).stage, 20);
+  assert.equal(inbox.requests.length, 1);
+  snapshot.exchange.data = '700';
+  day.account.krwPerUsdHundredths = 70000n;
+  assert.equal(await monitorTradingNotifications(control, day), 'accepted');
+  assert.equal(await monitorTradingNotifications(control, day), null);
+  assert.equal(inbox.requests.length, 2);
+});
+
+test('the first new observation after a legacy warning can alert on a recovered 10 percent dip', async (t) => {
+  const { monitorTradingNotifications } = await import(
+    '../scripts/trading-notification-workflow.ts'
+  );
+  const { control, owner, state, inbox } = await setup(t);
+  const {
+    snapshot,
+    risk: { day },
+  } = owner.refresh();
+  control.snapshot = () => snapshot;
+  snapshot.exchange.data = '900';
+  day.account.krwPerUsdHundredths = 90000n;
+  assert.equal(await monitorTradingNotifications(control, day), 'accepted');
+  snapshot.exchange.data = '1000';
+  day.account.krwPerUsdHundredths = 100000n;
+  assert.equal(await monitorTradingNotifications(control, day), 'accepted');
+  persistLegacyNotice(control);
+  day.flows = [{ kind: 'cash', beforeKrwE4: 9000000000n, amountKrwE4: 100000000n }];
+  assert.equal(await monitorTradingNotifications(control, day), 'accepted');
+  assert.equal(simulateTradingRisk(control.scope, [], state().journal).stage, 0);
+  assert.equal(await monitorTradingNotifications(control, day), null);
+  assert.equal(inbox.requests.length, 3);
+});
 
 test('a recovered transfer warning alerts once per new crossing through restart and replay', async (t) => {
   const { monitorTradingNotifications } = await import(

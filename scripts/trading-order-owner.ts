@@ -149,7 +149,10 @@ function openRecord(
     )
       throw new Error('owner_unavailable');
     verifyControl(state.control);
-    simulateTradingRisk(scope, [], state.journal);
+    const assessment = simulateTradingRisk(scope, [], state.journal);
+    const observed = state.notifications?.observed.risk;
+    if (observed && observed.crossings === undefined)
+      observed.crossings = assessment.thresholdEvents.length;
     function verify() {
       const current = lstatSync(path);
       if (
@@ -692,9 +695,10 @@ function verifiedRisk(
   const { risk } = check;
   if (
     !risk ||
+    risk.day.accountId !== plan.scope.accountId ||
     risk.day.date !== plan.day.date ||
     risk.journal.pendingDate !== null ||
-    prior.pendingDate !== null
+    (prior.pendingDate !== null && prior.pendingDate !== risk.day.date)
   )
     return null;
   const previous = prior.entries.at(-1);
@@ -712,10 +716,10 @@ function verifiedRisk(
     return prior;
   }
   if (!isDeepStrictEqual(journal, supplied) || risk.day.review) return null;
-  if (!sameDay) return journal;
-  const reviewed = previous.review;
+  if (!sameDay && prior.pendingDate === null) return journal;
+  const reviewed = sameDay && previous.review;
   monitorRisk(plan.scope, state, risk.day, equity, check.asOf);
-  if (state.mismatch || reviewed) return null;
+  if (state.mismatch || state.journal.pendingDate !== null || reviewed) return null;
   return state.journal;
 }
 
