@@ -59,7 +59,7 @@ const styles = `
   :focus-visible { outline: 3px solid #1773ba; outline-offset: 3px }
 `;
 
-function page(content: string, signedIn = true) {
+export function page(content: string, signedIn = true) {
   return `<!doctype html>
 <html lang="ko"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -92,7 +92,7 @@ export function deniedPage(reason: 'account_not_approved' | 'status_unknown') {
     <a href="/">다시 확인</a></section>`);
 }
 
-function escapeText(text: string) {
+export function escapeText(text: string) {
   return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 }
 
@@ -161,7 +161,7 @@ function accountSection(account: ConsoleStatus['account']) {
     }</section>`;
 }
 
-export function statusPage(status: ConsoleStatus) {
+export function statusPage(status: ConsoleStatus, withReports = false) {
   const { mode, accountLabel, strategyVersion, strategyApproved, restrictions } = status;
   return page(`<div class="hero"><p>현재 운용 단계</p>
     <h1>${modes[mode]}</h1><span class="flag">실주문 꺼짐</span></div>
@@ -176,5 +176,5 @@ export function statusPage(status: ConsoleStatus) {
       restrictions.length
         ? `<ul>${restrictions.map((item) => `<li>${escapeText(item)}</li>`).join('')}</ul>`
         : '<p class="note">추가 제한 없음</p>'
-    }</section>${accountSection(status.account)}`);
+    }</section>${accountSection(status.account)}${withReports ? '<section><a href="/reports">전진 모의 운용 보고서</a></section>' : ''}`);
 }

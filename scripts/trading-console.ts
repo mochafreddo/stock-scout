@@ -2,8 +2,12 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage } from 'node:http';
+import { validDate } from './toss-sessions.ts';
 import { reconcileTradingAccount, type TradingAccountSnapshot } from './trading-account.ts';
 import { type ConsoleStatus, deniedPage, loginPage, statusPage } from './trading-console-page.ts';
+import { readTradingReport, type TradingReportSource } from './trading-report.ts';
+import { readTradingReportConfig } from './trading-report-config.ts';
+import { reportDayPage, reportPage, unavailableReportPage } from './trading-report-page.ts';
 
 export type TradingConsoleState = Omit<
   ConsoleStatus,
@@ -41,10 +45,12 @@ export async function startTradingConsole({
   passphrase,
   approvedAccountId,
   readStatus,
+  forwardReport,
 }: {
   passphrase: string;
   approvedAccountId: string | null;
   readStatus: () => TradingConsoleState | null;
+  forwardReport?: TradingReportSource;
 }) {
   if (passphrase.trim().length < 16 || passphrase.length > 256 || /[\r\n]/.test(passphrase)) {
     throw new Error('접속 암호는 한 줄로 16~256자를 입력하세요.');
@@ -86,11 +92,17 @@ export async function startTradingConsole({
       return;
     }
     const logout = req.method === 'POST' && req.url === '/logout';
-    if (!logout && (req.method !== 'GET' || (req.url !== '/' && req.url !== '/status'))) {
+    const date = req.url?.startsWith('/reports/') ? req.url.slice(9) : undefined;
+    const reportRequest =
+      forwardReport && (req.url === '/reports' || req.url === '/reports.json' || validDate(date));
+    if (
+      !logout &&
+      (req.method !== 'GET' || (req.url !== '/' && req.url !== '/status' && !reportRequest))
+    ) {
       res.writeHead(404).end();
       return;
     }
-    const json = req.url === '/status';
+    const json = req.url === '/status' || req.url === '/reports.json';
     res.setHeader('Content-Type', json ? 'application/json' : 'text/html; charset=utf-8');
     if (
       !session ||
@@ -124,6 +136,29 @@ export async function startTradingConsole({
       res.writeHead(state ? 403 : 503).end(json ? JSON.stringify({ error }) : deniedPage(error));
       return;
     }
+    if (reportRequest) {
+      try {
+        if (state.mode !== 'paper') throw new Error('REPORT_SCOPE_MISMATCH');
+        const report = readTradingReport(forwardReport, state);
+        if (json) res.end(JSON.stringify(report));
+        else if (date === undefined) res.end(reportPage(report, state.accountLabel));
+        else {
+          const day = report.days.find((row) => row.date === date);
+          if (day) res.end(reportDayPage(report, day, state.accountLabel));
+          else res.writeHead(404).end(unavailableReportPage('date'));
+        }
+      } catch (error) {
+        const denied = error instanceof Error && error.message === 'REPORT_SCOPE_MISMATCH';
+        res
+          .writeHead(denied ? 403 : 503)
+          .end(
+            json
+              ? JSON.stringify({ error: denied ? 'report_scope_mismatch' : 'report_unavailable' })
+              : unavailableReportPage(denied ? 'scope' : 'source'),
+          );
+      }
+      return;
+    }
     let account: ConsoleStatus['account'];
     try {
       account = accountStatus(state);
@@ -142,7 +177,11 @@ export async function startTradingConsole({
       restrictions: state.restrictions,
       liveOrders: false,
     };
-    res.end(json ? JSON.stringify(status) : statusPage(status));
+    res.end(
+      json
+        ? JSON.stringify(status)
+        : statusPage(status, forwardReport !== undefined && state.mode === 'paper'),
+    );
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -153,7 +192,11 @@ if (import.meta.main) {
   try {
     if (process.stdin.isTTY)
       throw new Error('합성 검사 전용 접속 암호를 표준 입력으로 전달하세요.');
-    const accountId = 'synthetic-1';
+    const [option, configuration, ...extra] = process.argv.slice(2);
+    if (option !== undefined && (option !== '--forward' || !configuration || extra.length))
+      throw new Error('사용법: trading-console.ts [--forward 설정파일]');
+    const forward = configuration ? readTradingReportConfig(configuration) : undefined;
+    const accountId = forward?.accountId ?? 'synthetic-1';
     const asOf = '2026-11-06T15:00:00Z';
     const observation = { accountId, asOf, status: 'success' } as const;
     const listingId = 'NASDAQ:DEMO';
@@ -207,15 +250,16 @@ if (import.meta.main) {
     const server = await startTradingConsole({
       passphrase: readFileSync(0, 'utf8').replace(/\r?\n$/, ''),
       approvedAccountId: accountId,
+      forwardReport: forward?.source,
       readStatus: () => ({
         accountId,
-        account: { asOf, snapshot },
-        accountLabel: '합성 계좌 A',
+        account: forward ? undefined : { asOf, snapshot },
+        accountLabel: forward ? '전진 모의 계좌' : '합성 계좌 A',
         mode: 'paper',
-        strategyVersion: '눌림목 스윙 v1.0',
+        strategyVersion: forward?.strategyVersion ?? '눌림목 스윙 v1.0',
         approvedStrategyVersion: null,
         supervision: 'not_required',
-        restrictions: ['전략 승인 전까지 모의 매매를 보류합니다.'],
+        restrictions: forward ? [] : ['전략 승인 전까지 모의 매매를 보류합니다.'],
       }),
     });
     const address = server.address();
