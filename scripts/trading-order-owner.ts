@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { privateStateDirectory } from './candidate-telegram.ts';
+import { usDate } from './toss-sessions.ts';
 import { record as isRecord, laterThan, nonblankText, validTime } from './toss-values.ts';
 import type { TradingAccountSnapshot } from './trading-account.ts';
 import {
@@ -42,6 +43,7 @@ import {
   type OwnerBalances,
   reconcileOwnerRecord,
 } from './trading-order-owner-reconciliation.ts';
+import { readTradingReport, type TradingReportSource } from './trading-report.ts';
 import {
   type RiskDay,
   type RiskJournal,
@@ -286,9 +288,88 @@ export function recordTradingNotificationOutage(source: TradingControlSource) {
   }
 }
 
-function notificationTarget(source: TradingControlSource) {
+type DailySource = Pick<
+  TradingControlSource,
+  'directory' | 'scope' | 'notificationChannel' | 'now'
+>;
+
+function dailyReport(source: DailySource, report: TradingReportSource, date: string, at: string) {
+  const day = readTradingReport(report, source.scope, at).days.find((entry) => entry.date === date);
+  if (!day?.evidence) return null;
+  return digest(JSON.stringify([report.directory, day]));
+}
+
+export async function notifyTradingDaily(
+  source: DailySource,
+  report: TradingReportSource,
+  date: string,
+  eligible?: (at: string) => boolean,
+) {
+  function current(time: string) {
+    return (
+      validTime(time) && usDate.format(new Date(time)) === date && (!eligible || eligible(time))
+    );
+  }
+  const { directory, scope } = source;
+  const at = source.now();
+  if (!current(at)) return null;
+  const fingerprint = dailyReport(source, report, date, at);
+  if (!fingerprint) return null;
+  if (!approvedTradingNotificationTarget(source.notificationChannel, 'daily')) return 'unapproved';
+  const target = notificationTarget(source, 'daily');
+  const record = openRecord(directory, scope);
+  try {
+    const daily = record.state.notifications?.daily;
+    if (!daily) throw new Error('notifications_unavailable');
+    if (Object.hasOwn(daily, date)) return null;
+    daily[date] = { at, target, report: fingerprint, status: 'unknown' };
+    record.save();
+  } finally {
+    record.close();
+  }
+  const now = source.now();
+  if (!current(now) || laterThan(at, now) || notificationTarget(source, 'daily') !== target)
+    return null;
+  const status = await sendTradingNotification(source.notificationChannel, 'daily');
+  const completedAt = source.now();
+  if (!validTime(completedAt) || laterThan(now, completedAt)) return 'unknown';
+  const completion = openRecord(directory, scope);
+  try {
+    const attempt = completion.state.notifications?.daily[date];
+    if (!attempt || attempt.at !== at || attempt.target !== target || attempt.status !== 'unknown')
+      throw new Error('daily_attempt_unavailable');
+    attempt.status = status;
+    attempt.completedAt = completedAt;
+    completion.save();
+    return status;
+  } finally {
+    completion.close();
+  }
+}
+
+export function verifyTradingDaily(
+  source: DailySource,
+  report: TradingReportSource,
+  date: string,
+  at: string,
+) {
+  const { notifications } = readTradingOwner(source.directory, source.scope);
+  const attempt = notifications?.daily[date];
+  const delivery =
+    attempt?.status === 'accepted' && attempt.target === notificationTarget(source, 'daily')
+      ? attempt.completedAt
+      : null;
+  try {
+    const fingerprint = dailyReport(source, report, date, at);
+    return { delivery, generated: fingerprint !== null && fingerprint === attempt?.report };
+  } catch {
+    return { delivery, generated: false };
+  }
+}
+
+function notificationTarget(source: DailySource, kind: 'immediate' | 'daily' = 'immediate') {
   return digest(
-    JSON.stringify(approvedTradingNotificationTarget(source.notificationChannel, 'immediate')),
+    JSON.stringify(approvedTradingNotificationTarget(source.notificationChannel, kind)),
   );
 }
 

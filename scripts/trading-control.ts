@@ -21,6 +21,7 @@ export const recoveryEvidence = {
   control: 'verified',
   records: 'verified',
   supervision: 'authenticated',
+  transition: 'user_approved',
 } as const;
 
 export type TradingFailure = keyof typeof recoveryEvidence;

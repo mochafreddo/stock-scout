@@ -174,6 +174,7 @@ const restrictionsKo: Record<string, string> = {
   notification: '긴급 알림 장애 · 승인된 위험 축소 매도만 허용',
   notification_pending: '긴급 알림 전달 확인 대기 · 승인된 위험 축소 매도만 허용',
   control: '제어 불능 · 모든 새 주문 차단',
+  transition: '전환 실패 · 모든 새 주문 차단',
   supervision: '감독 무효 · 모든 새 주문 차단',
   records: '필수 기록 불능 · 모든 새 주문 차단',
   reconciliation_required: '계좌 대조 필요',

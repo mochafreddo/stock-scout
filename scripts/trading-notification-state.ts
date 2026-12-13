@@ -21,6 +21,16 @@ type Immediate = {
 );
 
 export type TradingNotifications = {
+  daily: Record<
+    string,
+    {
+      at: string;
+      completedAt?: string;
+      report: string;
+      target: string;
+      status: TradingNotificationDelivery;
+    }
+  >;
   observed: {
     accountFault: boolean;
     orderFaults: string[];
@@ -33,6 +43,7 @@ export type TradingNotifications = {
 
 export function newTradingNotifications(): TradingNotifications {
   return {
+    daily: {},
     observed: {
       accountFault: false,
       orderFaults: [],
