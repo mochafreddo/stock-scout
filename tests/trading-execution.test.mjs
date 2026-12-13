@@ -1,0 +1,530 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { text } from 'node:stream/consumers';
+import { test } from 'node:test';
+import { executeTradingSession } from '../scripts/trading-execution.ts';
+import { applyLoss, executionFixture } from './trading-execution-fixture.mjs';
+
+async function run(change = () => {}, now, reply) {
+  const requests = [];
+  await using server = createServer(async (request, response) => {
+    requests.push({
+      method: request.method,
+      path: request.url,
+      body: JSON.parse(await text(request)),
+    });
+    if (reply) reply(response, requests);
+    else response.end(JSON.stringify({ result: { orderId: `mock-${requests.length}` } }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const fixture = executionFixture(server.address().port, now);
+  change(fixture);
+  const result = await executeTradingSession(fixture.plan, fixture.owner);
+  return { ...fixture, result, requests };
+}
+
+test('at +15 the next regular session sells authorized fractional shares then sizes a USD buy against fresh cash', async () => {
+  const { requests, result, attempts } = await run(({ owner }) => {
+    const refresh = owner.refresh;
+    owner.refresh = (id) => {
+      const current = refresh();
+      if (id === 'NYSE:A') current.snapshot.usdPower.data[0].cashBuyingPower = '10.01';
+      return current;
+    };
+  });
+  assert.deepEqual(
+    result.map((row) => row.status),
+    ['accepted', 'accepted'],
+  );
+  assert.equal(attempts.length, 2);
+  assert.deepEqual(requests, [
+    {
+      method: 'POST',
+      path: '/api/v1/orders',
+      body: {
+        symbol: 'E',
+        side: 'SELL',
+        orderType: 'MARKET',
+        quantity: '1.111111',
+        clientOrderId: attempts[0].order.clientOrderId,
+      },
+    },
+    {
+      method: 'POST',
+      path: '/api/v1/orders',
+      body: {
+        symbol: 'A',
+        side: 'BUY',
+        orderType: 'MARKET',
+        orderAmount: '10.00',
+        clientOrderId: attempts[1].order.clientOrderId,
+      },
+    },
+  ]);
+  assert.equal(attempts[1].feeUsdCents, '1');
+  assert.equal(attempts[0].signalDate, '2025-09-29');
+});
+
+test('one session only, from +15 inclusive until +20 exclusive, never replayed on another day', async () => {
+  for (const now of ['2025-09-30T13:44:59.999Z', '2025-09-30T13:50:00Z', '2025-10-01T13:45:00Z']) {
+    const { requests, result } = await run(({ owner }) => {
+      owner.now = () => now;
+    });
+    assert.equal(requests.length, 0, now);
+    assert.equal(result[0].reason, 'outside_window');
+  }
+  const lastSlot = await run(undefined, '2025-09-30T13:49:59.999Z');
+  assert.deepEqual(
+    lastSlot.requests.map((r) => r.body.side),
+    ['SELL'],
+  );
+  const { plan, owner, requests, attempts } = await run(undefined, '2025-09-30T13:49:58.999Z');
+  assert.equal(requests.length, 2);
+  assert.equal(attempts[1].order.now, '2025-09-30T13:49:59.999Z');
+  owner.now = () => plan.asOf;
+  assert.deepEqual(await executeTradingSession(plan, owner), [
+    { status: 'held', reason: 'session_claimed' },
+  ]);
+});
+
+function changeCheck(change) {
+  return ({ owner }) => {
+    const refresh = owner.refresh;
+    owner.refresh = (id) => {
+      const current = refresh();
+      change(current, id);
+      return current;
+    };
+  };
+}
+
+test('rechecks actual early close and exclusive acceptance cutoff for each send', async () => {
+  for (const change of [
+    (current) => {
+      current.session.data[0].today.regularMarket.endTime = '2025-09-30T14:44:59Z';
+    },
+    (current) => {
+      current.conditions[0].orderableUntil = current.asOf;
+    },
+    (current) => {
+      current.session.data[0].today.regularMarket = null;
+    },
+    (current) => {
+      current.session.retrievedAt = '2025-09-30T13:46:00Z';
+    },
+    (current) => {
+      current.session.data[0].today.regularMarket.startTime = '2025-09-30T13:31:00Z';
+    },
+  ]) {
+    const { requests, result } = await run(
+      changeCheck((current, id) => {
+        if (id === 'NYSE:A') change(current);
+      }),
+    );
+    assert.deepEqual(
+      requests.map((r) => r.body.side),
+      ['SELL'],
+    );
+    assert.equal(result[1].status, 'held');
+  }
+  const early = await run(
+    changeCheck((current) => {
+      current.session.data[0].today.regularMarket.endTime = '2025-09-30T18:00:00Z';
+    }),
+  );
+  assert.equal(early.requests.length, 2);
+});
+
+test('each send needs current listing, market, account and request budget evidence', async () => {
+  for (const [reason, change] of [
+    [
+      'listing_unknown',
+      (c) => {
+        c.snapshot.stocks.data[0].market = 'NASDAQ';
+      },
+    ],
+    [
+      'listing_unknown',
+      (c) => {
+        c.snapshot.stocks.data.push({ ...c.snapshot.stocks.data[0], market: 'AMEX' });
+      },
+    ],
+    [
+      'EXECUTION_UNCONFIRMED',
+      (c) => {
+        delete c.quotes[0].sourceTime;
+      },
+    ],
+    [
+      'EXECUTION_UNCONFIRMED',
+      (c) => {
+        c.prices[0].session = 'pre';
+      },
+    ],
+    [
+      'EXECUTION_UNCONFIRMED',
+      (c) => {
+        c.quotes[0].market = 'NASDAQ';
+      },
+    ],
+    [
+      'EXECUTION_UNCONFIRMED',
+      (c) => {
+        c.quotes[0].availableAt = '2025-09-30T13:45:00.001Z';
+      },
+    ],
+    [
+      'EXECUTION_UNCONFIRMED',
+      (c) => {
+        c.conditions[0].buy = false;
+      },
+    ],
+    [
+      'STALE_MARKET',
+      (c) => {
+        c.prices[0].sourceTime = '2025-09-30T13:44:29.999Z';
+      },
+    ],
+    [
+      'PRICE_MOVE',
+      (c) => {
+        c.prices[0].price = '108.16';
+      },
+    ],
+    [
+      'SPREAD',
+      (c) => {
+        c.quotes[0].ask = '105.32';
+      },
+    ],
+    [
+      'missing_usdPower',
+      (c) => {
+        c.snapshot.usdPower.status = 'error';
+      },
+    ],
+    [
+      'insufficient_usd',
+      (c) => {
+        c.snapshot.usdPower.data[0].cashBuyingPower = '0';
+      },
+    ],
+    [
+      'request_limit',
+      (c) => {
+        c.requiredRequests = 11;
+      },
+    ],
+    [
+      'request_count_unconfirmed',
+      (c) => {
+        delete c.requiredRequests;
+      },
+    ],
+    [
+      'order_limit',
+      (c) => {
+        c.fractional = false;
+      },
+    ],
+    [
+      'order_limit',
+      (c) => {
+        c.maxBuyUsd = '159.99';
+      },
+    ],
+  ]) {
+    const { requests, result } = await run(
+      changeCheck((current, id) => {
+        if (id === 'NYSE:A') change(current);
+      }),
+    );
+    assert.deepEqual(
+      requests.map((r) => r.body.side),
+      ['SELL'],
+      reason,
+    );
+    assert.equal(result[1].reason, reason);
+  }
+});
+
+test('holds a conflicting manual or conditional order without changing it or blocking another listing', async () => {
+  for (const apply of [
+    (c) =>
+      c.snapshot.orders.data.push({
+        symbol: 'E',
+        currency: 'USD',
+        orderId: 'manual',
+        side: 'SELL',
+        quantity: '0.1',
+        status: 'PENDING',
+        execution: { filledQuantity: '0' },
+      }),
+    (c) =>
+      c.snapshot.conditions.data.push({
+        conditionalOrderId: 'watch',
+        symbol: 'E',
+        market: 'US',
+        type: 'SINGLE',
+        status: 'WATCHING',
+        quantity: '0.2',
+        first: { status: 'WATCHING', orderSide: 'SELL' },
+      }),
+  ]) {
+    const { requests, result } = await run(changeCheck(apply));
+    assert.deepEqual(
+      requests.map((r) => [r.method, r.body.side]),
+      [['POST', 'BUY']],
+    );
+    assert.equal(result[0].reason, 'order_conflict');
+  }
+});
+
+test('unavailable signal evidence remains visible and no other session can reuse the signal', async () => {
+  const missing = await run(({ plan }) => {
+    plan.day.quotes.shift();
+  });
+  assert.equal(missing.requests.length, 1);
+  assert.equal(
+    missing.result.find((row) => row.listingId === 'NYSE:A').reason,
+    'EXECUTION_UNCONFIRMED',
+  );
+  for (const change of [
+    (plan) => {
+      plan.scope.strategyVersion = 'other';
+    },
+    (plan) => {
+      plan.strategy = { ...plan.strategy, maxAgeSeconds: 50 };
+    },
+    (plan) => {
+      plan.day.calendar.splice(1, 1);
+    },
+    (plan) => {
+      plan.day.listing.basis = 'current_only';
+    },
+    (plan) => {
+      plan.day.candlePages[0].batch.retrievedAt = '2025-09-30T13:47:00Z';
+    },
+  ]) {
+    const { requests, result } = await run(({ plan }) => change(plan));
+    assert.equal(requests.length, 0);
+    assert.ok(result.some((row) => row.status === 'held'));
+  }
+});
+
+test('honors the saved risk journal and a reduction approval for this sale alone under a sticky 30% stop', async () => {
+  for (const [stage, approved, expected] of [
+    [20, false, ['SELL']],
+    [30, false, []],
+    [30, true, ['SELL']],
+  ]) {
+    const { requests, result } = await run(({ plan, owner }) => {
+      const refresh = owner.refresh;
+      owner.refresh = (id) => {
+        const check = refresh(id);
+        applyLoss(plan.scope, check, stage, approved);
+        return check;
+      };
+    });
+    assert.deepEqual(
+      requests.map((r) => r.body.side),
+      expected,
+    );
+    assert.equal(result.at(-1).reason, 'risk_restricted');
+  }
+  for (const change of [
+    (c) => {
+      c.risk.journal.entries = [];
+    },
+    (c) => {
+      c.risk.journal.strategyVersion = 'other';
+    },
+    (c) => {
+      c.risk.journal.accountId = 'other';
+    },
+    (c) => {
+      c.risk.journal.entries[0].equityKrwE4 = '123';
+    },
+    (c) => {
+      c.risk.journal.pendingDate = '2025-10-01';
+    },
+    (c) => {
+      c.control = 'stopped';
+    },
+    (c) => {
+      delete c.control;
+    },
+    (c) => {
+      c.control = 'reduce_only';
+    },
+    (c) => {
+      c.risk = null;
+    },
+  ]) {
+    const { requests, result } = await run(changeCheck(change));
+    assert.equal(requests.length, 0);
+    assert.equal(result[0].status, 'held');
+  }
+});
+
+test('a lost response is never retried and a missing or mismatched receipt blocks dependent allocation', async () => {
+  for (const reply of [
+    (response) => response.destroy(),
+    (response) => {
+      response.writeHead(503);
+      response.end('{}');
+    },
+  ]) {
+    const { requests, result } = await run(undefined, undefined, reply);
+    assert.equal(requests.length, 1);
+    assert.equal(result[0].status, 'acceptance_unknown');
+    assert.equal(result[1].reason, 'reconciliation_required');
+  }
+  for (const change of [
+    (c) => {
+      c.snapshot.orders.data = [];
+    },
+    (c) => {
+      c.snapshot.orders.data[0].orderId = 'similar';
+    },
+    (c) => {
+      c.snapshot.orders.data[0].quantity = '0.1';
+    },
+  ]) {
+    const { requests, result } = await run(
+      changeCheck((c, id) => {
+        if (id === 'NYSE:A') change(c);
+      }),
+    );
+    assert.equal(requests.length, 1);
+    assert.equal(result[1].reason, 'reconciliation_required');
+  }
+});
+
+test('record failure, late stop, stale refresh or expired session at dispatch sends nothing', async () => {
+  for (const change of [
+    (owner) => {
+      owner.recordAttempt = () => false;
+    },
+    (owner) => {
+      owner.recordAttempt = () => {
+        owner.authorize = () => false;
+        return true;
+      };
+    },
+    (owner) => {
+      owner.recordAttempt = () => {
+        owner.now = () => '2025-09-30T13:50:00Z';
+        return true;
+      };
+    },
+    (owner) => {
+      const refresh = owner.refresh;
+      owner.refresh = () => {
+        const current = refresh();
+        owner.now = () => '2025-09-30T13:46:00Z';
+        return current;
+      };
+    },
+  ]) {
+    const { requests, result } = await run(({ owner }) => change(owner));
+    assert.equal(requests.length, 0);
+    assert.equal(result[0].status, 'held');
+  }
+});
+
+test('cannot reuse one shared request slot, or let a delayed reduction escape its window', async () => {
+  const sameSlot = await run(({ owner, plan }) => {
+    owner.now = () => plan.asOf;
+  });
+  assert.equal(sameSlot.requests.length, 1);
+  assert.equal(sameSlot.result[1].reason, 'request_limit');
+  for (const now of ['2025-09-30T13:44:59.999Z', '2025-09-30T13:50:00Z']) {
+    const { requests } = await run(({ plan, owner }) => {
+      const refresh = owner.refresh;
+      owner.refresh = () => {
+        owner.now = () => now;
+        const current = refresh();
+        applyLoss(plan.scope, current, 30, true);
+        return current;
+      };
+    });
+    assert.equal(requests.length, 0);
+  }
+});
+
+test('fresh controls, eligibility and the fixed version must refer to the active session', async () => {
+  for (const change of [
+    (current) => {
+      current.session.retrievedAt = '2025-09-30T13:00:00Z';
+    },
+    (current) => {
+      current.conditions[1].availableAt = '2025-09-30T13:00:00Z';
+    },
+    (current) => {
+      current.strategyVersion = 'replaced';
+    },
+    (current) => {
+      current.maxSellQuantity = '1.111110';
+    },
+    (current) => {
+      current.snapshot.source = 'live';
+    },
+    (current) => {
+      current.snapshot.lots.data[0].origin = 'manual';
+    },
+  ]) {
+    const { requests, result } = await run(
+      changeCheck((c, id) => {
+        if (id.startsWith('NYSE:E')) change(c);
+      }),
+    );
+    assert.equal(result[0].status, 'held');
+    assert.deepEqual(
+      requests.map((row) => row.body.side),
+      ['BUY'],
+    );
+  }
+});
+
+test('the next refresh cannot erase the persisted risk history or clear a buy stop mid-session', async () => {
+  const { requests, result } = await run(({ plan, owner }) => {
+    const refresh = owner.refresh;
+    owner.refresh = (id) => {
+      const current = refresh();
+      if (id.startsWith('NYSE:E')) applyLoss(plan.scope, current, 20, false);
+      return current;
+    };
+  });
+  assert.deepEqual(
+    requests.map((r) => r.body.side),
+    ['SELL'],
+  );
+  assert.equal(result[1].reason, 'risk_unconfirmed');
+});
+
+test('a failed refresh never reuses a previous decision and a failed write never reaches the transport', async () => {
+  for (const change of [
+    (owner) => {
+      owner.refresh = () => {
+        throw new Error('read failed');
+      };
+    },
+    (owner) => {
+      owner.recordAttempt = () => {
+        throw new Error('write failed');
+      };
+    },
+    (owner) => {
+      owner.authorize = () => {
+        throw new Error('control failed');
+      };
+    },
+  ]) {
+    const { requests, result } = await run(({ owner }) => change(owner));
+    assert.equal(requests.length, 0);
+    assert.equal(result[0].status, 'held');
+  }
+});
