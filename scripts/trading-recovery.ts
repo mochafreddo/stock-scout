@@ -5,7 +5,11 @@ import {
   type TradingControlSource,
   type TradingRecovery,
 } from './trading-control.ts';
-import { readTradingOwner, recoverTradingControl } from './trading-order-owner.ts';
+import {
+  readTradingOwner,
+  recoverTradingControl,
+  type TradingOwnerRecord,
+} from './trading-order-owner.ts';
 import type { TradingReportSource } from './trading-report.ts';
 import type { RiskScope } from './trading-risk.ts';
 import { cumulativeBuys } from './trading-supervision.ts';
@@ -51,28 +55,22 @@ function outcome(
   } as const;
 }
 
-export async function recoverTradingTransition(
+export type TransitionRecoveryProof = {
+  facts: TradingTransitionEvidence;
+  reportSource: TradingReportSource;
+  approval?: RecoveryApproval;
+};
+
+export function transitionRecoveryBlockers(
   source: TradingControlSource,
-  report: TradingReportSource,
-  evidence: TradingTransitionEvidence = {},
-  approval?: RecoveryApproval,
-  otherFailures: Omit<TradingRecovery, 'transition'> = {},
+  state: TradingOwnerRecord,
+  { facts, reportSource, approval }: TransitionRecoveryProof,
+  at: string,
 ) {
-  const { directory, scope, notificationChannel } = structuredClone({
-    directory: source.directory,
-    scope: source.scope,
-    notificationChannel: source.notificationChannel,
-  });
-  const read = () => readTradingOwner(directory, scope);
-  const state = read();
-  if (!state.control.failures.includes('transition'))
-    return outcome(scope, state, 'no_transition_failure', []);
   const failure = state.control.history.findLast(
     (event) => event.action === 'failure' && event.failures?.includes('transition'),
   );
-  const facts = structuredClone(evidence);
-  const reportSource = structuredClone(report);
-  const at = source.now();
+  const { scope } = source;
   const checks = [
     facts.observedAt,
     facts.investmentReport?.checkedAt,
@@ -87,7 +85,7 @@ export async function recoverTradingTransition(
   }
 
   const assessment = assessTradingTransition(
-    { ...source, scope, notificationChannel, now: () => at },
+    { ...source, now: () => at },
     reportSource,
     facts,
     state,
@@ -110,55 +108,45 @@ export async function recoverTradingTransition(
     blockers.push('recovery_approval');
   const priorNotice = state.notifications?.immediate?.status;
   if (priorNotice === 'pending' || priorNotice === 'sending') blockers.push('notification_pending');
+  return blockers;
+}
+
+export async function recoverTradingTransition(
+  source: TradingControlSource,
+  report: TradingReportSource,
+  evidence: TradingTransitionEvidence = {},
+  approval?: RecoveryApproval,
+  otherFailures: Omit<TradingRecovery, 'transition'> = {},
+) {
+  const { directory, scope, notificationChannel } = structuredClone({
+    directory: source.directory,
+    scope: source.scope,
+    notificationChannel: source.notificationChannel,
+  });
+  const read = () => readTradingOwner(directory, scope);
+  const state = read();
+  if (!state.control.failures.includes('transition'))
+    return outcome(scope, state, 'no_transition_failure', []);
+  const proof = structuredClone({ facts: evidence, reportSource: report, approval });
+  const blockers = transitionRecoveryBlockers(source, state, proof, source.now());
   if (blockers.length) return outcome(scope, state, 'held', blockers);
 
-  const approvedAt = approval?.approvedAt;
-  const changed = new Error('recovery_evidence_changed');
-  function currentTime() {
-    const now = source.now();
-    if (
-      !healthy(now) ||
-      !fresh(approvedAt, now) ||
-      source.directory !== directory ||
-      !isDeepStrictEqual(source.scope, scope) ||
-      !isDeepStrictEqual(source.notificationChannel, notificationChannel) ||
-      !isDeepStrictEqual(evidence, facts) ||
-      !isDeepStrictEqual(report, reportSource)
-    )
-      throw changed;
-    return now;
-  }
-
-  let recovered: boolean;
-  try {
-    recovered = await recoverTradingControl(
-      {
-        ...source,
-        directory,
-        scope,
-        notificationChannel,
-        now: currentTime,
-        async snapshot() {
-          const snapshot = await source.snapshot();
-          const now = currentTime();
-          const current = assessTradingTransition(
-            { ...source, now: () => now },
-            reportSource,
-            facts,
-            state,
-          );
-          if (current.blockers.length) throw changed;
-          return snapshot;
-        },
-      },
-      state.control.revision,
-      { ...otherFailures, transition: 'user_approved' },
-    );
-  } catch (error) {
-    if (error !== changed) throw error;
-    return outcome(scope, read(), 'held', [changed.message]);
-  }
+  const supplied = { facts: evidence, reportSource: report, approval };
+  const recovered = await recoverTradingControl(
+    source,
+    state.control.revision,
+    otherFailures,
+    supplied,
+  );
   const after = read();
   if (recovered) return outcome(scope, after, 'recovered', []);
+  if (
+    source.directory !== directory ||
+    !isDeepStrictEqual(source.scope, scope) ||
+    !isDeepStrictEqual(source.notificationChannel, notificationChannel) ||
+    !isDeepStrictEqual(supplied, proof) ||
+    transitionRecoveryBlockers(source, state, proof, source.now()).length
+  )
+    return outcome(scope, after, 'held', ['recovery_evidence_changed']);
   return outcome(scope, after, 'held', ['owner_restricted']);
 }

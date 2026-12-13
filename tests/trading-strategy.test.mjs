@@ -422,3 +422,28 @@ test('rejects impossible trend windows and a decision date outside the quarter-e
     assert.throws(() => freezeTradingStrategies({ ...plan(), ...change }), RangeError);
   }
 });
+
+test('missing peers preserve certain momentum entries, boundary ties and independent exits', () => {
+  const frame = replay();
+  frame.listings.find(({ symbol }) => symbol === 'G').bars = [];
+  const filtered = compareTradingStrategies(plan(), frame)[3];
+  assert.deepEqual(
+    filtered.buySignals.map(({ listingId }) => listingId),
+    ['NYSE:C', 'NYSE:A', 'NYSE:B', 'NYSE:H'],
+  );
+  assert.deepEqual(filtered.sellListingIds, ['NYSE:E:US1234567890']);
+  assert.equal(filtered.independent, false);
+  frame.listings.find(({ symbol }) => symbol === 'F').bars = [];
+  const uncertain = compareTradingStrategies(plan(), frame)[3];
+  assert.deepEqual(
+    uncertain.buySignals.map(({ listingId }) => listingId),
+    ['NYSE:C'],
+  );
+  assert.deepEqual(uncertain.sellListingIds, filtered.sellListingIds);
+  assert.deepEqual(
+    uncertain.decisions
+      .filter(({ reason }) => reason === 'MOMENTUM_UNCONFIRMED')
+      .map(({ listingId }) => listingId),
+    ['NYSE:A', 'NYSE:B', 'NYSE:H'],
+  );
+});

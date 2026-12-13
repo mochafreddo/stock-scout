@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { text } from 'node:stream/consumers';
 import { test } from 'node:test';
 import { executeTradingSession } from '../scripts/trading-execution.ts';
+import { freezeTradingStrategies } from '../scripts/trading-strategy.ts';
 import { applyLoss, executionFixture } from './trading-execution-fixture.mjs';
 
 async function run(change = () => {}, now, reply) {
@@ -526,5 +527,25 @@ test('a failed refresh never reuses a previous decision and a failed write never
     const { requests, result } = await run(({ owner }) => change(owner));
     assert.equal(requests.length, 0);
     assert.equal(result[0].status, 'held');
+  }
+});
+
+test('a missing peer cannot promote a relative momentum buy, while an excluded type can be ignored', async () => {
+  for (const excluded of [false, true]) {
+    const { requests, result } = await run(({ plan, owner }) => {
+      const strategy = freezeTradingStrategies(plan.strategy)[3];
+      plan.strategy = strategy;
+      plan.scope.strategyVersion = strategy.version;
+      const refresh = owner.refresh;
+      owner.refresh = () => ({ ...refresh(), strategyVersion: strategy.version });
+      for (const page of plan.day.candlePages) page.batch.data.pop();
+      if (excluded) plan.day.listing.markets[0].data[1].securityType = 'REIT';
+    });
+    assert.deepEqual(
+      requests.map((r) => r.body.symbol),
+      excluded ? ['A'] : [],
+    );
+    if (!excluded)
+      assert.equal(result.find((row) => row.listingId === 'NYSE:A').reason, 'MOMENTUM_UNCONFIRMED');
   }
 });

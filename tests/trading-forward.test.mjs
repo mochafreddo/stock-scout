@@ -21,7 +21,7 @@ import {
 } from '../scripts/trading-forward.ts';
 import { replayTradingHistory } from '../scripts/trading-replay.ts';
 import { freezeTradingStrategies } from '../scripts/trading-strategy.ts';
-import { pairContenders } from './trading-sqlite-contention.mjs';
+import { pairContenders, waitForContenders } from './trading-sqlite-contention.mjs';
 
 const dates = ['2025-09-22', '2025-09-23', '2025-09-24', '2025-09-25', '2025-09-26'];
 const strategies = freezeTradingStrategies({
@@ -376,25 +376,25 @@ test('simultaneous processes commit one fill and send no requests', async (t) =>
   const directory = start(t);
   const input = JSON.stringify([directory, plan, day(0, [100])]);
   const pair = pairContenders(t);
-  const attempts = Array.from(
-    { length: 2 },
-    () =>
-      new Promise((resolve, reject) => {
-        const child = spawn(process.execPath, ['tests/trading-forward-child.mjs'], {
-          stdio: ['pipe', 'ignore', 'pipe', 'pipe'],
-          timeout: 15000,
-        });
-        pair(child);
-        let error = '';
-        child.stderr.on('data', (chunk) => {
-          error += chunk;
-        });
-        child.on('error', reject);
-        child.on('close', (code) => (error ? reject(new Error(error)) : resolve(code)));
-        child.stdin.end(input);
-      }),
-  );
-  assert.deepEqual((await Promise.all(attempts)).sort(), [0, 1]);
+  const attempts = Array.from({ length: 2 }, () => {
+    const child = spawn(process.execPath, ['tests/trading-forward-child.mjs'], {
+      stdio: ['pipe', 'ignore', 'pipe', 'pipe'],
+      timeout: 15000,
+    });
+    pair(child);
+    const done = new Promise((resolve, reject) => {
+      let error = '';
+      child.stderr.on('data', (chunk) => {
+        error += chunk;
+      });
+      child.on('error', reject);
+      child.stdin.on('error', reject);
+      child.on('close', (code) => (error ? reject(new Error(error)) : resolve(code)));
+      child.stdin.end(input);
+    });
+    return { child, done };
+  });
+  assert.deepEqual((await waitForContenders(attempts)).sort(), [0, 1]);
   const saved = readTradingForward(directory);
   assert.equal(saved.days.length, 1);
   assert.equal(saved.days[0].orders.length, 1);
@@ -469,4 +469,61 @@ test('a risk reset preserves the measured breach for performance review', (t) =>
   assert.equal(saved.days[0].risk.measuredStage, 20);
   assert.equal(saved.days[0].risk.reviewResult, 'reset');
   assert.equal(saved.days[0].risk.lossKrwE4, '2000000000');
+});
+
+test('invalid or missing simulated fills leave the day available for one corrected attempt', (t) => {
+  const directory = start(t);
+  const input = day(0, [100]);
+  const before = readTradingForward(directory);
+  for (const fillBps of [
+    { [listingId]: 10001 },
+    {},
+    { [listingId]: -1 },
+    { [listingId]: 0.5 },
+    null,
+  ]) {
+    assert.throws(
+      () => runTradingForwardDay(directory, plan, { ...input, fillBps }),
+      /Invalid fill/,
+    );
+    assert.deepEqual(readTradingForward(directory), before);
+  }
+  assert.equal(runTradingForwardDay(directory, plan, input).orders[0].status, 'filled');
+  assert.throws(() => runTradingForwardDay(directory, plan, input), /date/);
+});
+
+test('a failed contender waits for its blocked peer to close before fixture cleanup', {
+  timeout: 5000,
+}, async () => {
+  const child = spawn(process.execPath, ['tests/trading-forward-child.mjs'], {
+    stdio: ['pipe', 'ignore', 'ignore', 'pipe'],
+    timeout: 2500,
+  });
+  let closed = false;
+  const done = new Promise((resolve) =>
+    child.once('close', () => {
+      closed = true;
+      resolve();
+    }),
+  );
+  const failed = spawn(process.execPath, ['tests/trading-forward-child.mjs'], {
+    stdio: 'ignore',
+    timeout: 2500,
+  });
+  const failure = new Promise((_, reject) =>
+    failed.once('close', () => reject(new Error('contender failed'))),
+  );
+  try {
+    await assert.rejects(
+      waitForContenders([
+        { child: failed, done: failure },
+        { child, done },
+      ]),
+      /contender failed/,
+    );
+    assert.equal(closed, true);
+  } finally {
+    if (!closed) child.kill();
+    await done;
+  }
 });

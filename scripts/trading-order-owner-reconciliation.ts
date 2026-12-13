@@ -20,7 +20,7 @@ export type OrderProgress = {
   reservedQuantity?: string;
 };
 
-function confirmedEnd(status: string) {
+export function confirmedEnd(status: string) {
   return status === 'FILLED' || status === 'CANCELED' || status === 'REJECTED';
 }
 

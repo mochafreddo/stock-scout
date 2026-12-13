@@ -9,6 +9,7 @@ import {
   compareNonnegativeDecimals,
   laterThan,
   positiveDecimal,
+  record,
   validTime,
 } from './toss-values.ts';
 import { allocatePortfolio, type PortfolioAccount } from './trading-portfolio.ts';
@@ -70,6 +71,7 @@ export type TradingForwardDay = {
     | 'account_missing'
     | 'reconciled';
   reconciledAt?: string;
+  usd?: { equityCents: string; transferCents: string; beforeTransferCents: string };
   risk: {
     stage: number;
     currentStage: number;
@@ -379,8 +381,9 @@ export function runTradingForwardDay(
       save(db, state);
       return pending;
     }
+    if (!record(input.fillBps)) throw new RangeError('Invalid fill');
+    const result = settle(pending, account, evaluation, prices, input.fillBps, cash - priorCash);
     save(db, state);
-    const result = settle(pending, account, evaluation, prices, input.fillBps);
     state.days[state.days.length - 1] = result;
     db.exec('BEGIN EXCLUSIVE');
     save(db, state);
@@ -396,6 +399,7 @@ function settle(
   evaluation: TradingStrategyResult,
   prices: Map<string, string | undefined>,
   fillBps: TradingForwardInput['fillBps'],
+  transfer: bigint,
 ): TradingForwardDay {
   const { strategy, decisions } = evaluation;
   const { risk, observedAt } = pending;
@@ -459,8 +463,20 @@ function settle(
   else if (excluded.some((row) => row.reason === 'buy_stop' || row.reason === 'strategy_stop'))
     status = 'risk_restricted';
   else if (decisions.some((d) => d.signal === 'entry' || d.signal === 'exit')) status = 'held';
+  const before = account.holdings.reduce((sum, row) => sum + row.value, account.cashUsdCents);
+  const equity = [...positions.values()].reduce((sum, { listingId, quantityMicros }) => {
+    const price = prices.get(listingId);
+    if (!price) throw new RangeError('Missing execution price');
+    const { numerator, denominator } = usdCentsPerMicroshare(price, 0);
+    return sum + (BigInt(quantityMicros) * numerator) / denominator;
+  }, cash);
   return {
     ...pending,
+    usd: {
+      equityCents: String(equity),
+      transferCents: String(transfer),
+      beforeTransferCents: String(before - transfer),
+    },
     status,
     observed: true,
     orders,

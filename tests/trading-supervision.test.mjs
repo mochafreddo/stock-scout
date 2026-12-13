@@ -244,7 +244,7 @@ test('a caller-supplied boolean cannot substitute for an authenticated session',
   assert.equal(result[0].reason, 'supervision');
 });
 
-test('a failed authenticated emergency stop during refresh also ends supervision', async (t) => {
+test('an authenticated pre-start stop during refresh persists and ends supervision', async (t) => {
   const app = await activated(t);
   const stale = await app.fields();
   await connect(app);
@@ -255,13 +255,13 @@ test('a failed authenticated emergency stop during refresh also ends supervision
       nonce: stale.nonce,
       revision: stale.revision,
     });
-    assert.equal(response.status, 409);
+    assert.equal(response.status, 303);
     return refresh();
   };
   const result = await app.run();
   assert.deepEqual(app.orders, []);
-  assert.equal(result[0].reason, 'dispatch_blocked');
-  assert.equal(app.state().control.manual, false);
+  assert.equal(result[0].reason, 'emergency_stop');
+  assert.equal(app.state().control.manual, true);
   assert.equal((await app.status()).supervision, 'disconnected');
 });
 

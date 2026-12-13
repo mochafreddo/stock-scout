@@ -41,10 +41,12 @@ import {
   tradingNotificationHold,
 } from './trading-notification-state.ts';
 import {
+  confirmedEnd,
   type OrderProgress,
   type OwnerBalances,
   reconcileOwnerRecord,
 } from './trading-order-owner-reconciliation.ts';
+import { type TransitionRecoveryProof, transitionRecoveryBlockers } from './trading-recovery.ts';
 import { readTradingReport, type TradingReportSource } from './trading-report.ts';
 import {
   type RiskDay,
@@ -235,13 +237,18 @@ export function submitTradingControl(
   source: TradingControlSource,
   form: URLSearchParams,
   snapshot?: TradingAccountSnapshot,
+  displayedStops?: ReadonlyMap<string, string>,
 ) {
   const record = openRecord(source.directory, source.scope);
   try {
     const at = source.now();
     const { state } = record;
-    if (form.get('revision') !== state.control.revision) return false;
     const action = form.get('action');
+    const revision = form.get('revision');
+    if (!revision) return false;
+    if (action === 'stop' && displayedStops) {
+      if (displayedStops.get(revision) !== source.scope.strategyVersion) return false;
+    } else if (revision !== state.control.revision) return false;
     if (action === 'approve_reset' || action === 'approve_loss') {
       if (!snapshot) return false;
       const equity = reconcileOwnerRecord(state, snapshot, at);
@@ -458,16 +465,37 @@ export async function recoverTradingControl(
   source: TradingControlSource,
   revision: string,
   evidence: TradingRecovery,
+  proof?: TransitionRecoveryProof,
 ) {
-  const snapshot = await source.snapshot();
-  const record = openRecord(source.directory, source.scope);
+  const { directory, scope, notificationChannel } = structuredClone({
+    directory: source.directory,
+    scope: source.scope,
+    notificationChannel: source.notificationChannel,
+  });
+  const original = structuredClone(proof);
+  if (
+    (!proof?.facts || !proof.reportSource || !proof.approval) &&
+    readTradingOwner(directory, scope).control.failures.includes('transition')
+  )
+    return false;
+  const snapshot = await readTradingSnapshot({ ...source, directory, scope, notificationChannel });
+  if (
+    source.directory !== directory ||
+    !isDeepStrictEqual(source.scope, scope) ||
+    !isDeepStrictEqual(source.notificationChannel, notificationChannel) ||
+    !isDeepStrictEqual(proof, original)
+  )
+    return false;
+  const record = openRecord(directory, scope);
   try {
     const { state } = record;
     const { control, journal } = state;
     if (
       revision !== control.revision ||
       !control.failures.length ||
-      control.failures.some((reason) => evidence[reason] !== recoveryEvidence[reason]) ||
+      control.failures.some(
+        (reason) => reason !== 'transition' && evidence[reason] !== recoveryEvidence[reason],
+      ) ||
       (state.notifications &&
         control.failures.includes('notification') &&
         (state.notifications.immediate?.status !== 'accepted' ||
@@ -476,6 +504,11 @@ export async function recoverTradingControl(
     )
       return false;
     const at = source.now();
+    if (
+      control.failures.includes('transition') &&
+      (!proof || transitionRecoveryBlockers(source, state, proof, at).length)
+    )
+      return false;
     reconcileOwnerRecord(state, snapshot, at);
     const recovered =
       !notification(state) &&
@@ -494,23 +527,29 @@ export async function recoverTradingControl(
   }
 }
 
-export async function monitorTradingControl(source: TradingControlSource, riskDay?: RiskDay) {
-  const { directory, scope, snapshot, now, cancel } = source;
-  let input: TradingAccountSnapshot;
+function recordAccountFault(directory: string, scope: RiskScope, at: string) {
+  const record = openRecord(directory, scope);
   try {
-    input = await snapshot();
+    record.state.mismatch = true;
+    record.save(at);
+  } finally {
+    record.close();
+  }
+}
+
+export async function readTradingSnapshot(source: TradingControlSource) {
+  try {
+    return await source.snapshot();
   } catch (error) {
-    const record = openRecord(directory, scope);
-    try {
-      if (record.state.notifications) {
-        record.state.mismatch = true;
-        record.save(now());
-      }
-    } finally {
-      record.close();
-    }
+    recordAccountFault(source.directory, source.scope, source.now());
+    await deliverTradingImmediateNotification(source);
     throw error;
   }
+}
+
+export async function monitorTradingControl(source: TradingControlSource, riskDay?: RiskDay) {
+  const { directory, scope, now, cancel } = source;
+  const input = await readTradingSnapshot(source);
   return cancelStoppedTradingBuys(directory, scope, input, {
     now,
     cancel,
@@ -613,26 +652,38 @@ function notification(state: TradingOwnerRecord) {
 
 type ExecutionIO = Pick<ExecutionOwner, 'now' | 'refresh' | 'authorize' | 'submit'> & {
   supervision?: SupervisedDispatch;
+  riskDay?: RiskDay;
 };
 
 function verifiedRisk(
   plan: ExecutionPlan,
-  prior: RiskJournal,
+  state: TradingOwnerRecord,
   check: ExecutionCheck,
   equity: bigint,
 ) {
+  const prior = state.journal;
   const { risk } = check;
   if (!risk || risk.day.date !== plan.day.date || risk.journal.pendingDate !== null) return null;
-  const sameDay = prior.entries.at(-1)?.date === risk.day.date;
+  const previous = prior.entries.at(-1);
+  const sameDay = previous?.date === risk.day.date;
   const base = sameDay ? { ...prior, entries: prior.entries.slice(0, -1) } : prior;
   if (!sameDay && risk.day.review) return null;
   const result = simulateTradingRisk(plan.scope, [risk.day], base);
   if (result.blockedReason || result.journal.entries.at(-1)?.equityKrwE4 !== String(equity))
     return null;
   const journal: RiskJournal = JSON.parse(JSON.stringify(result.journal));
-  if (sameDay && !isDeepStrictEqual(prior, journal)) return null;
-  if (!isDeepStrictEqual(journal, JSON.parse(JSON.stringify(risk.journal)))) return null;
-  return journal;
+  const supplied = JSON.parse(JSON.stringify(risk.journal));
+  if (sameDay && isDeepStrictEqual(prior, supplied)) {
+    const { intraday, ...last } = previous;
+    if (!isDeepStrictEqual(last, journal.entries.at(-1))) return null;
+    return prior;
+  }
+  if (!isDeepStrictEqual(journal, supplied) || risk.day.review) return null;
+  if (!sameDay) return journal;
+  const reviewed = previous.review;
+  monitorRisk(plan.scope, state, risk.day, equity, check.asOf);
+  if (state.mismatch || reviewed) return null;
+  return state.journal;
 }
 
 export async function runTradingOwner(
@@ -659,7 +710,8 @@ export async function runTradingOwner(
   let pending: TradingOwnerRecord['attempts'][number] | undefined;
   try {
     const at = io.now();
-    reconcileOwnerRecord(state, snapshot, at);
+    const openingEquity = reconcileOwnerRecord(state, snapshot, at);
+    if (io.riskDay) monitorRisk(plan.scope, state, io.riskDay, openingEquity, at);
     record.save(at);
     const reason = dispatchStop(state.control) ?? notification(state);
     if (reason) return [{ status: 'held', reason }];
@@ -675,98 +727,124 @@ export async function runTradingOwner(
     }
     const hold = supervisionBlock();
     if (hold) return [{ status: 'held', reason: hold }];
-    const result = await executeTradingSession(plan, {
-      now: io.now,
-      authorize(attempt) {
-        if (io.authorize(attempt) !== true || dispatchStop(state.control)) return false;
-        record.verify();
-        return !supervisionBlock();
-      },
-      async refresh(listingId) {
-        const revision = state.control.revision;
-        record.close();
-        const check = await io.refresh(listingId);
-        if ('hold' in check) return check;
-        try {
-          record = openRecord(directory, plan.scope);
-          state = record.state;
-          const stop = dispatchStop(state.control);
-          if (stop) return { hold: stop };
-          if (state.control.revision !== revision) return { hold: 'control_changed' };
-          if (state.sessions.at(-1) !== sessionKey) return { hold: 'session_claimed' };
-          if (check.asOf !== io.now()) return { hold: 'time_unconfirmed' };
-          const equity = reconcileOwnerRecord(state, check.snapshot, check.asOf);
-          if (equity === undefined) {
+    const result = await executeTradingSession(
+      plan,
+      {
+        now: io.now,
+        authorize(attempt) {
+          if (io.authorize(attempt) !== true || dispatchStop(state.control)) return false;
+          record.verify();
+          return !supervisionBlock();
+        },
+        async refresh(listingId) {
+          const revision = state.control.revision;
+          record.close();
+          let check: Awaited<ReturnType<ExecutionOwner['refresh']>>;
+          try {
+            check = await io.refresh(listingId);
+          } catch {
+            recordAccountFault(directory, plan.scope, io.now());
+            return { hold: 'refresh_failed' };
+          }
+          if ('hold' in check) return check;
+          try {
+            record = openRecord(directory, plan.scope);
+            state = record.state;
+            const stop = dispatchStop(state.control);
+            if (stop) return { hold: stop };
+            if (state.control.revision !== revision) return { hold: 'control_changed' };
+            if (state.sessions.at(-1) !== sessionKey) return { hold: 'session_claimed' };
+            if (check.asOf !== io.now()) return { hold: 'time_unconfirmed' };
+            const equity = reconcileOwnerRecord(state, check.snapshot, check.asOf);
+            if (equity === undefined) {
+              record.save(check.asOf);
+              return { hold: 'reconciliation_required' };
+            }
+            const journal = verifiedRisk(plan, state, check, equity);
+            if (!journal || !check.risk) {
+              record.save(check.asOf);
+              return { hold: 'risk_unconfirmed' };
+            }
+            const verified = {
+              ...check,
+              risk: { ...check.risk, journal: structuredClone(journal) },
+            };
+            if (!isDeepStrictEqual(state.journal, journal)) state.control.revision = randomUUID();
+            state.journal = journal;
             record.save(check.asOf);
-            return { hold: 'reconciliation_required' };
-          }
-          const journal = verifiedRisk(plan, state.journal, check, equity);
-          if (!journal) return { hold: 'risk_unconfirmed' };
-          if (!isDeepStrictEqual(state.journal, journal)) state.control.revision = randomUUID();
-          state.journal = journal;
-          record.save(check.asOf);
-          if (
-            tradingNotificationHold(state) &&
-            (check.control === 'open' || check.control === 'buy_stop')
-          )
-            return { ...check, control: 'reduce_only' };
-          return check;
-        } catch {
-          return { hold: 'record_failed' };
-        }
-      },
-      claimSession(key, verified) {
-        if (state.sessions.includes(key)) return false;
-        sessionKey = key;
-        independent = verified;
-        state.sessions.push(key);
-        record.save();
-        return true;
-      },
-      recordAttempt(attempt) {
-        if (state.attempts.some((row) => row.order.clientOrderId === attempt.order.clientOrderId))
-          return false;
-        const entry = { ...attempt, receipt: { status: 'acceptance_unknown' as const } };
-        state.attempts.push(entry);
-        try {
-          record.save();
-          pending = entry;
-          return true;
-        } catch {
-          return false;
-        }
-      },
-      async submit(order) {
-        const last = pending;
-        if (!last || !isDeepStrictEqual(last.order, order)) throw new Error('owner_unavailable');
-        pending = undefined;
-        record.verify();
-        try {
-          const receipt = await io.submit(order);
-          if (receipt.status === 'accepted') {
-            const { orderId } = receipt;
             if (
-              !nonblankText(orderId) ||
-              state.attempts.some(
-                (row) => row.receipt.status === 'accepted' && row.receipt.orderId === orderId,
-              ) ||
-              state.balances?.otherOrders.some((row) => row.orderId === orderId)
+              tradingNotificationHold(state) &&
+              (check.control === 'open' || check.control === 'buy_stop')
             )
-              return { status: 'acceptance_unknown' };
-            last.receipt = { status: 'accepted', orderId };
-            return last.receipt;
+              return { ...verified, control: 'reduce_only' };
+            return verified;
+          } catch {
+            return { hold: 'record_failed' };
           }
-          if (receipt.status === 'rejected' || receipt.status === 'invalid_input') {
-            last.receipt = { status: receipt.status };
-            return last.receipt;
+        },
+        reconciledEnd(orderId) {
+          return state.attempts.some(
+            ({ receipt, progress }) =>
+              receipt.status === 'accepted' &&
+              receipt.orderId === orderId &&
+              progress &&
+              confirmedEnd(progress.status),
+          );
+        },
+        claimSession(key, verified) {
+          if (state.sessions.includes(key)) return false;
+          sessionKey = key;
+          independent = verified;
+          state.sessions.push(key);
+          record.save();
+          return true;
+        },
+        recordAttempt(attempt) {
+          if (state.attempts.some((row) => row.order.clientOrderId === attempt.order.clientOrderId))
+            return false;
+          const entry = { ...attempt, receipt: { status: 'acceptance_unknown' as const } };
+          state.attempts.push(entry);
+          try {
+            record.save();
+            pending = entry;
+            return true;
+          } catch {
+            return false;
           }
-          return { status: 'acceptance_unknown' };
-        } finally {
-          if (state.notifications || last.receipt.status !== 'acceptance_unknown')
-            record.save(io.now());
-        }
+        },
+        async submit(order) {
+          const last = pending;
+          if (!last || !isDeepStrictEqual(last.order, order)) throw new Error('owner_unavailable');
+          pending = undefined;
+          record.verify();
+          try {
+            const receipt = await io.submit(order);
+            if (receipt.status === 'accepted') {
+              const { orderId } = receipt;
+              if (
+                !nonblankText(orderId) ||
+                state.attempts.some(
+                  (row) => row.receipt.status === 'accepted' && row.receipt.orderId === orderId,
+                ) ||
+                state.balances?.otherOrders.some((row) => row.orderId === orderId)
+              )
+                return { status: 'acceptance_unknown' };
+              last.receipt = { status: 'accepted', orderId };
+              return last.receipt;
+            }
+            if (receipt.status === 'rejected' || receipt.status === 'invalid_input') {
+              last.receipt = { status: receipt.status };
+              return last.receipt;
+            }
+            return { status: 'acceptance_unknown' };
+          } finally {
+            if (state.notifications || last.receipt.status !== 'acceptance_unknown')
+              record.save(io.now());
+          }
+        },
       },
-    });
+      state.supervision ? plan.scope.strategyVersion : undefined,
+    );
     if (pending) {
       pending.receipt = { status: 'not_sent' };
       record.save();
@@ -780,6 +858,8 @@ export async function runTradingOwner(
       io.supervision?.id &&
       sessionKey &&
       independent &&
+      state.journal.entries.at(-1)?.date === plan.day.date &&
+      (result.length > 0 || state.journal.entries.at(-1)?.equityKrwE4 === String(openingEquity)) &&
       result.every((row) => row.status === 'accepted') &&
       !controlStatus(plan.scope, state).reasons.length &&
       !supervisionBlock()

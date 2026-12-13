@@ -521,3 +521,91 @@ test('a failed refresh after a durable stop remains visible until monitoring rec
   await run();
   assert.deepEqual(requests, []);
 });
+
+test('a displayed emergency stop survives a risk update once in its authenticated session', async (t) => {
+  const { open, source, owner } = await setup(t);
+  const app = await open();
+  const stop = await app.form('stop');
+  await trading.monitorTradingControl(source, owner.refresh().risk.day);
+  assert.notEqual((await app.read()).revision, stop.revision);
+  assert.equal(await app.send({ ...stop, nonce: 'invalid' }), 403);
+  assert.equal(await app.send({ ...stop, revision: 'invalid' }), 409);
+  assert.equal(await app.send(stop), 303);
+  const state = await app.read();
+  assert.deepEqual(state.reasons, ['emergency_stop']);
+  assert.equal(await app.send(stop), 409);
+  assert.deepEqual(await app.read(), state);
+  assert.equal(await app.send({ ...stop, action: 'resume' }), 409);
+  assert.equal(await app.send(await app.form('resume')), 303);
+  assert.equal(await app.send(stop), 409);
+  assert.deepEqual((await app.read()).reasons, []);
+});
+
+test('intraday losses survive rebound and restart without counting flows twice or erasing a reset', async (t) => {
+  const { source, owner, open } = await setup(t);
+  const app = await open();
+  const snapshot = source.snapshot();
+  source.snapshot = () => snapshot;
+  const { day } = owner.refresh().risk;
+  day.flows = [{ kind: 'cash', beforeKrwE4: 10000000000n, amountKrwE4: 1000000000n }];
+  async function observe(rate) {
+    snapshot.exchange.data = String(rate);
+    day.account.krwPerUsdHundredths = BigInt(rate * 100);
+    await trading.monitorTradingControl(source, day);
+  }
+  await observe(1100);
+  await observe(900);
+  assert.deepEqual((await app.read()).reasons, ['buy_stop']);
+  await observe(800);
+  assert.deepEqual((await app.read()).reasons, ['strategy_stop']);
+  await observe(1100);
+  const restarted = await open();
+  assert.deepEqual((await restarted.read()).reasons, ['strategy_stop']);
+  assert.equal(
+    await restarted.send({ ...(await restarted.form('approve_loss')), revalidated: 'yes' }),
+    303,
+  );
+  await observe(800);
+  assert.deepEqual((await restarted.read()).reasons, ['strategy_stop']);
+  assert.equal(
+    await restarted.send({ ...(await restarted.form('approve_reset')), revalidated: 'yes' }),
+    303,
+  );
+  await observe(500);
+  const state = await restarted.read();
+  assert.deepEqual(state.reasons, ['strategy_stop']);
+  assert.deepEqual(
+    state.reviews.map((review) => review.result),
+    ['resumed', 'reset'],
+  );
+  const { journal } = trading.readTradingOwner(source.directory, source.scope);
+  assert.equal(journal.entries.length, 1);
+  assert.equal(simulateTradingRisk(source.scope, [], journal).pnlKrwE4, -6000000000n);
+  day.flows = [];
+  await observe(1100);
+  assert.ok((await restarted.read()).reasons.includes('reconciliation_required'));
+});
+
+test('a confirmed loss during pre-send refresh remains binding on the next refresh and restart', async (t) => {
+  const { source, owner, open, run, requests } = await setup(t);
+  const refresh = owner.refresh;
+  await trading.monitorTradingControl(source, refresh().risk.day);
+  owner.refresh = (id) => {
+    const check = refresh();
+    if (id?.startsWith('NYSE:E')) {
+      check.snapshot.exchange.data = '700';
+      check.risk.day.account.krwPerUsdHundredths = 70000n;
+      check.risk.journal = simulateTradingRisk(source.scope, [check.risk.day]).journal;
+    }
+    return check;
+  };
+  const results = await run();
+  assert.deepEqual(requests, []);
+  assert.deepEqual(
+    results.map((row) => row.reason),
+    ['risk_restricted', 'risk_restricted'],
+  );
+  await trading.monitorTradingControl(source, refresh().risk.day);
+  const restarted = await open();
+  assert.deepEqual((await restarted.read()).reasons, ['strategy_stop']);
+});

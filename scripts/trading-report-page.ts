@@ -72,6 +72,7 @@ const reasonLabels: Record<string, string> = {
   breakout: '직전 고점 범위 돌파',
   pullback: '눌림목 반등',
   close_below_range: '종가가 청산 기준 하회',
+  MOMENTUM_UNCONFIRMED: '상대 모멘텀 순위 미확인',
   relative_momentum: '상대 모멘텀 기준 미충족',
   liquidity: '거래대금 기준 미충족',
   buy_stop: '매수 중지',
@@ -128,6 +129,23 @@ function heading(report: TradingReport, accountLabel: string, title: string) {
     <p>${escapeText(accountLabel)} · ${escapeText(report.strategyVersion)}</p></div>`;
 }
 
+function quarterlyUsd(quarter: TradingReport['quarters'][number]) {
+  function metrics(
+    value: 'unknown' | { returnBps: number; maxDrawdownBps: number; listingId?: string },
+  ) {
+    if (value === 'unknown') return '미확인';
+    const label = value.listingId ? `${value.listingId} · ` : '';
+    return `${label}수익률 ${(value.returnBps / 100).toFixed(2)}% · 최대 낙폭 ${(value.maxDrawdownBps / 100).toFixed(2)}%`;
+  }
+  const { benchmark, usdPerformance } = quarter;
+  return (
+    row('비용 차감 후 USD 성과', metrics(usdPerformance)) +
+    row('S&amp;P 500 추종 ETF', metrics(benchmark === 'unknown' ? benchmark : benchmark.sp500)) +
+    row('Nasdaq-100 추종 ETF', metrics(benchmark === 'unknown' ? benchmark : benchmark.nasdaq100)) +
+    row('USD 현금', metrics(benchmark === 'unknown' ? benchmark : benchmark.cash))
+  );
+}
+
 export function reportPage(report: TradingReport, accountLabel: string) {
   const days = [...report.days]
     .reverse()
@@ -143,17 +161,21 @@ export function reportPage(report: TradingReport, accountLabel: string) {
     );
   const quarters = [...report.quarters].reverse().map(
     (quarter) => `<section><h3>${quarter.period}</h3>
-      <dl>${periodRows(quarter)}${performance(quarter.performance)}</dl>
+      <dl>${periodRows(quarter)}${performance(quarter.performance)}${quarterlyUsd(quarter)}</dl>
       ${list(
         quarter.alternatives.map((item) => {
           const version = escapeText(item.strategyVersion);
           if (item.status === 'unknown') return `${version} · ${alternativeReason[item.reason]}`;
-          return `${version} · 원화 수익률 차 ${(item.returnDifferenceBps / 100).toFixed(2)}%p · 최대 낙폭 차
+          const cost = item.switchCost;
+          const change = cost
+            ? `교체 비용 ${money(cost.usdCents, 2, ' USD')} · 비용 차감 후 USD 수익률 차 ${(cost.netDifferenceBps / 100).toFixed(2)}%p`
+            : '교체 비용 미확인';
+          return `${version} · ${change} · 원화 수익률 차 ${(item.returnDifferenceBps / 100).toFixed(2)}%p · 최대 낙폭 차
             ${(item.drawdownDifferenceBps / 100).toFixed(2)}%p<dl>${performance(item.performance)}</dl>`;
         }),
         '비교할 대안 기록 미확인',
       )}
-      <p class="note">S&amp;P 500 추종 ETF 비교, USD 성과, 전략 교체 비용은 미확인입니다.</p>
+      <p class="note">USD 성과는 모의 체결 직후 기준입니다. 교체 비용은 대안의 마지막 평가액에서 한 번 차감합니다.</p>
     </section>`,
   );
   return page(`${heading(report, accountLabel, '운용 보고서')}<nav aria-label="상태 화면"><a href="/">운용 현황</a></nav>

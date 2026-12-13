@@ -1,7 +1,11 @@
 import { usDate, validDate } from './toss-sessions.ts';
-import { laterThan, nonblankText, validTime, wholeSecondMillis } from './toss-values.ts';
+import { laterThan, nonblankText, record, validTime, wholeSecondMillis } from './toss-values.ts';
 import { readTradingForward, type TradingForwardDay } from './trading-forward.ts';
-import { measureTradingPeriod } from './trading-report-performance.ts';
+import {
+  measureBenchmark,
+  measureTradingPeriod,
+  measureUsdPeriod,
+} from './trading-report-performance.ts';
 
 type Scope = { accountId: string; strategyVersion: string };
 type AiObservation = Scope & {
@@ -17,6 +21,7 @@ export type TradingReportSource = {
   retentionDays: number;
   ai?: readonly AiObservation[];
   alternatives?: readonly Alternative[];
+  comparisons?: readonly unknown[];
 };
 
 function readSource(directory: string, scope: Scope) {
@@ -115,7 +120,7 @@ function visibleSource(source: TradingReportSource, scope: Scope, cutoff: string
         : [],
     ),
   );
-  return { forward, days, marks, sameDateMarks, endDate };
+  return { forward, saved, days, marks, sameDateMarks, endDate };
 }
 
 type VisibleSource = ReturnType<typeof visibleSource>;
@@ -129,7 +134,7 @@ function quarterOf(date: string) {
 }
 
 function summarizePeriod(
-  { forward, days, marks, sameDateMarks, endDate }: VisibleSource,
+  { forward, saved, days, marks, sameDateMarks, endDate }: VisibleSource,
   period: string,
   periodOf: (date: string) => string,
 ) {
@@ -145,6 +150,20 @@ function summarizePeriod(
   const rows = days.filter(({ date }) => periodOf(date) === period);
   return {
     planned,
+    usd(cost = 0n) {
+      const initial =
+        first === 0
+          ? forward.plan.cashUsdCents
+          : previousDate && sameDateMarks.has(previousDate)
+            ? saved.get(previousDate)?.usd?.equityCents
+            : undefined;
+      return measureUsdPeriod(
+        previousDate ?? null,
+        initial,
+        planned.map((date) => (sameDateMarks.has(date) ? saved.get(date) : undefined)),
+        cost,
+      );
+    },
     valuationTimes: [
       days.find(({ date }) => date === previousDate)?.evidence?.observedAt,
       ...rows.map(({ evidence }) => evidence?.observedAt),
@@ -190,10 +209,55 @@ function readAlternative(
   }
 }
 
+function comparisonEvidence(
+  source: TradingReportSource,
+  scope: Scope,
+  active: ReturnType<typeof summarizePeriod>,
+  asOf: string,
+) {
+  const [opening, ...times] = active.valuationTimes;
+  const last = times.at(-1);
+  const rows = source.comparisons
+    ?.filter(record)
+    .filter(
+      (row) =>
+        row.accountId === scope.accountId &&
+        row.strategyVersion === scope.strategyVersion &&
+        row.period === active.summary.period,
+    );
+  if (!last || rows?.length !== 1) return;
+  const [row] = rows;
+  const supplied = row.times;
+  if (
+    row.source !== 'synthetic' ||
+    row.currency !== 'USD' ||
+    row.basis !== 'net_total_return' ||
+    row.openingAt !== (opening ?? null) ||
+    !validTime(row.observedAt) ||
+    !withinWindow(row.observedAt, last, asOf) ||
+    !Array.isArray(supplied) ||
+    supplied.length !== active.planned.length ||
+    times.some((at, i) => !at || supplied[i] !== at)
+  )
+    return;
+  return row;
+}
+
+function benchmarks(row: Record<string, unknown> | undefined, dates: string[]) {
+  if (!row) return 'unknown' as const;
+  const sp500 = measureBenchmark(row.sp500, dates);
+  const nasdaq100 = measureBenchmark(row.nasdaq100, dates);
+  const cash = measureBenchmark(row.cash, dates, true);
+  if (sp500 !== 'unknown' && nasdaq100 !== 'unknown' && sp500.listingId === nasdaq100.listingId)
+    return { sp500: 'unknown', nasdaq100: 'unknown', cash } as const;
+  return { sp500, nasdaq100, cash };
+}
+
 function compareQuarter(
   primary: VisibleSource,
   active: ReturnType<typeof summarizePeriod>,
   { strategyVersion, data }: ReturnType<typeof readAlternative>,
+  costs: unknown,
 ) {
   const { performance, period } = active.summary;
   if (!data) return { strategyVersion, status: 'unknown', reason: 'source_unavailable' } as const;
@@ -223,9 +287,27 @@ function compareQuarter(
     })
   )
     return { strategyVersion, status: 'unknown', reason: 'scope_incomparable' } as const;
+  const matches = Array.isArray(costs)
+    ? costs.filter(record).filter((cost) => cost.strategyVersion === strategyVersion)
+    : [];
+  const cents = matches.length === 1 ? matches[0].usdCents : undefined;
+  const adjusted =
+    typeof cents === 'string' && /^(0|[1-9]\d*)$/.test(cents)
+      ? other.usd(BigInt(cents))
+      : 'unknown';
+  const current = active.usd();
   return {
     strategyVersion,
     status: 'compared',
+    usdPerformance: other.usd(),
+    switchCost:
+      adjusted !== 'unknown' && current !== 'unknown' && typeof cents === 'string'
+        ? {
+            strategyVersion,
+            usdCents: cents,
+            netDifferenceBps: adjusted.returnBps - current.returnBps,
+          }
+        : null,
     performance: alternative,
     returnDifferenceBps: alternative.returnBps - performance.returnBps,
     drawdownDifferenceBps: alternative.maxDrawdownBps - performance.maxDrawdownBps,
@@ -265,12 +347,21 @@ export function readTradingReport(
   );
   const quarters = [...new Set(primary.days.map(({ date }) => quarterOf(date)))].map((period) => {
     const active = summarizePeriod(primary, period, quarterOf);
+    const usdPerformance = active.usd();
+    const evidence =
+      usdPerformance === 'unknown' ? undefined : comparisonEvidence(source, scope, active, asOf);
+    const compared = alternatives.map((alternative) =>
+      compareQuarter(primary, active, alternative, evidence?.switchCosts),
+    );
+    const costs = compared.flatMap((item) =>
+      item.status === 'compared' && item.switchCost ? [item.switchCost] : [],
+    );
     return {
       ...active.summary,
-      alternatives: alternatives.map((alternative) => compareQuarter(primary, active, alternative)),
-      benchmark: 'unknown' as const,
-      usdPerformance: 'unknown' as const,
-      switchCosts: 'unknown' as const,
+      alternatives: compared,
+      benchmark: benchmarks(evidence, active.planned),
+      usdPerformance,
+      switchCosts: costs.length ? costs : ('unknown' as const),
     };
   });
   return { strategyVersion: scope.strategyVersion, asOf, days: primary.days, months, quarters };

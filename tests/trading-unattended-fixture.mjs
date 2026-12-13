@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { json } from 'node:stream/consumers';
 import { startTradingConsole } from '../scripts/trading-console.ts';
 import { monitorTradingNotifications } from '../scripts/trading-notification-workflow.ts';
-import { initializeTradingOwner } from '../scripts/trading-order-owner.ts';
+import { initializeTradingOwner, readTradingOwner } from '../scripts/trading-order-owner.ts';
 import { simulateTradingRisk } from '../scripts/trading-risk.ts';
 import { executionFixture } from './trading-execution-fixture.mjs';
 import { qualify, strategy, transition } from './trading-supervision-fixture.mjs';
@@ -68,13 +68,18 @@ export async function rehearsal(t, cap = '30000') {
     buyCapUsdCents: cap,
     sellListingIds: ['NYSE:E:US1234567890'],
   };
-  function day(index) {
-    const date = dates[index];
+  function day(index, date = dates[index]) {
     const { plan, owner } = executionFixture(port, `${date}T13:45:00Z`, date, index < 19);
     plan.strategy = strategy;
     plan.scope.strategyVersion = strategyVersion;
     const refresh = owner.refresh;
-    owner.refresh = () => ({ ...refresh(), strategyVersion });
+    const { journal } = readTradingOwner(directory, scope);
+    const prior = { ...journal, entries: journal.entries.filter((entry) => entry.date < date) };
+    owner.refresh = () => {
+      const check = refresh();
+      check.risk.journal = simulateTradingRisk(scope, [check.risk.day], prior).journal;
+      return { ...check, strategyVersion };
+    };
     active = { plan, owner };
     Object.assign(supervision.slot, {
       date,
@@ -160,12 +165,16 @@ export async function rehearsal(t, cap = '30000') {
     303,
   );
   assert.equal((await client.send('/supervision', 'activate')).status, 303);
-  async function supervise(index) {
+  async function supervise(index, monitor = true) {
     const { plan, owner } = day(index);
     const response = await client.send('/supervision', 'start');
     assert.equal(response.status, 200);
     try {
-      return await client.server.runSupervisedOrders(plan, owner);
+      return await client.server.runSupervisedOrders(
+        plan,
+        owner,
+        monitor ? owner.refresh().risk.day : undefined,
+      );
     } finally {
       await response.body.cancel();
     }
@@ -262,9 +271,7 @@ export async function ready(t, cap = '30000') {
     const { owner, plan } = app.day(20);
     const refresh = owner.refresh;
     const snapshot = app.snapshot;
-    const prior = simulateTradingRisk(plan.scope, [
-      { ...refresh().risk.day, date: dates[19] },
-    ]).journal;
+    const prior = readTradingOwner(app.control.directory, plan.scope).journal;
     owner.refresh = () => {
       const check = refresh();
       const pending = check.snapshot.orders;

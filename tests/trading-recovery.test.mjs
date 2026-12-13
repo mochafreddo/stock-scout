@@ -11,6 +11,7 @@ import {
 import {
   recordTradingFailure,
   recordTradingNotificationOutage,
+  recoverTradingControl,
 } from '../scripts/trading-order-owner.ts';
 import { recoverTradingTransition } from '../scripts/trading-recovery.ts';
 import { assessTradingRetirement } from '../scripts/trading-recovery-retirement.ts';
@@ -514,5 +515,39 @@ test('an outage and an unapproved probe leave the buy hold without creating send
   assert.equal(state().notifications.immediateHistory, undefined);
   assert.deepEqual(state().control.failures, []);
   assert.equal(app.notices.length, 2);
+  assert.deepEqual(app.orders, []);
+});
+
+test('the owner cannot clear a transition failure with a raw approval flag', async (t) => {
+  const app = await setup(t);
+  await app.run({ ...app.evidence, mac: 'active' });
+  const before = app.state();
+  assert.equal(
+    await recoverTradingControl(app.source, before.control.revision, {
+      transition: 'user_approved',
+    }),
+    false,
+  );
+  assert.deepEqual(app.state(), before);
+  assert.deepEqual(app.orders, []);
+});
+
+test('a failed snapshot still records an account fault when recovery approval expires mid-read', async (t) => {
+  const app = await setup(t);
+  await app.run({ ...app.evidence, dot: 'active' });
+  app.setTime('13:45:06');
+  const evidence = healthy(app);
+  const decision = approval(app, evidence);
+  app.source.snapshot = async () => {
+    app.setTime('13:50:03.001');
+    throw new Error('synthetic snapshot unavailable');
+  };
+  await assert.rejects(
+    recoverTradingTransition(app.source, app.report, evidence, decision),
+    /synthetic snapshot unavailable/,
+  );
+  assert.equal(app.state().mismatch, true);
+  assert.ok(app.state().notifications.immediate.reasons.includes('account_fault'));
+  assert.deepEqual(app.state().control.failures, ['transition']);
   assert.deepEqual(app.orders, []);
 });

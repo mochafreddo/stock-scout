@@ -518,3 +518,32 @@ test('a missing transition record latches the order hold and a report trigger ca
   assert.deepEqual(state().control.failures, ['transition']);
   assert.deepEqual(state().attempts, []);
 });
+
+test('snapshot and refresh exceptions persist one immediate account alert and never dispatch', async (t) => {
+  for (const initial of [true, false]) {
+    const { source, plan, owner, report, evidence, requests, state } = await rehearsed(t);
+    const unavailable = () => {
+      throw new Error('synthetic snapshot unavailable');
+    };
+    if (initial) source.snapshot = unavailable;
+    else {
+      const refresh = owner.refresh;
+      source.snapshot = () => refresh().snapshot;
+      owner.refresh = unavailable;
+    }
+    const run = () => runTradingOrderJob(source, report, slot(), evidence, plan, owner);
+    assert.equal((await run())[0].status, 'held');
+    if (initial) assert.equal((await run())[0].status, 'held');
+    assert.equal(state().mismatch, true);
+    assert.deepEqual(state().notifications.immediate.reasons, ['account_fault']);
+    assert.equal(state().notifications.immediate.status, 'accepted');
+    assert.deepEqual(state().attempts, []);
+    assert.deepEqual(requests, [
+      daily,
+      {
+        path: '/notifications',
+        body: { recipient: 'synthetic-inbox', text: '긴급 확인이 필요합니다.' },
+      },
+    ]);
+  }
+});

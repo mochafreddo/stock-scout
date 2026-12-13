@@ -10,6 +10,7 @@ import {
 import { reconcileTradingAccount, type TradingAccountSnapshot } from './trading-account.ts';
 import { assessTradingRequestBudget } from './trading-data-access.ts';
 import {
+  insideOrderWindow,
   replayTradingHistory,
   type TradingReplayEvidence,
   type TradingReplayRequest,
@@ -78,6 +79,7 @@ type Refresh = ExecutionCheck | { hold: string };
  */
 export type ExecutionOwner = {
   now: () => string;
+  reconciledEnd?: (orderId: string) => boolean;
   claimSession: (key: string, independent: boolean) => boolean;
   refresh: (listingId: string) => Promise<Refresh> | Refresh;
   recordAttempt: (attempt: ExecutionAttempt) => boolean;
@@ -88,9 +90,14 @@ export type ExecutionResult =
   | ({ listingId: string } & Receipt)
   | { listingId?: string; status: 'held'; reason: string };
 
-function accountedFor(snapshot: TradingAccountSnapshot, accepted: Map<string, Order>) {
+function accountedFor(
+  snapshot: TradingAccountSnapshot,
+  accepted: Map<string, Order>,
+  reconciledEnd: ExecutionOwner['reconciledEnd'],
+) {
   for (const [id, order] of accepted) {
     const row = snapshot.orders.data.find((row) => row.orderId === id);
+    if (!row && reconciledEnd?.(id) === true) continue;
     if (!row || row.symbol !== order.symbol || row.side !== order.side || row.currency !== 'USD')
       return false;
     const actual = order.side === 'SELL' ? row.quantity : row.orderAmount;
@@ -124,15 +131,6 @@ function signals(plan: ExecutionPlan) {
 
 function usd(cents: bigint) {
   return `${cents / 100n}.${String(cents % 100n).padStart(2, '0')}`;
-}
-
-function insideWindow(now: string, { startTime, endTime }: { startTime: string; endTime: string }) {
-  return (
-    validTime(now) &&
-    !laterThan(startTime, now, -900) &&
-    laterThan(startTime, now, -1200) &&
-    laterThan(endTime, now)
-  );
 }
 
 function orderHold(check: ExecutionCheck, order: Order, orderableUntil: string) {
@@ -191,18 +189,19 @@ function riskHold(
       ? reduction
       : undefined;
   try {
+    const { intraday, ...valuation } = last;
     const reviewed = simulateTradingRisk(plan.scope, [day], { ...journal, entries: prior }, sale);
     if (
       reviewed.blockedReason ||
-      !isDeepStrictEqual(reviewed.journal.entries.at(-1), { review: undefined, ...last })
+      !isDeepStrictEqual(reviewed.journal.entries.at(-1), { review: undefined, ...valuation })
     )
       return 'risk_unconfirmed';
     active.prior ??= structuredClone(prior);
-    if (active.stage >= 20 && reviewed.stage < active.stage) return 'risk_unconfirmed';
-    active.stage = reviewed.stage;
-    if (order.side === 'BUY')
-      return reviewed.canBuy && control === 'open' ? null : 'risk_restricted';
-    if (control !== 'reduce_only' && reviewed.canSell) return null;
+    const stage = intraday ? simulateTradingRisk(plan.scope, [], journal).stage : reviewed.stage;
+    if (active.stage >= 20 && stage < active.stage) return 'risk_unconfirmed';
+    active.stage = stage;
+    if (order.side === 'BUY') return stage < 20 && control === 'open' ? null : 'risk_restricted';
+    if (control !== 'reduce_only' && stage < 30) return null;
     return reviewed.canReduceRisk ? null : 'risk_restricted';
   } catch (error) {
     if (error instanceof RangeError) return 'risk_unconfirmed';
@@ -256,29 +255,37 @@ function refreshedSignal(
 export async function executeTradingSession(
   input: ExecutionPlan,
   owner: ExecutionOwner,
+  adoptedVersion?: string,
 ): Promise<ExecutionResult[]> {
   const plan = structuredClone(input);
   const initial = signals(plan);
   if (!initial?.session) return [{ status: 'held', reason: 'session_unconfirmed' }];
   const { scope, strategy } = plan;
+  const afterValidation = adoptedVersion === strategy.version && initial.date > strategy.through;
+  const reasons = initial.reasons.filter(
+    (reason) => !afterValidation || reason !== 'OUTSIDE_VALIDATION',
+  );
   if (
     scope.strategyVersion !== strategy.version ||
-    initial.reasons.includes('OUTSIDE_VALIDATION') ||
-    initial.reasons.includes('RESEARCH_BAR_REUSED') ||
-    initial.reasons.includes('FRAME_UNCONFIRMED')
+    reasons.includes('OUTSIDE_VALIDATION') ||
+    reasons.includes('RESEARCH_BAR_REUSED') ||
+    strategy.research.some(
+      ({ from, through }) => initial.date >= from && initial.date <= through,
+    ) ||
+    reasons.includes('FRAME_UNCONFIRMED')
   )
     return [{ status: 'held', reason: 'signal_unconfirmed' }];
   const now = owner.now();
   if (
-    !insideWindow(now, initial.session) ||
-    !insideWindow(plan.asOf, initial.session) ||
+    !insideOrderWindow(now, initial.session) ||
+    !insideOrderWindow(plan.asOf, initial.session) ||
     laterThan(plan.asOf, now)
   )
     return [{ status: 'held', reason: 'outside_window' }];
   const sessionKey = JSON.stringify([scope.accountId, initial.date]);
   try {
     if (
-      owner.claimSession(sessionKey, initial.independent && initial.decisions.length > 0) !== true
+      owner.claimSession(sessionKey, reasons.length === 0 && initial.decisions.length > 0) !== true
     )
       return [{ status: 'held', reason: 'session_claimed' }];
   } catch {
@@ -393,7 +400,7 @@ export async function executeTradingSession(
         ? { side: 'SELL', quantity }
         : { side: 'BUY', orderAmount: usd(allocation.amountUsdCents) }),
     };
-    unresolved ||= !accountedFor(check.snapshot, accepted);
+    unresolved ||= !accountedFor(check.snapshot, accepted, owner.reconciledEnd);
     if (unresolved && check.control !== 'reduce_only') {
       results.push({ listingId, status: 'held', reason: 'reconciliation_required' });
       continue;

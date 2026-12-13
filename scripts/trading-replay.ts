@@ -250,8 +250,9 @@ function marketObservation<T extends MarketObservation>(
   return latest;
 }
 
-function orderWindow(asOf: string, session: Session) {
+export function insideOrderWindow(asOf: string, session: Pick<Session, 'startTime' | 'endTime'>) {
   return (
+    validTime(asOf) &&
     !laterThan(session.startTime, asOf, -900) &&
     laterThan(session.startTime, asOf, -1200) &&
     laterThan(session.endTime, asOf)
@@ -323,7 +324,7 @@ function replayFrame(
   const universe = replayUniverse(cutoff, day, calendar);
   const filings = disclosuresAt(revisions, asOf);
   const session = regularSession(date, calendar);
-  const executionSession = session && orderWindow(asOf, session) ? session : null;
+  const executionSession = session && insideOrderWindow(asOf, session) ? session : null;
   const reasons = new Set<string>();
   if (!day) reasons.add('DAY_EVIDENCE_MISSING');
   if (universe.universe !== 'point_in_time') reasons.add('POINT_IN_TIME_UNIVERSE_UNCONFIRMED');

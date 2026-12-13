@@ -125,7 +125,7 @@ function candidate(
       },
     });
   }
-  return { strategy, forward, registration, judge, observe };
+  return { strategy, forward, registration, judge, observe, plan };
 }
 
 test('confirmed forward loss rejects immediately even with missing replay and cannot be retried', (t) => {
@@ -591,4 +591,43 @@ test('an unfinished first review must not conceal a later confirmed replay loss'
   assert.equal(run.judge(end, days.slice(0, 60)).reason, 'evidence');
   days[60].krwPerUsdHundredths = 80000n;
   assert.equal(run.judge(dates[60], days.slice(0, 61)).reason, 'scenario_loss');
+});
+
+test('a new forward loss cannot bypass the reviewed evidence digest', (t) => {
+  const dates = [...year.slice(0, 38), ...year.slice(40), '2026-01-05', '2026-03-31'];
+  const run = candidate(t, book(t), { dates, forwardStart: 38, decisions: [end, '2026-03-31'] });
+  const days = replay(dates);
+  for (const day of days.slice(38, 58)) run.observe(day);
+  const original = days.slice(0, 58);
+  assert.equal(run.judge(end, original).reason, 'sample');
+  run.observe({ ...days[58], krwPerUsdHundredths: 80000n });
+  const changed = structuredClone(original);
+  changed[0].krwPerUsdHundredths = 110000n;
+  assert.throws(() => run.judge(dates[58], changed), /changed/);
+  assert.equal(run.judge(dates[58], original).reason, 'forward_loss');
+});
+
+test('a delayed observation or reconciliation can reject only on its US confirmation day', (t) => {
+  for (const reconcile of [true, false]) {
+    const dates = ['2025-01-02', '2025-01-03'];
+    const run = candidate(t, book(t), { dates });
+    const input = {
+      date: dates[0],
+      observedAt: '2025-01-02T13:45:00Z',
+      frame: null,
+      paused: false,
+      fillBps: {},
+      valuation: null,
+    };
+    if (reconcile) runTradingForwardDay(run.forward, run.plan, input);
+    runTradingForwardDay(run.forward, run.plan, {
+      ...input,
+      observedAt: '2025-01-04T01:00:00Z',
+      valuation: { krwPerUsdHundredths: '100000', cashTransferUsdCents: '0', marksUsd: {} },
+    });
+    assert.equal(run.judge(dates[0], []).status, 'held');
+    const result = run.judge(dates[1], []);
+    assert.equal(result.reason, 'forward_loss');
+    assert.equal(result.asOf, dates[1]);
+  }
 });

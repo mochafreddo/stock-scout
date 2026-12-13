@@ -14,6 +14,7 @@ import {
 } from './trading-notification-workflow.ts';
 import {
   readTradingOwner,
+  readTradingSnapshot,
   submitTradingControl,
   submitTradingSupervision,
 } from './trading-order-owner.ts';
@@ -91,7 +92,9 @@ export async function startTradingConsole({
       : undefined;
   const expected = digest(passphrase);
   const lifetime = 15 * 60;
-  let session: { cookie: string; nonce: string; expiresAt: number } | undefined;
+  let session:
+    | { cookie: string; nonce: string; expiresAt: number; stops: Map<string, string> }
+    | undefined;
   let stream:
     | {
         id: string;
@@ -153,6 +156,7 @@ export async function startTradingConsole({
       stream?.response.end();
       session = {
         cookie: `${cookieName}=${randomBytes(32).toString('hex')}`,
+        stops: new Map(),
         nonce: randomBytes(24).toString('hex'),
         expiresAt: Date.now() + lifetime * 1000,
       };
@@ -356,11 +360,10 @@ export async function startTradingConsole({
           }
         }
         if (form && !supervise) {
-          if (form.get('action') === 'stop') stream?.response.end();
           let snapshot: TradingAccountSnapshot | undefined;
           if (form.get('action') === 'approve_loss' || form.get('action') === 'approve_reset') {
             const current = session;
-            snapshot = await control.snapshot();
+            snapshot = await readTradingSnapshot(control);
             const updated = currentState();
             if (
               current !== session ||
@@ -374,11 +377,15 @@ export async function startTradingConsole({
               return;
             }
           }
-          if (!submitTradingControl(control, form, snapshot)) {
+          if (!submitTradingControl(control, form, snapshot, session.stops)) {
             res.writeHead(409).end('현재 제한을 다시 확인하세요.');
             return;
           }
           const stopped = form.get('action') === 'stop';
+          if (stopped) {
+            session.stops.clear();
+            stream?.response.end();
+          }
           try {
             if (stopped) await monitorTradingNotifications(control);
             else await flushTradingNotifications(control);
@@ -440,6 +447,7 @@ export async function startTradingConsole({
       restrictions: state.restrictions,
       liveOrders: false,
     };
+    if (!json && currentControl) session.stops.set(currentControl.revision, state.strategyVersion);
     const withReports = forwardReport !== undefined && state.mode === 'paper';
     if (!started || !connectedNow) {
       res.end(json ? JSON.stringify(status) : statusPage(status, withReports, session.nonce));

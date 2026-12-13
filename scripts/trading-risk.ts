@@ -43,6 +43,7 @@ function ratio(numerator: bigint, denominator: bigint) {
 }
 
 type Entry = {
+  intraday?: { equityKrwE4: string; flowCount: number; review?: RiskReview }[];
   review?: RiskReview;
   date: string;
   equityKrwE4: string;
@@ -232,13 +233,60 @@ export function simulateTradingRisk(
       pnlKrwE4 += value - previous;
       previous = value;
     }
-    for (const flow of day.flows) {
-      if (flow.kind !== 'cash' && flow.kind !== 'securities')
-        throw new RangeError('Unknown transfer');
-      mark(amount(flow.beforeKrwE4));
-      previous += amount(flow.amountKrwE4);
+    let applied = 0;
+    for (const markAt of [...(day.intraday ?? []), { ...day, flowCount: day.flows.length }]) {
+      if (
+        !Number.isInteger(markAt.flowCount) ||
+        markAt.flowCount < applied ||
+        markAt.flowCount > day.flows.length
+      )
+        throw new RangeError('Invalid intraday transfers');
+      for (const flow of day.flows.slice(applied, markAt.flowCount)) {
+        if (flow.kind !== 'cash' && flow.kind !== 'securities')
+          throw new RangeError('Unknown transfer');
+        mark(amount(flow.beforeKrwE4));
+        previous += amount(flow.amountKrwE4);
+      }
+      applied = markAt.flowCount;
+      mark(amount(markAt.equityKrwE4));
+      lifetime = losses(lifetimePeak, wealthIndex, pnlKrwE4, day.date);
+      active = losses(riskPeak, wealthIndex, pnlKrwE4, day.date);
+      const { lossKrwE4, drawdown } = active;
+      currentStage = 0;
+      for (const level of levels) {
+        if (
+          lossKrwE4 >= lossLimitKrwE4(scope.initialKrw, level) ||
+          drawdown.numerator * 100n >= drawdown.denominator * BigInt(level)
+        )
+          currentStage = level;
+      }
+      stage = stage >= 20 ? Math.max(stage, currentStage) : currentStage;
+      const reviewResult = decideReview(
+        scope,
+        { ...day, equityKrwE4: markAt.equityKrwE4, review: markAt.review },
+        stage,
+        currentStage,
+        wealthIndex.numerator > 0n && previous > 0n,
+      );
+      if (reviewResult === 'resumed') stage = currentStage;
+      if (reviewResult === 'reset') {
+        stage = 0;
+        riskPeak = { index: wealthIndex, pnl: pnlKrwE4, unrecoveredSince: null };
+        active = losses(riskPeak, wealthIndex, pnlKrwE4, day.date);
+      }
+      history.push({
+        review: markAt.review,
+        date: day.date,
+        stage,
+        currentStage,
+        lossKrwE4,
+        drawdown,
+        pnlKrwE4,
+        reviewResult,
+        lifetime,
+      });
+      if (reviewResult === 'reset') currentStage = 0;
     }
-    mark(amount(day.equityKrwE4));
     const daily =
       opening.numerator === 0n
         ? null
@@ -251,42 +299,6 @@ export function simulateTradingRisk(
         ? Number(daily.numerator - daily.denominator) / Number(daily.denominator)
         : Number.NaN,
     );
-    lifetime = losses(lifetimePeak, wealthIndex, pnlKrwE4, day.date);
-    active = losses(riskPeak, wealthIndex, pnlKrwE4, day.date);
-    const { lossKrwE4, drawdown } = active;
-    currentStage = 0;
-    for (const level of levels) {
-      if (
-        lossKrwE4 >= lossLimitKrwE4(scope.initialKrw, level) ||
-        drawdown.numerator * 100n >= drawdown.denominator * BigInt(level)
-      )
-        currentStage = level;
-    }
-    stage = stage >= 20 ? Math.max(stage, currentStage) : currentStage;
-    const reviewResult = decideReview(
-      scope,
-      day,
-      stage,
-      currentStage,
-      wealthIndex.numerator > 0n && previous > 0n,
-    );
-    if (reviewResult === 'resumed') stage = currentStage;
-    if (reviewResult === 'reset') {
-      stage = 0;
-      riskPeak = { index: wealthIndex, pnl: pnlKrwE4, unrecoveredSince: null };
-      active = losses(riskPeak, wealthIndex, pnlKrwE4, day.date);
-    }
-    history.push({
-      date: day.date,
-      stage,
-      currentStage,
-      lossKrwE4,
-      drawdown,
-      pnlKrwE4,
-      reviewResult,
-      lifetime,
-    });
-    if (reviewResult === 'reset') currentStage = 0;
   }
   const canReduceRisk =
     sale !== undefined &&

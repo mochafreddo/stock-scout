@@ -11,7 +11,7 @@ import {
   validTime,
 } from './toss-values.ts';
 import type { BuySignal } from './trading-portfolio.ts';
-import type { TradingReplayFrame } from './trading-replay.ts';
+import { insideOrderWindow, type TradingReplayFrame } from './trading-replay.ts';
 
 type ResearchPeriod = Readonly<{ experimentId: string; from: string; through: string }>;
 export type TradingStrategyPlan = {
@@ -200,9 +200,7 @@ function executionHold(
   if (
     session.startTime !== frame.session.startTime ||
     session.endTime !== frame.session.endTime ||
-    laterThan(session.startTime, asOf, -900) ||
-    !laterThan(session.startTime, asOf, -1200) ||
-    !laterThan(session.endTime, asOf) ||
+    !insideOrderWindow(asOf, session) ||
     !validTime(conditions.orderableUntil) ||
     !laterThan(conditions.orderableUntil, asOf) ||
     !conditions.buy ||
@@ -301,10 +299,14 @@ function prepare(strategy: TradingStrategy, frame: TradingReplayFrame) {
   if (invalid) reasons.add('FRAME_UNCONFIRMED');
   const decisions: Decision[] = [];
   const rows = [];
+  let missingPeers = 0;
   for (const listing of frame.listings) {
     const issue = invalid ? 'FRAME_UNCONFIRMED' : historyIssue(frame, listing);
     if (issue) {
-      if (!['INELIGIBLE_TYPE', 'INELIGIBLE_ETF'].includes(issue)) reasons.add(issue);
+      if (!['INELIGIBLE_TYPE', 'INELIGIBLE_ETF'].includes(issue)) {
+        missingPeers++;
+        reasons.add(issue);
+      }
       decisions.push({ listingId: listingIdOf(listing), signal: 'unavailable', reason: issue });
       continue;
     }
@@ -319,8 +321,10 @@ function prepare(strategy: TradingStrategy, frame: TradingReplayFrame) {
       const difference = b.latest * a.base - a.latest * b.base;
       return difference > 0n ? 1 : difference < 0n ? -1 : 0;
     });
-  const cutoff = ranked[Math.ceil(ranked.length / 2) - 1];
-  return { rows, cutoff, decisions, reasons };
+  const slots = Math.ceil((ranked.length + missingPeers) / 2);
+  const bestCase = ranked[slots - 1];
+  const worstCase = ranked[slots - missingPeers - 1];
+  return { rows, bestCase, worstCase, decisions, reasons };
 }
 
 function evaluate(
@@ -328,7 +332,7 @@ function evaluate(
   frame: TradingReplayFrame,
   prepared: ReturnType<typeof prepare>,
 ) {
-  const { rows, cutoff, reasons } = prepared;
+  const { rows, bestCase, worstCase, reasons } = prepared;
   const decisions = [...prepared.decisions];
   const buySignals: BuySignal[] = [];
   const sellListingIds: string[] = [];
@@ -355,8 +359,17 @@ function evaluate(
       decisions.push({ ...source, signal: 'none', reason: 'no_trigger' });
     } else if (!liquid) {
       decisions.push({ ...source, signal: 'none', reason: 'liquidity' });
-    } else if (strategy.relativeMomentum && latest * cutoff.base < cutoff.latest * base) {
+    } else if (
+      strategy.relativeMomentum &&
+      bestCase &&
+      latest * bestCase.base < bestCase.latest * base
+    ) {
       decisions.push({ ...source, signal: 'none', reason: 'relative_momentum' });
+    } else if (
+      strategy.relativeMomentum &&
+      (!worstCase || latest * worstCase.base < worstCase.latest * base)
+    ) {
+      decisions.push({ ...source, signal: 'unavailable', reason: 'MOMENTUM_UNCONFIRMED' });
     } else {
       const trigger = breakout ? high : previous;
       const score = Number(((latest - trigger) * 10000n) / trigger);

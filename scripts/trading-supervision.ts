@@ -7,7 +7,7 @@ import type { TradingControlSource } from './trading-control.ts';
 import type { ExecutionAttempt } from './trading-execution.ts';
 import type { TradingOwnerRecord } from './trading-order-owner.ts';
 import type { TradingReportSource } from './trading-report.ts';
-import { type RiskScope, riskReset } from './trading-risk.ts';
+import { type RiskScope, riskReset, simulateTradingRisk } from './trading-risk.ts';
 import {
   assessTradingTransition,
   currentTradingSlot,
@@ -88,8 +88,8 @@ export function supervisionStatus(context: SupervisionContext, state: TradingOwn
   const verdict = review.results.find((row) => row.version === strategyVersion);
   const transition = assessTradingTransition(control, report, evidence, state);
   const risk =
-    state.journal.entries.findLast((row) => row.review?.reset)?.review?.reset ??
-    riskReset(scope, String(initialKrw * 10000n));
+    simulateTradingRisk(scope, [], state.journal).history.findLast((row) => row.review?.reset)
+      ?.review?.reset ?? riskReset(scope, String(initialKrw * 10000n));
   const validCap = typeof buyCapUsdCents === 'string' && /^[1-9]\d*$/.test(buyCapUsdCents);
   const validSales = Array.isArray(sellListingIds) && sellListingIds.every(nonblankText);
   const validRisk =

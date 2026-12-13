@@ -243,12 +243,20 @@ test('the loopback console requires authentication and current account and versi
 test('the standalone console opens an explicitly scoped private forward report', {
   timeout: 5000,
 }, async (t) => {
-  const { directory, plan, config, scope } = start(t);
+  const { directory, plan, config, scope } = start(t, strategies[2], { dates: dates.slice(0, 1) });
   runTradingForwardDay(directory, plan, day(dates[0]));
   const path = join(directory, 'report-config.json');
   const passphrase = randomBytes(24).toString('hex');
   const command = ['scripts/trading-console.ts', '--forward', path];
-  const content = JSON.stringify({ ...scope, ...config, retentionDays: 3000 });
+  const other = start(t, strategies[0], { dates: dates.slice(0, 1) });
+  runTradingForwardDay(other.directory, other.plan, day(dates[0]));
+  const content = JSON.stringify({
+    ...scope,
+    ...config,
+    retentionDays: 3000,
+    alternatives: [{ directory: other.directory, strategyVersion: other.scope.strategyVersion }],
+    comparisons: [comparison(scope, other.scope.strategyVersion)],
+  });
   writeFileSync(path, content, { mode: 0o600 });
   chmodSync(path, 0o644);
   const rejected = spawnSync(process.execPath, command, {
@@ -281,6 +289,21 @@ test('the standalone console opens an explicitly scoped private forward report',
   assert.equal(response.status, 200);
   const report = await response.json();
   assert.equal(report.days[0].status, 'no_signal');
+  const [quarter] = report.quarters;
+  assert.equal(quarter.usdPerformance.returnBps, 0);
+  assert.equal(quarter.benchmark.sp500.returnBps, 250);
+  assert.equal(quarter.benchmark.nasdaq100.returnBps, -500);
+  assert.equal(quarter.benchmark.nasdaq100.maxDrawdownBps, 500);
+  assert.equal(quarter.benchmark.cash.returnBps, 10);
+  assert.deepEqual(quarter.switchCosts, [
+    { strategyVersion: other.scope.strategyVersion, usdCents: '500', netDifferenceBps: -50 },
+  ]);
+  const html = await (await fetch(`${origin}/reports`, { headers: { cookie } })).text();
+  assert.match(html, /S&amp;P 500.*2\.50%/);
+  assert.match(html, /Nasdaq-100.*-5\.00%/);
+  assert.match(html, /현금.*0\.10%/);
+  assert.match(html, /교체 비용.*5 USD.*-0\.50%p/);
+  assert.doesNotMatch(html, /private-synthetic-account/);
 });
 
 function buyDay(date) {
@@ -422,4 +445,70 @@ test('a quarter records an unknown result when the other run used different valu
     status: 'unknown',
     reason: 'scope_incomparable',
   });
+});
+
+test('quarterly USD performance includes the final execution fee and slippage but excludes deposits and FX', (t) => {
+  const { directory, plan, scope, config } = start(t);
+  const first = day(dates[0]);
+  first.valuation.cashTransferUsdCents = '10000';
+  runTradingForwardDay(directory, plan, first);
+  const trade = buyDay(dates[1]);
+  trade.valuation.krwPerUsdHundredths = '110000';
+  runTradingForwardDay(directory, plan, trade);
+  const result = readTradingReport(config, scope, '2025-09-29T23:00:00Z');
+  assert.deepEqual(result.quarters[0].usdPerformance, {
+    status: 'measured',
+    openingDate: null,
+    valuationThrough: dates[1],
+    pnlUsdCents: '-14',
+    returnBps: -1,
+    maxDrawdownBps: 1,
+  });
+  assert.equal(
+    readTradingReport(config, scope, '2025-09-30T23:00:00Z').quarters[0].usdPerformance,
+    'unknown',
+  );
+});
+
+function comparison(scope, version) {
+  return {
+    ...scope,
+    source: 'synthetic',
+    period: '2025-Q3',
+    currency: 'USD',
+    basis: 'net_total_return',
+    openingAt: null,
+    times: [day(dates[0]).observedAt],
+    observedAt: '2025-09-26T14:00:00Z',
+    sp500: { listingId: 'NYSE:SP', values: ['10000', '10250'] },
+    nasdaq100: { listingId: 'NASDAQ:NQ', values: ['10000', '9500'] },
+    cash: { values: ['10000', '10010'] },
+    switchCosts: [{ strategyVersion: version, usdCents: '500' }],
+  };
+}
+
+test('quarter comparisons reject incomplete or ambiguous evidence, mismatched cutoffs and future costs', (t) => {
+  const { directory, plan, config, scope } = start(t);
+  runTradingForwardDay(directory, plan, day(dates[0]));
+  const good = comparison(scope, strategies[0].version);
+  const read = (...comparisons) =>
+    readTradingReport({ ...config, comparisons }, scope, '2025-09-26T15:00:00Z').quarters[0];
+  for (const change of [
+    { currency: 'KRW' },
+    { basis: 'gross' },
+    { times: [day(dates[1]).observedAt] },
+    { accountId: 'other' },
+    { strategyVersion: 'other' },
+    { openingAt: good.observedAt },
+    { observedAt: '2025-09-26T16:00:00Z' },
+  ]) {
+    const quarter = read({ ...good, ...change });
+    assert.equal(quarter.benchmark, 'unknown');
+    assert.equal(quarter.switchCosts, 'unknown');
+  }
+  assert.equal(read(good, good).benchmark, 'unknown');
+  const partial = read({ ...good, nasdaq100: { ...good.nasdaq100, values: ['10000'] } });
+  assert.equal(partial.benchmark.nasdaq100, 'unknown');
+  assert.equal(partial.benchmark.sp500.returnBps, 250);
+  assert.equal(partial.switchCosts, 'unknown');
 });

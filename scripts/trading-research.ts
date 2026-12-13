@@ -129,7 +129,7 @@ function researchHistory(input: unknown) {
   return { experiments };
 }
 
-async function main([command, operand, ...extra]: string[]) {
+function main([command, operand, ...extra]: string[]) {
   if (operand === undefined || extra.length || (command !== 'request' && command !== 'history')) {
     process.stderr.write(
       'Usage: trading-research.ts request codex|search|disclosure | history FILE\n',
@@ -139,9 +139,7 @@ async function main([command, operand, ...extra]: string[]) {
   }
   try {
     const result =
-      command === 'request'
-        ? await requestResearch(operand, (packet) => packet)
-        : researchHistory(readHistory(operand));
+      command === 'request' ? researchRequest(operand) : researchHistory(readHistory(operand));
     process.stdout.write(`${JSON.stringify(result)}\n`);
   } catch {
     const message =
@@ -153,4 +151,4 @@ async function main([command, operand, ...extra]: string[]) {
   }
 }
 
-if (import.meta.main) await main(process.argv.slice(2));
+if (import.meta.main) main(process.argv.slice(2));

@@ -17,7 +17,7 @@ import {
 } from '../scripts/trading-order-owner.ts';
 import { simulateTradingRisk } from '../scripts/trading-risk.ts';
 import { executionFixture } from './trading-execution-fixture.mjs';
-import { pairContenders } from './trading-sqlite-contention.mjs';
+import { pairContenders, waitForContenders } from './trading-sqlite-contention.mjs';
 
 async function setup(t, reply) {
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'synthetic-owner-')));
@@ -86,11 +86,11 @@ function start({ directory, port }, mode = 'normal') {
 test('simultaneous account opens retain one owner across commits and dispatch each order once', async (t) => {
   const fixture = await setup(t);
   const pair = pairContenders(t);
-  const results = await Promise.all(
+  const results = await waitForContenders(
     Array.from({ length: 2 }, () => {
       const { child, done } = start(fixture, 'contend');
       pair(child);
-      return done;
+      return { child, done };
     }),
   );
   const [busy, winner] = results.sort((a, b) => a.length - b.length);
@@ -428,4 +428,48 @@ test('stale order evidence cannot advance the saved risk journal', async (t) => 
   );
   assert.deepEqual(read().journal.entries, []);
   assert.equal(requests.length, 0);
+});
+
+test('a sale reconciled by exact terminal detail permits a buy from confirmed USD only', async (t) => {
+  for (const valid of [true, false]) {
+    const { plan, owner, requests, run, read } = await setup(t);
+    const refresh = owner.refresh;
+    owner.refresh = (id) => {
+      const check = refresh();
+      if (id !== 'NYSE:A') return check;
+      const { snapshot, risk } = check;
+      const order = snapshot.orders.data.pop();
+      order.status = 'FILLED';
+      delete order.buyHold;
+      order.execution = {
+        filledQuantity: '1.111111',
+        filledAmount: '100',
+        commission: '0',
+        tax: '0',
+      };
+      snapshot.orderDetails = [
+        { ...snapshot.orders, source: { endpoint: '/api/v1/orders/mock-1' }, data: order },
+      ];
+      snapshot.cash.data.USD = '1000';
+      snapshot.usdPower.data[0].cashBuyingPower = valid ? '1000' : '999';
+      snapshot.lots.data[0].disposed = '1.111111';
+      snapshot.holdings.data[0].items = [];
+      Object.assign(risk.day.account, {
+        cashUsdCents: 100000n,
+        availableUsdCents: 100000n,
+        holdings: [],
+      });
+      risk.journal = simulateTradingRisk(plan.scope, [risk.day]).journal;
+      return check;
+    };
+    const results = await run();
+    assert.deepEqual(
+      requests.map((r) => r.side),
+      valid ? ['SELL', 'BUY'] : ['SELL'],
+    );
+    if (valid) {
+      assert.equal(read().attempts[0].progress.status, 'FILLED');
+      assert.equal(requests[1].orderAmount, '160.00');
+    } else assert.equal(results[1].reason, 'reconciliation_required');
+  }
 });

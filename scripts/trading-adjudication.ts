@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { privateStateDirectory } from './candidate-telegram.ts';
-import { validDate } from './toss-sessions.ts';
+import { usDate, validDate } from './toss-sessions.ts';
 import type { TradingBacktestResult } from './trading-backtest.ts';
 import { runTradingBacktest, type TradingBacktestInput } from './trading-backtest.ts';
 import { readTradingForward, type TradingForwardPlan } from './trading-forward.ts';
@@ -306,15 +306,8 @@ export function adjudicateTradingStrategy(
     const forward = readTradingForward(candidate.forwardDirectory);
     if (!isDeepStrictEqual(forward.plan, candidate.forwardPlan))
       throw new RangeError('Forward plan changed');
-    const loss = forward.days.find(
-      (day) => day.date <= asOf && day.risk.measuredStage !== null && day.risk.measuredStage >= 20,
-    );
-    if (loss) {
-      result.status = 'rejected';
-      result.reason = 'forward_loss';
-      result.nextDecision = null;
-      result.asOf = loss.date;
-      return result;
+    function confirmedOn(day: Forward['days'][number]) {
+      return usDate.format(new Date(day.reconciledAt ?? day.observedAt));
     }
     function digest(through: string) {
       return checksum(
@@ -330,6 +323,20 @@ export function adjudicateTradingStrategy(
     const { evidence } = candidate;
     if (evidence && (evidence.through > asOf || digest(evidence.through) !== evidence.digest))
       throw new RangeError('Reviewed evidence changed');
+    const loss = forward.days.find(
+      (day) =>
+        day.date <= asOf &&
+        confirmedOn(day) <= asOf &&
+        day.risk.measuredStage !== null &&
+        day.risk.measuredStage >= 20,
+    );
+    if (loss) {
+      result.status = 'rejected';
+      result.reason = 'forward_loss';
+      result.nextDecision = null;
+      result.asOf = confirmedOn(loss);
+      return result;
+    }
     const checkpoints = forward.plan.strategy.decisionDates.filter((date) => date < asOf);
     for (const date of [...checkpoints, asOf]) {
       if (result.status !== 'held') break;

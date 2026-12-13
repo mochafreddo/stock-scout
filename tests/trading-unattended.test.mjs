@@ -308,7 +308,7 @@ test('a no-signal day with unresolved risk evidence is not normal', async (t) =>
   const { owner } = app.day(0);
   await monitorTradingNotifications(app.control, { ...owner.refresh().risk.day, account: null });
   assert.ok((await app.status()).control.reasons.includes('risk_unconfirmed'));
-  assert.deepEqual(await app.supervise(0), []);
+  assert.deepEqual(await app.supervise(0, false), []);
   assert.deepEqual((await app.status()).unattended.dates, []);
 });
 
@@ -323,4 +323,38 @@ test('returning to an older cap cannot revive approval or count days under a dif
   assert.deepEqual(unattended.dates, []);
   assert.equal((await app.run())[0].reason, 'unattended');
   assert.equal(app.orders.length, 2);
+});
+
+test('a supervised no-signal session needs a matching risk valuation for that US day', async (t) => {
+  const app = await rehearsal(t);
+  for (const i of [0, 1, 2]) {
+    const { owner, plan } = app.day(i);
+    const risk = i === 1 ? owner.refresh().risk.day : undefined;
+    const response = await app.send('/supervision', 'start');
+    try {
+      assert.deepEqual(await app.server.runSupervisedOrders(plan, owner, risk), []);
+    } finally {
+      await response.body.cancel();
+    }
+  }
+  assert.deepEqual((await app.status()).unattended.dates, [dates[1]]);
+  assert.deepEqual(app.orders, []);
+});
+
+test('a passed and adopted strategy can operate after its final validation decision', async (t) => {
+  const app = await rehearsal(t);
+  const { plan, owner } = app.day(19, '2025-10-01');
+  assert.ok(plan.day.date > plan.strategy.through);
+  const response = await app.send('/supervision', 'start');
+  assert.equal(response.status, 200);
+  try {
+    const results = await app.server.runSupervisedOrders(plan, owner);
+    assert.deepEqual(
+      results.map((row) => row.status),
+      ['accepted', 'accepted'],
+    );
+    assert.deepEqual((await app.status()).unattended.dates, [plan.day.date]);
+  } finally {
+    await response.body.cancel();
+  }
 });

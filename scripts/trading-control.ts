@@ -21,11 +21,11 @@ export const recoveryEvidence = {
   control: 'verified',
   records: 'verified',
   supervision: 'authenticated',
-  transition: 'user_approved',
+  transition: null,
 } as const;
 
 export type TradingFailure = keyof typeof recoveryEvidence;
-export type TradingRecovery = Partial<typeof recoveryEvidence>;
+export type TradingRecovery = Partial<Omit<typeof recoveryEvidence, 'transition'>>;
 
 export type TradingControl = {
   failures: TradingFailure[];
@@ -75,12 +75,29 @@ export function monitorRisk(
   if (previous?.date === day.date) {
     const base = { ...state.journal, entries: state.journal.entries.slice(0, -1) };
     const repeated = simulateTradingRisk(scope, [day], base);
+    const next = repeated.journal.entries.at(-1);
     if (
       repeated.blockedReason ||
-      previous.equityKrwE4 !== String(equity) ||
-      !isDeepStrictEqual(repeated.journal.entries.at(-1), { ...previous, review: undefined })
-    )
+      !next ||
+      next.equityKrwE4 !== String(equity) ||
+      !isDeepStrictEqual(next.flows.slice(0, previous.flows.length), previous.flows)
+    ) {
       state.mismatch = true;
+      return;
+    }
+    if (previous.equityKrwE4 === next.equityKrwE4 && previous.flows.length === next.flows.length)
+      return;
+    next.intraday = [
+      ...(previous.intraday ?? []),
+      {
+        equityKrwE4: previous.equityKrwE4,
+        flowCount: previous.flows.length,
+        review: previous.review,
+      },
+    ];
+    simulateTradingRisk(scope, [], repeated.journal);
+    state.journal = repeated.journal;
+    state.control.revision = randomUUID();
     return;
   }
   const { journal, blockedReason } = simulateTradingRisk(scope, [day], state.journal);
@@ -119,7 +136,7 @@ export function controlStatus(
     reasons,
     stage: risk.stage,
     reset: last && risk.currentStage >= 20 ? riskReset(scope, last.equityKrwE4) : null,
-    reviews: journal.entries.flatMap(({ review }, index) => {
+    reviews: risk.history.flatMap(({ review, reviewResult }) => {
       if (!review) return [];
       const { date, stage, causeReviewed, validityReviewed, revalidated, reset, userApproved } =
         review;
@@ -132,7 +149,7 @@ export function controlStatus(
           revalidated,
           reset,
           userApproved,
-          result: risk.history[index].reviewResult,
+          result: reviewResult,
         },
       ];
     }),

@@ -11,6 +11,7 @@ import {
 } from './trading-notification-workflow.ts';
 import {
   readTradingOwner,
+  readTradingSnapshot,
   recordTradingFailure,
   type TradingOwnerRecord,
   verifyTradingDaily,
@@ -203,9 +204,15 @@ export async function runTradingOrderJob(
     await monitorTradingNotifications(source, riskDay);
     return [{ status: 'held', reason: 'transition' }];
   }
-  const snapshot = await source.snapshot();
+  let snapshot: Awaited<ReturnType<typeof readTradingSnapshot>>;
+  try {
+    snapshot = await readTradingSnapshot(source);
+  } catch {
+    return [{ status: 'held', reason: 'account_unconfirmed' }];
+  }
   return runTradingWithNotifications(source, plan, snapshot, {
     ...io,
+    riskDay,
     authorize: (attempt) => currentTradingSlot(slot, source.now()) && io.authorize(attempt),
   });
 }

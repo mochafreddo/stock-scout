@@ -3,6 +3,20 @@ import { readSync, writeSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { constants, DatabaseSync } from 'node:sqlite';
 
+export async function waitForContenders(attempts) {
+  const closed = attempts.map(
+    ({ child }) => new Promise((resolve) => child.once('close', resolve)),
+  );
+  try {
+    return await Promise.all(attempts.map(({ done }) => done));
+  } finally {
+    for (const { child } of attempts) {
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+    }
+    await Promise.all(closed);
+  }
+}
+
 export function pairContenders(t) {
   const gates = { begin: [], close: [] };
   t.after(() => {

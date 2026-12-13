@@ -46,6 +46,7 @@ export function readTradingReportConfig(path: string) {
       typeof value.retentionDays !== 'number' ||
       !Number.isSafeInteger(value.retentionDays) ||
       value.retentionDays <= 0 ||
+      (value.comparisons !== undefined && !Array.isArray(value.comparisons)) ||
       (value.alternatives !== undefined && !Array.isArray(value.alternatives))
     )
       invalid();
@@ -54,6 +55,7 @@ export function readTradingReportConfig(path: string) {
       directory,
       retentionDays: value.retentionDays,
       alternatives: value.alternatives?.map(alternative),
+      comparisons: value.comparisons,
     };
     return { accountId: value.accountId, strategyVersion, source };
   } catch {
