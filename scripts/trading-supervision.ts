@@ -13,8 +13,14 @@ import {
   type runTradingOrderJob,
   type TradingTransitionEvidence,
 } from './trading-transition.ts';
+import {
+  type UnattendedApproval,
+  type UnattendedEvidence,
+  unattendedStatus,
+} from './trading-unattended.ts';
 
 export type SupervisionSettings = {
+  unattended?: UnattendedEvidence;
   slot: Parameters<typeof runTradingOrderJob>[2];
   evidence: TradingTransitionEvidence;
   buyCapUsdCents: string;
@@ -26,8 +32,15 @@ export type SupervisionContext = {
   adjudicationDirectory: string;
   settings: SupervisionSettings;
 };
-type Start = { proof: string; at: string; date: string; target: string };
+type Start = {
+  completed?: { at: string; activation: number; sessionKey: string };
+  proof: string;
+  at: string;
+  date: string;
+  target: string;
+};
 export type SupervisionRecord = {
+  unattended?: UnattendedApproval[];
   approvals: { at: string; terms: string; buyCapUsdCents: string }[];
   starts: Start[];
 };
@@ -143,31 +156,44 @@ export function applySupervision(
   context: SupervisionContext,
   form: URLSearchParams,
   state: TradingOwnerRecord,
+  unattended: boolean,
 ) {
   const { supervision } = state;
   if (!supervision || form.size !== 3 || form.get('revision') !== state.control.revision)
     return false;
-  const { eligible, target, binding, approved, buyCapUsdCents, date } = supervisionStatus(
-    context,
-    state,
-  );
-  if (!eligible || form.get('target') !== target) return false;
+  const limits = supervisionStatus(context, state);
+  const { eligible, target, binding, approved, buyCapUsdCents, date } = limits;
+  if (!eligible) return false;
   const at = context.control.now();
   if (!currentTradingSlot(context.settings.slot, at)) return false;
-  const id = randomUUID();
+  if (unattended) {
+    const status = unattendedStatus(context, state, limits);
+    if (
+      form.get('action') !== 'approve_unattended' ||
+      status.approved ||
+      status.missing.length ||
+      form.get('target') !== status.target
+    )
+      return false;
+    supervision.unattended ??= [];
+    supervision.unattended.push({ at, target: status.target });
+    return true;
+  }
+  if (form.get('target') !== target) return false;
   if (form.get('action') === 'activate' && !approved) {
     supervision.approvals.push({ terms: binding, buyCapUsdCents, at });
-  } else if (form.get('action') === 'start' && approved) {
-    supervision.starts.push({ proof: fingerprint(id), at, target, date });
-  } else return false;
+    return true;
+  }
+  if (form.get('action') !== 'start' || !approved) return false;
+  const id = randomUUID();
+  supervision.starts.push({ proof: fingerprint(id), at, target, date });
   return id;
 }
 
-export type SupervisedDispatch = {
-  context: SupervisionContext;
-  id?: string;
-  connected: (id: string) => boolean;
-};
+export type SupervisedDispatch = { context: SupervisionContext } & (
+  | { unattended?: false; id?: string; connected: (id: string) => boolean }
+  | { unattended: true; available: () => boolean }
+);
 
 export function currentStart(state: TradingOwnerRecord, target: string, id?: string) {
   const start = state.supervision?.starts.at(-1);
@@ -181,13 +207,20 @@ export function supervisionHold(
   attempt?: ExecutionAttempt,
 ) {
   if (!state.supervision) return dispatch ? 'supervision' : null;
-  if (!dispatch?.id || !isDeepStrictEqual(dispatch.context.control.scope, scope))
+  if (!dispatch?.context || !isDeepStrictEqual(dispatch.context.control.scope, scope))
     return 'supervision';
   const current = supervisionStatus(dispatch.context, state);
   if (current.transitionBlocked) return 'transition';
-  if (!current.approved || !currentStart(state, current.target, dispatch.id)) return 'supervision';
+  if (!current.approved) return 'supervision';
   if (attempt?.order.side === 'SELL' && !current.sellListingIds.includes(attempt.listingId))
     return 'supervision';
   if (attempt?.order.side === 'BUY' && current.exceeded) return 'supervision';
+  if (dispatch.unattended) {
+    return unattendedStatus(dispatch.context, state, current).approved &&
+      dispatch.available() === true
+      ? null
+      : 'unattended';
+  }
+  if (!dispatch.id || !currentStart(state, current.target, dispatch.id)) return 'supervision';
   return dispatch.connected(dispatch.id) === true ? null : 'supervision';
 }

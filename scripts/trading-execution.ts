@@ -78,7 +78,7 @@ type Refresh = ExecutionCheck | { hold: string };
  */
 export type ExecutionOwner = {
   now: () => string;
-  claimSession: (key: string) => boolean;
+  claimSession: (key: string, independent: boolean) => boolean;
   refresh: (listingId: string) => Promise<Refresh> | Refresh;
   recordAttempt: (attempt: ExecutionAttempt) => boolean;
   authorize: (attempt: ExecutionAttempt) => boolean;
@@ -277,7 +277,9 @@ export async function executeTradingSession(
     return [{ status: 'held', reason: 'outside_window' }];
   const sessionKey = JSON.stringify([scope.accountId, initial.date]);
   try {
-    if (owner.claimSession(sessionKey) !== true)
+    if (
+      owner.claimSession(sessionKey, initial.independent && initial.decisions.length > 0) !== true
+    )
       return [{ status: 'held', reason: 'session_claimed' }];
   } catch {
     return [{ status: 'held', reason: 'record_failed' }];

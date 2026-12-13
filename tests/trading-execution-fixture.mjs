@@ -23,15 +23,15 @@ export function submitMockOrder(port, order) {
   });
 }
 
-const date = '2025-09-30';
-const retrievedAt = `${date}T13:00:00Z`;
+const defaultDate = '2025-09-30';
 const accountId = 'synthetic-account';
 
-function history(stocks) {
+function history(stocks, date) {
+  const retrievedAt = `${date}T13:00:00Z`;
   const calendar = [];
   const dates = [];
   for (let i = 0; dates.length < 120; i++) {
-    const day = new Date(Date.UTC(2025, 8, 30 - i));
+    const day = new Date(Date.parse(retrievedAt) - i * 86400000);
     const date = day.toISOString().slice(0, 10);
     const open = day.getUTCDay() % 6 !== 0;
     if (i && open) dates.push(date);
@@ -99,7 +99,12 @@ function history(stocks) {
   };
 }
 
-export function executionFixture(port, now = `${date}T13:45:00Z`) {
+export function executionFixture(
+  port,
+  now = `${defaultDate}T13:45:00Z`,
+  date = defaultDate,
+  flat = false,
+) {
   const stocks = [
     { symbol: 'A', market: 'NYSE', isinCode: null, price: '105' },
     { symbol: 'E', market: 'NYSE', isinCode: 'US1234567890', price: '90' },
@@ -113,7 +118,8 @@ export function executionFixture(port, now = `${date}T13:45:00Z`) {
     research: [],
   })[2];
   const scope = { accountId, strategyVersion: strategy.version, initialKrw: 1000000n };
-  const day = history(stocks);
+  if (flat) for (const stock of stocks) stock.price = '100';
+  const day = history(stocks, date);
   function market(asOf) {
     const prices = stocks.map((item) => ({
       ...item,
@@ -235,6 +241,7 @@ export function executionFixture(port, now = `${date}T13:45:00Z`) {
 }
 
 export function applyLoss(scope, check, stage, approved) {
+  const date = defaultDate;
   const account = {
     cashKrw: 0n,
     cashUsdCents: BigInt((100 - stage) * 1000),
