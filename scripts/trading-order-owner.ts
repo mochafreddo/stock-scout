@@ -9,6 +9,7 @@ import { record as isRecord, laterThan, nonblankText, validTime } from './toss-v
 import type { TradingAccountSnapshot } from './trading-account.ts';
 import {
   applyControl,
+  controlStatus,
   dispatchStop,
   lossStop,
   monitorRisk,
@@ -209,13 +210,17 @@ function markFailure(control: TradingControl, reason: TradingFailure, at: string
   control.revision = randomUUID();
 }
 
-export function submitTradingSupervision(context: SupervisionContext, form: URLSearchParams) {
+export function submitTradingSupervision(
+  context: SupervisionContext,
+  form: URLSearchParams,
+  unattended = false,
+) {
   const { directory, scope } = context.control;
   const record = openRecord(directory, scope);
   try {
     const { state } = record;
     if (dispatchStop(state.control)) return false;
-    const id = applySupervision(context, form, state);
+    const id = applySupervision(context, form, state, unattended);
     if (!id) return false;
     state.control.revision = randomUUID();
     record.save();
@@ -648,7 +653,8 @@ export async function runTradingOwner(
     ];
   }
   let { state } = record;
-  let sessionKey: string;
+  let sessionKey: string | undefined;
+  let independent = false;
   let pending: TradingOwnerRecord['attempts'][number] | undefined;
   try {
     const at = io.now();
@@ -708,9 +714,10 @@ export async function runTradingOwner(
           return { hold: 'record_failed' };
         }
       },
-      claimSession(key) {
+      claimSession(key, verified) {
         if (state.sessions.includes(key)) return false;
         sessionKey = key;
+        independent = verified;
         state.sessions.push(key);
         record.save();
         return true;
@@ -761,6 +768,22 @@ export async function runTradingOwner(
     });
     if (pending) {
       pending.receipt = { status: 'not_sent' };
+      record.save();
+    }
+    const { supervision } = state;
+    const start = supervision?.starts.at(-1);
+    if (
+      supervision &&
+      start &&
+      !io.supervision?.unattended &&
+      io.supervision?.id &&
+      sessionKey &&
+      independent &&
+      result.every((row) => row.status === 'accepted') &&
+      !controlStatus(plan.scope, state).reasons.length &&
+      !supervisionBlock()
+    ) {
+      start.completed = { at: io.now(), activation: supervision.approvals.length, sessionKey };
       record.save();
     }
     return result;

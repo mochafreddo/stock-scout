@@ -4,6 +4,8 @@ import type { controlStatus } from './trading-control.ts';
 
 import type { supervisionStatus } from './trading-supervision.ts';
 
+import type { unattendedStatus } from './trading-unattended.ts';
+
 const modes = { paper: '모의 운용', supervised: '제한적 실전', unattended: '무인 실전' };
 const supervision = {
   connected: '연결됨',
@@ -15,6 +17,7 @@ const supervision = {
 
 export type ConsoleStatus = {
   control?: ReturnType<typeof controlStatus>;
+  unattended?: ReturnType<typeof unattendedStatus>;
   limited?: ReturnType<typeof supervisionStatus>;
   account?: ReturnType<typeof reconcileTradingAccount>['summary'];
   mode: keyof typeof modes;
@@ -292,6 +295,48 @@ function supervisionSection(status: ConsoleStatus, nonce: string) {
     </section>`;
 }
 
+const proofLabels: Record<string, string> = {
+  limited: '현재 범위의 제한적 운용 승인',
+  sessions: '정상 감독 미국 거래일 20일',
+  buy: '전략 매수 체결과 대조',
+  sell: '전략 매도 체결과 대조',
+  scope: '합성 검증 범위 일치',
+  fault: '장애 검사',
+  restart: '재시작 검사',
+  dedup: '중복 방지 검사',
+  phone_stop: '스마트폰 긴급 중지',
+  phone_resume: '스마트폰 재개',
+  receipt: '지정 수신처 확인',
+  checkedAt: '근거 확인 시각',
+  blockers: '차단 문제 해소',
+};
+
+function unattendedSection(status: ConsoleStatus, nonce: string) {
+  const { unattended, control } = status;
+  if (!unattended || !control) return '';
+  const { approved, dates, missing, target, approvedAt, checkedAt } = unattended;
+  return `<section><h2>무인 운용 연습 · 합성 자료</h2>
+ <p class="warning">실전 미승인 · 실제 감독 일수, 매수·매도 체결과 대조, 스마트폰 제어와 수신은 확인되지 않았습니다.</p>
+ <details><summary>정상 감독 미국 거래일 ${dates.length}일 / 최소 20일</summary>${dates.map(escapeText).join(', ')}</details>
+ <ul>${unattended.fills.map((fill) => `<li>${fill.date} · ${fill.side === 'BUY' ? '매수' : '매도'} · ${escapeText(fill.listingId)} ${fill.quantity}주 체결 대조</li>`).join('')}</ul>
+ ${unattended.recipient ? `<p>합성 수신처 ${escapeText(unattended.recipient)}</p>` : ''}
+ ${checkedAt ? `<p>근거 확인 ${escapeText(checkedAt)}</p>` : ''}
+ <p>${approved ? '합성 무인 운용 승인됨' : '별도 승인 필요'}</p>
+ ${approvedAt ? `<p>최근 승인 ${escapeText(approvedAt)}</p>` : ''}
+ ${
+   missing.length
+     ? `<p>미충족 조건</p><ul>${missing.map((key) => `<li>${proofLabels[key]}</li>`).join('')}</ul>`
+     : !approved && !status.restrictions.length
+       ? `<form method="post" action="/unattended">
+ <input type="hidden" name="nonce" value="${nonce}">
+ <input type="hidden" name="revision" value="${control.revision}">
+ <input type="hidden" name="target" value="${target}">
+ <button name="action" value="approve_unattended">위 한도와 매도 범위로 합성 무인 운용 승인</button></form>`
+       : ''
+ }
+ </section>`;
+}
+
 function supervise(token: string) {
   return `<script nonce="${token}">
     async function pulse() {
@@ -337,7 +382,7 @@ export function statusPage(status: ConsoleStatus, withReports = false, nonce = '
       <div class="row"><dt>전략 승인</dt><dd>${strategyApproved ? '승인됨' : '<span class="warning">미승인</span>'}</dd></div>
       <div class="row"><dt>감독 연결</dt><dd>${supervision[status.supervision]}</dd></div>
     </dl></section>
-    ${supervisionSection(status, nonce)}${pulse ? supervise(pulse) : ''}
+    ${supervisionSection(status, nonce)}${unattendedSection(status, nonce)}${pulse ? supervise(pulse) : ''}
     <section><h2>현재 제한</h2>${
       restrictions.length
         ? `<ul>${restrictions.map((item) => `<li>${escapeText(item)}</li>`).join('')}</ul>`

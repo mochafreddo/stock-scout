@@ -26,10 +26,11 @@ import {
   supervisionStatus,
 } from './trading-supervision.ts';
 import { currentTradingSlot, runTradingOrderJob } from './trading-transition.ts';
+import { unattendedStatus } from './trading-unattended.ts';
 
 export type TradingConsoleState = Omit<
   ConsoleStatus,
-  'strategyApproved' | 'liveOrders' | 'account' | 'control' | 'limited'
+  'strategyApproved' | 'liveOrders' | 'account' | 'control' | 'limited' | 'unattended'
 > & {
   accountId: string;
   account?: { asOf: string; snapshot: TradingAccountSnapshot };
@@ -116,9 +117,13 @@ export async function startTradingConsole({
       now - stream.lastSeen >= 5000
     )
       return false;
+    return currentConsole();
+  }
+  function currentConsole(unattended = false) {
     const state = readStatus();
     return (
       state?.mode === 'paper' &&
+      (!unattended || state.restrictions.length === 0) &&
       state.accountId === approvedAccountId &&
       state.accountId === control?.scope.accountId &&
       state.strategyVersion === control.scope.strategyVersion
@@ -164,9 +169,13 @@ export async function startTradingConsole({
       req.url === '/adjudication' &&
       (req.method === 'GET' || req.method === 'POST');
     const supervise = limited && req.url === '/supervision' && req.method === 'POST';
+    const approveUnattended = !!limited && req.url === '/unattended' && req.method === 'POST';
     const pulse = limited && req.url === '/supervision/pulse' && req.method === 'POST';
     const action =
-      pulse || supervise || (control && req.url === '/control' && req.method === 'POST');
+      pulse ||
+      supervise ||
+      approveUnattended ||
+      (control && req.url === '/control' && req.method === 'POST');
     const logout = req.method === 'POST' && req.url === '/logout';
     const date = req.url?.startsWith('/reports/') ? req.url.slice(9) : undefined;
     const reportRequest =
@@ -304,6 +313,7 @@ export async function startTradingConsole({
     }
     let started: string | undefined;
     let connectedNow = false;
+    let unattended: ConsoleStatus['unattended'];
     let limits: ConsoleStatus['limited'];
     let currentControl: ConsoleStatus['control'];
     if (control) {
@@ -329,14 +339,16 @@ export async function startTradingConsole({
           }
           form.delete('nonce');
 
-          if (supervise && limited) {
-            const id = submitTradingSupervision(limited, form);
+          if ((supervise || approveUnattended) && limited) {
+            const id =
+              !(approveUnattended && state.restrictions.length) &&
+              submitTradingSupervision(limited, form, approveUnattended);
             if (!id) {
               res.writeHead(409).end('현재 승인 범위를 다시 확인하세요.');
               return;
             }
             stream?.response.end();
-            if (form.get('action') === 'activate') {
+            if (id === true) {
               res.writeHead(303, { Location: '/' }).end();
               return;
             }
@@ -387,6 +399,7 @@ export async function startTradingConsole({
         currentControl = controlStatus(scope, record);
         if (limited) {
           limits = supervisionStatus(limited, record);
+          unattended = unattendedStatus(limited, record, limits);
           const id = started || stream?.id;
           connectedNow =
             !!id &&
@@ -422,6 +435,7 @@ export async function startTradingConsole({
         state.strategyVersion.trim().length > 0 &&
         state.strategyVersion === state.approvedStrategyVersion,
       limited: limits,
+      unattended,
       supervision: limited ? (connectedNow ? 'connected' : 'disconnected') : state.supervision,
       restrictions: state.restrictions,
       liveOrders: false,
@@ -458,12 +472,12 @@ export async function startTradingConsole({
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  return Object.assign(server, {
-    runSupervisedOrders(
+  function runOrders(unattended: boolean) {
+    return (
       plan: Parameters<typeof runTradingOrderJob>[4],
       io: Parameters<typeof runTradingOrderJob>[5],
       riskDay?: Parameters<typeof runTradingOrderJob>[6],
-    ) {
+    ) => {
       if (!limited) throw new Error('supervision_unavailable');
       const { control, report, settings } = limited;
       const source = { ...control, scope: structuredClone(control.scope) };
@@ -475,11 +489,21 @@ export async function startTradingConsole({
         structuredClone(plan),
         {
           ...io,
-          supervision: { context: limited, id: stream?.id, connected },
+          supervision: unattended
+            ? {
+                context: limited,
+                unattended: true,
+                available: () => server.listening && currentConsole(true),
+              }
+            : { context: limited, id: stream?.id, connected },
         },
         riskDay,
       );
-    },
+    };
+  }
+  return Object.assign(server, {
+    runSupervisedOrders: runOrders(false),
+    runUnattendedOrders: runOrders(true),
   });
 }
 
