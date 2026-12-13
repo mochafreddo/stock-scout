@@ -69,6 +69,7 @@ export type ExecutionAttempt = {
 type Receipt =
   | { status: 'accepted'; orderId: string }
   | { status: 'rejected' | 'invalid_input' | 'acceptance_unknown' };
+type Refresh = ExecutionCheck | { hold: string };
 /**
  * One synthetic account owner claims the account/date and supplies the saved risk journal
  * and a fresh snapshot per send. Count the POST in requiredRequests. Keep the control lock
@@ -78,7 +79,7 @@ type Receipt =
 export type ExecutionOwner = {
   now: () => string;
   claimSession: (key: string) => boolean;
-  refresh: (listingId: string) => Promise<ExecutionCheck> | ExecutionCheck;
+  refresh: (listingId: string) => Promise<Refresh> | Refresh;
   recordAttempt: (attempt: ExecutionAttempt) => boolean;
   authorize: (attempt: ExecutionAttempt) => boolean;
   submit: (order: Order) => Promise<Receipt>;
@@ -301,7 +302,10 @@ export async function executeTradingSession(
   ]) {
     let check: ExecutionCheck;
     try {
-      check = await owner.refresh(listingId);
+      const current = await owner.refresh(listingId);
+      if ('hold' in current)
+        return [...results, { listingId, status: 'held', reason: current.hold }];
+      check = current;
     } catch {
       results.push({ listingId, status: 'held', reason: 'refresh_failed' });
       continue;
