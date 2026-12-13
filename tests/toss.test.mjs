@@ -98,13 +98,13 @@ for (const truncated of [true, false]) {
 test('Toss CLI shares a server cooldown with a peer and reserves the allowed retry', async (t) => {
   const f = fixture();
   t.after(f.close);
-  const calls = [];
+  const methods = [];
   const server = createServer((req, res) => {
-    calls.push({ method: req.method, at: process.hrtime.bigint() });
+    methods.push(req.method);
     req.resume();
     if (req.method === 'POST') {
       res.end(JSON.stringify(loopbackToken));
-    } else if (calls.length === 2) {
+    } else if (methods.length === 2) {
       res.writeHead(429, { 'retry-after': '2' });
       res.end('{}');
     } else {
@@ -113,18 +113,41 @@ test('Toss CLI shares a server cooldown with a peer and reserves the allowed ret
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise((resolve) => server.close(resolve)));
-  const env = { TEST_LOOPBACK_PORT: String(server.address().port), TEST_REAL_CLOCK: '1' };
-  const runs = await Promise.all([runCli(f, [], undefined, env), runCli(f, [], undefined, env)]);
+  const env = {
+    TEST_LOOPBACK_PORT: String(server.address().port),
+    TEST_REAL_CLOCK: '1',
+    TEST_TRACE_LOOPBACK: '1',
+  };
+  const peer = { ...f, trace: join(f.directory, 'peer-trace.jsonl') };
+  const runs = await Promise.all([runCli(f, [], undefined, env), runCli(peer, [], undefined, env)]);
   for (const r of runs) assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(methods, ['POST', 'GET', 'GET', 'GET']);
+  const requests = runs
+    .flatMap((run) => run.requests)
+    .sort((a, b) => Number(BigInt(a.nativeNs) - BigInt(b.nativeNs)));
   assert.deepEqual(
-    calls.map((call) => call.method),
-    ['POST', 'GET', 'GET', 'GET'],
+    requests.map(({ method, status }) => [method, status]),
+    [
+      ['POST', 200],
+      ['GET', 429],
+      ['GET', 200],
+      ['GET', 200],
+    ],
   );
-  const gaps = calls.slice(1).map((call, i) => call.at - calls[i].at);
+  const [, limited, ...afterCooldown] = requests;
+  assert.notEqual(afterCooldown[0].pid, afterCooldown[1].pid);
   assert.ok(
-    gaps[0] >= 1000000000n && gaps[1] >= 2000000000n && gaps[2] >= 1000000000n,
-    gaps.join(', '),
+    afterCooldown.some(({ pid }) => pid === limited.pid),
+    'the limited CLI retries once',
   );
+  for (const [i, request] of requests.slice(1).entries()) {
+    const gap = BigInt(request.nativeNs) - BigInt(requests[i].nativeNs);
+    assert.ok(gap >= 1_000_000_000n, `client send gap was ${gap} ns`);
+  }
+  for (const request of afterCooldown) {
+    const elapsed = BigInt(request.nativeNs) - BigInt(limited.responseNs);
+    assert.ok(elapsed >= 2_000_000_000n, `client sent ${elapsed} ns after the 429 response`);
+  }
 });
 
 test('Toss CLI preserves decimal prices and data time through real arguments and HTTP', async () => {
