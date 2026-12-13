@@ -1,0 +1,471 @@
+import { createHash } from 'node:crypto';
+import { closeSync, constants, fstatSync, openSync } from 'node:fs';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { isDeepStrictEqual } from 'node:util';
+import { privateStateDirectory } from './candidate-telegram.ts';
+import { parseSessionInterval, usDate, validDate } from './toss-sessions.ts';
+import {
+  compareNonnegativeDecimals,
+  laterThan,
+  positiveDecimal,
+  validTime,
+} from './toss-values.ts';
+import { allocatePortfolio, type PortfolioAccount } from './trading-portfolio.ts';
+import type { TradingReplayFrame } from './trading-replay.ts';
+import { type RiskJournal, type RiskReview, simulateTradingRisk } from './trading-risk.ts';
+import {
+  evaluateTradingStrategy,
+  freezeTradingStrategies,
+  type TradingStrategy,
+  type TradingStrategyResult,
+} from './trading-strategy.ts';
+
+export type TradingForwardPlan = {
+  source: 'synthetic';
+  strategy: TradingStrategy;
+  accountId: string;
+  initialKrw: string;
+  cashUsdCents: string;
+  dates: readonly string[];
+};
+export type TradingForwardInput = {
+  date: string;
+  observedAt: string;
+  frame: TradingReplayFrame | null;
+  valuation: {
+    krwPerUsdHundredths: string;
+    cashTransferUsdCents: string;
+    marksUsd: Record<string, string>;
+  } | null;
+  fillBps: Record<string, number>;
+  paused: boolean;
+  review?: RiskReview;
+};
+type Order = {
+  listingId: string;
+  side: 'buy' | 'sell';
+  status: 'filled' | 'partial' | 'unfilled';
+  referencePriceUsd: string;
+  plannedUsdCents?: string;
+  plannedQuantityMicros?: string;
+  amountUsdCents: string;
+  feeUsdCents: string;
+  quantityMicros: string;
+};
+type Position = { listingId: string; quantityMicros: string; enteredAt: string };
+export type TradingForwardDay = {
+  date: string;
+  observedAt: string;
+  status:
+    | 'no_signal'
+    | 'missing_data'
+    | 'missed'
+    | 'paused'
+    | 'held'
+    | 'traded'
+    | 'unfilled'
+    | 'risk_restricted'
+    | 'interrupted'
+    | 'account_missing'
+    | 'reconciled';
+  reconciledAt?: string;
+  risk: {
+    stage: number;
+    currentStage: number;
+    measuredStage: number | null;
+    reviewResult: ReturnType<typeof simulateTradingRisk>['history'][number]['reviewResult'];
+    pnlKrwE4: string;
+    lossKrwE4: string | null;
+    canBuy: boolean;
+    canSell: boolean;
+  };
+  reasons: string[];
+  observed: boolean;
+  decisions: TradingStrategyResult['decisions'];
+  orders: Order[];
+  cashUsdCents: string;
+  positions: Position[];
+  completedTrades: { listingId: string; enteredAt: string; exitedAt: string }[];
+  excluded: { listingId: string; reason: string }[];
+};
+type State = { plan: TradingForwardPlan; days: TradingForwardDay[]; journal: RiskJournal };
+
+function open(directory: string, create: boolean) {
+  if (!privateStateDirectory(directory)) throw new Error('Unsafe forward directory');
+  const path = join(directory, 'synthetic-forward.sqlite');
+  const fd = openSync(
+    path,
+    constants.O_RDWR |
+      constants.O_NOFOLLOW |
+      constants.O_NONBLOCK |
+      (create ? constants.O_CREAT | constants.O_EXCL : 0),
+    0o600,
+  );
+  try {
+    const stat = fstatSync(fd);
+    if (
+      !stat.isFile() ||
+      stat.uid !== process.getuid?.() ||
+      stat.nlink !== 1 ||
+      (stat.mode & 0o777) !== 0o600
+    )
+      throw new Error('Unsafe forward file');
+  } finally {
+    closeSync(fd);
+  }
+  const db = new DatabaseSync(path, { timeout: 2500 });
+  try {
+    db.exec('PRAGMA locking_mode=EXCLUSIVE; PRAGMA synchronous=EXTRA; BEGIN EXCLUSIVE;');
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
+function riskScope(plan: TradingForwardPlan) {
+  return {
+    accountId: plan.accountId,
+    strategyVersion: plan.strategy.version,
+    initialKrw: BigInt(plan.initialKrw),
+  };
+}
+
+export function createTradingForward(directory: string, plan: TradingForwardPlan) {
+  const { strategy, dates } = plan;
+  if (
+    plan.source !== 'synthetic' ||
+    !freezeTradingStrategies(strategy).some((candidate) =>
+      isDeepStrictEqual(strategy, candidate),
+    ) ||
+    !dates.length ||
+    dates.some(
+      (date, i) =>
+        !validDate(date) ||
+        date < strategy.from ||
+        date > strategy.through ||
+        (i > 0 && date <= dates[i - 1]),
+    ) ||
+    !/^[1-9]\d*$/.test(plan.cashUsdCents) ||
+    !/^[1-9]\d*$/.test(plan.initialKrw)
+  )
+    throw new RangeError('Invalid simulation scope');
+  const { journal } = simulateTradingRisk(riskScope(plan), []);
+  const db = open(directory, true);
+  try {
+    db.exec(
+      'CREATE TABLE simulation (id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL, digest TEXT NOT NULL)',
+    );
+    save(db, { plan, days: [], journal });
+  } finally {
+    db.close();
+  }
+}
+
+function load(db: DatabaseSync): State {
+  const row = db.prepare('SELECT data,digest FROM simulation WHERE id=1').get();
+  if (
+    typeof row?.data !== 'string' ||
+    row.digest !== createHash('sha256').update(row.data).digest('hex')
+  )
+    throw new Error('Forward record integrity failure');
+  return JSON.parse(row.data);
+}
+
+function save(db: DatabaseSync, state: State) {
+  const data = JSON.stringify(state);
+  const digest = createHash('sha256').update(data).digest('hex');
+  if (db.prepare('INSERT OR REPLACE INTO simulation VALUES(1,?,?)').run(data, digest).changes !== 1)
+    throw new Error('Forward save failed');
+  db.exec('COMMIT');
+}
+
+export function readTradingForward(directory: string) {
+  const db = open(directory, false);
+  try {
+    const state = load(db);
+    return {
+      ...state,
+      observedDates: state.days.filter((day) => day.observed).map((day) => day.date),
+      actualAcceptance: false as const,
+      completedTrades: state.days.flatMap((day) => day.completedTrades),
+    };
+  } finally {
+    db.close();
+  }
+}
+
+function usdCentsPerMicroshare(price: string, slippage: number) {
+  if (!positiveDecimal(price)) throw new RangeError('Invalid price');
+  const [whole, fraction = ''] = price.split('.');
+  return {
+    numerator: BigInt(whole + fraction) * BigInt(10000 + slippage),
+    denominator: 10n ** BigInt(fraction.length) * 10000n * 10000n,
+  };
+}
+
+function observation(
+  input: TradingForwardInput,
+  evaluation: TradingStrategyResult | null,
+  prior?: TradingForwardDay,
+) {
+  const { date, observedAt, frame } = input;
+  const observedDate = usDate.format(new Date(observedAt));
+  if (observedDate < date) throw new RangeError('Invalid observation');
+  if (input.paused === true) return 'paused';
+  if (input.paused !== false) throw new RangeError('Invalid pause state');
+  if (observedDate > date) return 'missed';
+  if (!frame?.session || frame.date !== date || !evaluation) return 'missing_data';
+  const session = parseSessionInterval(frame.session, date, 'regularMarket');
+  if (
+    typeof session === 'string' ||
+    !validTime(frame.session.availableAt) ||
+    laterThan(frame.session.availableAt, observedAt)
+  )
+    return 'missing_data';
+  if (!laterThan(session.startTime, observedAt, -1200) || !laterThan(session.endTime, observedAt))
+    return 'missed';
+  if (laterThan(session.startTime, observedAt, -900)) throw new RangeError('Observation too early');
+  if (
+    frame.asOf !== observedAt ||
+    !evaluation.independent ||
+    evaluation.decisions.some(
+      (d) => d.hold === 'STALE_MARKET' || (d.signalDate && prior && d.signalDate !== prior.date),
+    )
+  )
+    return 'missing_data';
+  return null;
+}
+
+function markAccount(
+  valuation: TradingForwardInput['valuation'],
+  positions: Position[],
+  priorCash: bigint,
+  prices: Map<string, string | undefined>,
+) {
+  if (
+    !valuation ||
+    !/^[1-9]\d*$/.test(valuation.krwPerUsdHundredths) ||
+    !/^-?(0|[1-9]\d*)$/.test(valuation.cashTransferUsdCents) ||
+    positions.some(({ listingId }) => {
+      const mark = valuation.marksUsd[listingId];
+      const price = prices.get(listingId);
+      return (
+        !positiveDecimal(mark) ||
+        (price !== undefined && compareNonnegativeDecimals(price, mark) !== 0)
+      );
+    })
+  )
+    return null;
+  const holdings = positions.map(({ listingId, quantityMicros }) => {
+    const { numerator, denominator } = usdCentsPerMicroshare(valuation.marksUsd[listingId], 0);
+    return {
+      listingId,
+      currency: 'USD' as const,
+      value: (BigInt(quantityMicros) * numerator) / denominator,
+    };
+  });
+  const rate = BigInt(valuation.krwPerUsdHundredths);
+  const transfer = BigInt(valuation.cashTransferUsdCents);
+  const beforeKrwE4 = holdings.reduce((total, row) => total + row.value, priorCash) * rate;
+  const cash = priorCash + transfer;
+  const account = {
+    cashUsdCents: cash,
+    availableUsdCents: cash,
+    cashKrw: 0n,
+    krwPerUsdHundredths: rate,
+    holdings,
+    reservations: [],
+    triggeredConditions: [],
+  };
+  const flows =
+    transfer === 0n ? [] : [{ kind: 'cash' as const, beforeKrwE4, amountKrwE4: transfer * rate }];
+  return { account, flows };
+}
+
+export function runTradingForwardDay(
+  directory: string,
+  plan: TradingForwardPlan,
+  input: TradingForwardInput,
+): TradingForwardDay {
+  const db = open(directory, false);
+  try {
+    const state = load(db);
+    const { frame, date, observedAt, valuation } = input;
+    if (!isDeepStrictEqual(plan, state.plan)) throw new RangeError('Wrong simulation scope');
+    const reconciling = state.journal.pendingDate !== null;
+    if (!validDate(date) || (state.journal.pendingDate ?? plan.dates[state.days.length]) !== date)
+      throw new RangeError('Unexpected forward date');
+    if (reconciling && frame !== null)
+      throw new RangeError('Only valuation reconciliation is allowed');
+    const prior = state.days.at(-1);
+    if (
+      !validTime(observedAt) ||
+      (prior && laterThan(prior.reconciledAt ?? prior.observedAt, observedAt))
+    )
+      throw new RangeError('Invalid chronology');
+    const evaluation = frame ? evaluateTradingStrategy(plan.strategy, frame) : null;
+    let hold: TradingForwardDay['status'] | null = observation(input, evaluation, prior);
+    const decisions = evaluation?.decisions ?? [];
+    const reasons = evaluation?.reasons ?? ['DAY_EVIDENCE_MISSING'];
+    const prices = new Map(
+      frame?.listings.map((row) => [
+        [row.market, row.symbol, row.isinCode].filter(Boolean).join(':'),
+        row.execution?.price.price,
+      ]),
+    );
+    if (!hold && prior?.positions.some(({ listingId }) => !prices.has(listingId))) {
+      reasons.push('HOLDING_UNCONFIRMED');
+      hold = 'missing_data';
+    }
+    const priorCash = BigInt(prior?.cashUsdCents ?? plan.cashUsdCents);
+    const marked = markAccount(
+      valuation,
+      prior?.positions ?? [],
+      priorCash,
+      hold ? new Map() : prices,
+    );
+    const account = marked?.account ?? null;
+    const cash = account?.cashUsdCents ?? priorCash;
+    const flows = marked?.flows ?? null;
+    const risk = simulateTradingRisk(
+      riskScope(plan),
+      [{ date, accountId: plan.accountId, review: input.review, account, flows }],
+      state.journal,
+    );
+    state.journal = risk.journal;
+    const measurement = risk.blockedReason ? null : risk.history.at(-1);
+    const pending: TradingForwardDay = {
+      date,
+      observedAt,
+      status: 'interrupted',
+      decisions,
+      reasons,
+      observed: false,
+      orders: [],
+      cashUsdCents: String(cash),
+      positions: prior?.positions ?? [],
+      completedTrades: [],
+      excluded: [],
+      risk: {
+        stage: risk.stage,
+        currentStage: risk.currentStage,
+        measuredStage: measurement?.currentStage ?? null,
+        reviewResult: measurement?.reviewResult ?? null,
+        pnlKrwE4: String(risk.pnlKrwE4),
+        lossKrwE4: measurement ? String(measurement.lossKrwE4) : null,
+        canBuy: risk.canBuy,
+        canSell: risk.canSell,
+      },
+    };
+    if (reconciling && prior) {
+      if (!account) throw new RangeError('Incomplete reconciliation');
+      const fixed: TradingForwardDay = {
+        ...prior,
+        status: 'reconciled',
+        risk: pending.risk,
+        reconciledAt: observedAt,
+        cashUsdCents: String(cash),
+      };
+      state.days[state.days.length - 1] = fixed;
+      save(db, state);
+      return fixed;
+    }
+    state.days.push(pending);
+    if (hold || !evaluation || !account) {
+      pending.status = account ? (hold ?? 'missing_data') : 'account_missing';
+      save(db, state);
+      return pending;
+    }
+    save(db, state);
+    const result = settle(pending, account, evaluation, prices, input.fillBps);
+    state.days[state.days.length - 1] = result;
+    db.exec('BEGIN EXCLUSIVE');
+    save(db, state);
+    return result;
+  } finally {
+    db.close();
+  }
+}
+
+function settle(
+  pending: TradingForwardDay,
+  account: PortfolioAccount,
+  evaluation: TradingStrategyResult,
+  prices: Map<string, string | undefined>,
+  fillBps: TradingForwardInput['fillBps'],
+): TradingForwardDay {
+  const { strategy, decisions } = evaluation;
+  const { risk, observedAt } = pending;
+  let cash = account.cashUsdCents;
+  const positions = new Map(pending.positions.map((p) => [p.listingId, p]));
+  const { allocations, excluded } = allocatePortfolio(
+    account,
+    risk.canBuy ? evaluation.buySignals : [],
+    BigInt(strategy.feeBps),
+  );
+  if (!risk.canBuy)
+    for (const { listingId } of evaluation.buySignals)
+      excluded.push({ listingId, reason: 'buy_stop' });
+  const orders: Order[] = [];
+  const completedTrades: TradingForwardDay['completedTrades'] = [];
+  function fill(listingId: string, side: 'buy' | 'sell', planned: bigint) {
+    const price = prices.get(listingId);
+    if (!price) throw new RangeError('Missing execution price');
+    const bps = fillBps[listingId];
+    if (!Number.isInteger(bps) || bps < 0 || bps > 10000) throw new RangeError('Invalid fill');
+    const buy = side === 'buy';
+    const { numerator, denominator } = usdCentsPerMicroshare(
+      price,
+      buy ? strategy.slippageBps : -strategy.slippageBps,
+    );
+    const filled = (planned * BigInt(bps)) / 10000n;
+    const quantity = buy ? (filled * denominator) / numerator : filled;
+    const amount = buy ? filled : (filled * numerator) / denominator;
+    const executed = amount > 0n && quantity > 0n;
+    const fee = (amount * BigInt(strategy.feeBps) + 9999n) / 10000n;
+    orders.push({
+      listingId,
+      side,
+      status: !executed ? 'unfilled' : filled === planned ? 'filled' : 'partial',
+      referencePriceUsd: price,
+      ...(buy ? { plannedUsdCents: String(planned) } : { plannedQuantityMicros: String(planned) }),
+      amountUsdCents: executed ? String(amount) : '0',
+      feeUsdCents: executed ? String(fee) : '0',
+      quantityMicros: executed ? String(quantity) : '0',
+    });
+    if (!executed) return;
+    cash += (buy ? -amount : amount) - fee;
+    const position = positions.get(listingId);
+    const remaining = BigInt(position?.quantityMicros ?? 0) + (buy ? quantity : -quantity);
+    const enteredAt = position?.enteredAt ?? observedAt;
+    if (remaining === 0n) {
+      positions.delete(listingId);
+      completedTrades.push({ listingId, enteredAt, exitedAt: observedAt });
+    } else positions.set(listingId, { listingId, quantityMicros: String(remaining), enteredAt });
+  }
+  for (const listingId of evaluation.sellListingIds) {
+    const holding = positions.get(listingId);
+    if (!holding) excluded.push({ listingId, reason: 'not_held' });
+    else if (!risk.canSell) excluded.push({ listingId, reason: 'strategy_stop' });
+    else fill(listingId, 'sell', BigInt(holding.quantityMicros));
+  }
+  for (const allocation of allocations)
+    fill(allocation.listingId, 'buy', allocation.amountUsdCents);
+  let status: TradingForwardDay['status'] = 'no_signal';
+  if (orders.length) status = orders.every((o) => o.status === 'unfilled') ? 'unfilled' : 'traded';
+  else if (excluded.some((row) => row.reason === 'buy_stop' || row.reason === 'strategy_stop'))
+    status = 'risk_restricted';
+  else if (decisions.some((d) => d.signal === 'entry' || d.signal === 'exit')) status = 'held';
+  return {
+    ...pending,
+    status,
+    observed: true,
+    orders,
+    cashUsdCents: String(cash),
+    positions: [...positions.values()],
+    completedTrades,
+    excluded,
+  };
+}
