@@ -1,0 +1,279 @@
+import { usDate, validDate } from './toss-sessions.ts';
+import { laterThan, nonblankText, validTime, wholeSecondMillis } from './toss-values.ts';
+import { readTradingForward, type TradingForwardDay } from './trading-forward.ts';
+import { measureTradingPeriod } from './trading-report-performance.ts';
+
+type Scope = { accountId: string; strategyVersion: string };
+type AiObservation = Scope & {
+  date: string;
+  observedAt: string;
+  status: 'completed' | 'failed' | 'not_run';
+};
+
+type Alternative = { directory: string; strategyVersion: string };
+
+export type TradingReportSource = {
+  directory: string;
+  retentionDays: number;
+  ai?: readonly AiObservation[];
+  alternatives?: readonly Alternative[];
+};
+
+function readSource(directory: string, scope: Scope) {
+  const forward = readTradingForward(directory);
+  if (
+    forward.plan.source !== 'synthetic' ||
+    forward.plan.accountId !== scope.accountId ||
+    forward.plan.strategy.version !== scope.strategyVersion ||
+    forward.journal.accountId !== scope.accountId ||
+    forward.journal.strategyVersion !== scope.strategyVersion
+  )
+    throw new Error('REPORT_SCOPE_MISMATCH');
+  return forward;
+}
+
+function withinWindow(time: string, from: string, through: string) {
+  return validTime(time) && !laterThan(from, time) && !laterThan(time, through);
+}
+
+function aiStatus(
+  source: TradingReportSource,
+  scope: Scope,
+  date: string,
+  from: string,
+  through: string,
+): AiObservation['status'] | 'unknown' {
+  const observations = source.ai?.filter(
+    (row) =>
+      row.accountId === scope.accountId &&
+      row.strategyVersion === scope.strategyVersion &&
+      row.date === date &&
+      withinWindow(row.observedAt, from, through) &&
+      usDate.format(new Date(row.observedAt)) >= date,
+  );
+  const status = observations?.length === 1 ? observations[0].status : null;
+  if (status === 'failed' || status === 'completed' || status === 'not_run') return status;
+  return 'unknown';
+}
+
+function detail(day: TradingForwardDay, equityKrwE4: string | null) {
+  const account: 'reconciled' | 'unavailable' | 'unknown' | 'measured' =
+    day.status === 'reconciled'
+      ? 'reconciled'
+      : day.status === 'account_missing'
+        ? 'unavailable'
+        : equityKrwE4 === null
+          ? 'unknown'
+          : 'measured';
+  return {
+    account,
+    status: day.status,
+    evidence: {
+      observedAt: day.observedAt,
+      reconciledAt: day.reconciledAt,
+      observed: day.observed,
+      reasons: day.reasons,
+      decisions: day.decisions,
+      excluded: day.excluded,
+      orders: day.orders,
+      cashUsdCents: account === 'measured' || account === 'reconciled' ? day.cashUsdCents : null,
+      equityKrwE4,
+      positions: account === 'measured' || account === 'reconciled' ? day.positions : null,
+      risk: day.risk,
+      completedTrades: day.completedTrades,
+    },
+  };
+}
+
+type TradingReportDay = { date: string; ai: ReturnType<typeof aiStatus> } & (
+  | ReturnType<typeof detail>
+  | { status: 'missing_record'; account: 'unknown'; evidence: null }
+  | { status: 'account_missing'; account: 'unavailable'; evidence: null }
+);
+
+function visibleSource(source: TradingReportSource, scope: Scope, cutoff: string, asOf: string) {
+  const startDate = usDate.format(new Date(cutoff));
+  const endDate = usDate.format(new Date(asOf));
+  const forward = readSource(source.directory, scope);
+  const saved = new Map(forward.days.map((day) => [day.date, day]));
+  const marks = new Map(forward.journal.entries.map((mark) => [mark.date, mark]));
+  const days = forward.plan.dates.flatMap<TradingReportDay>((date) => {
+    if (!validDate(date) || date < startDate || date > endDate) return [];
+    const day = saved.get(date);
+    if (day && laterThan(cutoff, day.observedAt)) return [];
+    const ai = aiStatus(source, scope, date, cutoff, asOf);
+    if (!day || !withinWindow(day.observedAt, cutoff, asOf))
+      return [{ date, ai, status: 'missing_record', account: 'unknown', evidence: null }];
+    if (day.reconciledAt && !withinWindow(day.reconciledAt, cutoff, asOf))
+      return [{ date, ai, status: 'account_missing', account: 'unavailable', evidence: null }];
+    return [{ date, ai, ...detail(day, marks.get(date)?.equityKrwE4 ?? null) }];
+  });
+  const sameDateMarks = new Set(
+    days.flatMap(({ date, evidence }) =>
+      evidence && !evidence.reconciledAt && usDate.format(new Date(evidence.observedAt)) === date
+        ? [date]
+        : [],
+    ),
+  );
+  return { forward, days, marks, sameDateMarks, endDate };
+}
+
+type VisibleSource = ReturnType<typeof visibleSource>;
+
+function monthOf(date: string) {
+  return date.slice(0, 7);
+}
+
+function quarterOf(date: string) {
+  return `${date.slice(0, 4)}-Q${Math.ceil(Number(date.slice(5, 7)) / 3)}`;
+}
+
+function summarizePeriod(
+  { forward, days, marks, sameDateMarks, endDate }: VisibleSource,
+  period: string,
+  periodOf: (date: string) => string,
+) {
+  const planned = forward.plan.dates.filter((date) => periodOf(date) === period && date <= endDate);
+  const first = forward.plan.dates.indexOf(planned[0]);
+  const previousDate = forward.plan.dates[first - 1];
+  const opening =
+    first === 0
+      ? { date: null, equityKrwE4: String(BigInt(forward.plan.initialKrw) * 10000n) }
+      : previousDate && sameDateMarks.has(previousDate)
+        ? (marks.get(previousDate) ?? null)
+        : null;
+  const rows = days.filter(({ date }) => periodOf(date) === period);
+  return {
+    planned,
+    valuationTimes: [
+      days.find(({ date }) => date === previousDate)?.evidence?.observedAt,
+      ...rows.map(({ evidence }) => evidence?.observedAt),
+    ],
+    summary: {
+      period,
+      firstDate: planned[0] ?? null,
+      lastDate: planned.at(-1) ?? null,
+      plannedDays: planned.length,
+      observedDays: rows.filter(({ evidence }) => evidence?.observed).length,
+      completedTrades: rows.reduce(
+        (count, { evidence }) => count + (evidence?.completedTrades.length ?? 0),
+        0,
+      ),
+      performance: measureTradingPeriod(
+        opening,
+        planned.map((date) => (sameDateMarks.has(date) ? marks.get(date) : undefined)),
+      ),
+    },
+  };
+}
+
+function readAlternative(
+  alternative: Alternative,
+  scope: Scope,
+  cutoff: string,
+  asOf: string,
+  retentionDays: number,
+) {
+  const { strategyVersion, directory } = alternative;
+  try {
+    return {
+      strategyVersion,
+      data: visibleSource(
+        { directory, retentionDays },
+        { ...scope, strategyVersion },
+        cutoff,
+        asOf,
+      ),
+    };
+  } catch {
+    return { strategyVersion, data: null };
+  }
+}
+
+function compareQuarter(
+  primary: VisibleSource,
+  active: ReturnType<typeof summarizePeriod>,
+  { strategyVersion, data }: ReturnType<typeof readAlternative>,
+) {
+  const { performance, period } = active.summary;
+  if (!data) return { strategyVersion, status: 'unknown', reason: 'source_unavailable' } as const;
+  const other = summarizePeriod(data, period, quarterOf);
+  const alternative = other.summary.performance;
+  if (
+    primary.forward.plan.strategy.evaluation !== data.forward.plan.strategy.evaluation ||
+    primary.forward.plan.initialKrw !== data.forward.plan.initialKrw ||
+    primary.forward.plan.cashUsdCents !== data.forward.plan.cashUsdCents ||
+    active.planned.length !== other.planned.length ||
+    active.planned.some((date, index) => date !== other.planned[index])
+  )
+    return { strategyVersion, status: 'unknown', reason: 'scope_incomparable' } as const;
+  if (
+    active.summary.observedDays !== active.planned.length ||
+    other.summary.observedDays !== other.planned.length ||
+    performance.status !== 'measured' ||
+    alternative.status !== 'measured' ||
+    performance.openingDate !== alternative.openingDate
+  )
+    return { strategyVersion, status: 'unknown', reason: 'evidence_incomplete' } as const;
+  if (
+    active.valuationTimes.some((time, index) => {
+      const compared = other.valuationTimes[index];
+      if (!time || !compared) return time !== compared;
+      return laterThan(time, compared) || laterThan(compared, time);
+    })
+  )
+    return { strategyVersion, status: 'unknown', reason: 'scope_incomparable' } as const;
+  return {
+    strategyVersion,
+    status: 'compared',
+    performance: alternative,
+    returnDifferenceBps: alternative.returnBps - performance.returnBps,
+    drawdownDifferenceBps: alternative.maxDrawdownBps - performance.maxDrawdownBps,
+  } as const;
+}
+
+export function readTradingReport(
+  source: TradingReportSource,
+  scope: Scope,
+  asOf = new Date().toISOString(),
+) {
+  const seconds = source.retentionDays * 86_400;
+  const cutoffTime = validTime(asOf) ? wholeSecondMillis(asOf) - seconds * 1000 : NaN;
+  if (
+    !Number.isSafeInteger(source.retentionDays) ||
+    seconds <= 0 ||
+    !Number.isFinite(cutoffTime) ||
+    cutoffTime < Date.UTC(100, 0, 1) ||
+    !nonblankText(scope.accountId) ||
+    !nonblankText(scope.strategyVersion)
+  )
+    throw new RangeError('REPORT_WINDOW_INVALID');
+  const cutoff = new Date(cutoffTime)
+    .toISOString()
+    .replace('.000Z', `${/\.\d+/.exec(asOf)?.[0] ?? ''}Z`);
+  const primary = visibleSource(source, scope, cutoff, asOf);
+  const versions = new Set([scope.strategyVersion]);
+  const alternatives: ReturnType<typeof readAlternative>[] = [];
+  for (const candidate of source.alternatives ?? []) {
+    if (!nonblankText(candidate.strategyVersion) || versions.has(candidate.strategyVersion))
+      continue;
+    versions.add(candidate.strategyVersion);
+    alternatives.push(readAlternative(candidate, scope, cutoff, asOf, source.retentionDays));
+  }
+  const months = [...new Set(primary.days.map(({ date }) => monthOf(date)))].map(
+    (period) => summarizePeriod(primary, period, monthOf).summary,
+  );
+  const quarters = [...new Set(primary.days.map(({ date }) => quarterOf(date)))].map((period) => {
+    const active = summarizePeriod(primary, period, quarterOf);
+    return {
+      ...active.summary,
+      alternatives: alternatives.map((alternative) => compareQuarter(primary, active, alternative)),
+      benchmark: 'unknown' as const,
+      usdPerformance: 'unknown' as const,
+      switchCosts: 'unknown' as const,
+    };
+  });
+  return { strategyVersion: scope.strategyVersion, asOf, days: primary.days, months, quarters };
+}
+
+export type TradingReport = ReturnType<typeof readTradingReport>;
