@@ -229,6 +229,7 @@ function simulate(
       positions.set(listingId, { ...previous, quantityMicros: numerator / splitFrom });
     }
     cash += dividendsUsdCents;
+    let availableUsdCents = cash;
     function filled(side: Order['side'], listingId: string, amount: bigint) {
       if (!stress) return amount;
       const target = stress.target;
@@ -240,7 +241,7 @@ function simulate(
       return {
         cashKrw: 0n,
         cashUsdCents: cash,
-        availableUsdCents: cash,
+        availableUsdCents,
         krwPerUsdHundredths,
         reservations: [],
         triggeredConditions: [],
@@ -251,7 +252,10 @@ function simulate(
         })),
       };
     }
-    let stage = benchmark ? 0 : risk(date, account());
+    const opening = account();
+    const openingEquity = opening.holdings.reduce((sum, row) => sum + row.value, cash);
+    const reserve = benchmark ? 0n : (openingEquity + 4n) / 5n;
+    let stage = benchmark ? 0 : risk(date, opening);
     for (const listingId of result.sellListingIds) {
       if (benchmark || stage >= 30) break;
       const position = positions.get(listingId);
@@ -263,6 +267,7 @@ function simulate(
       const filledUsdCents = (quantityMicros * units * (10000n - slip)) / (100000000n * scale);
       const fees = charges(filledUsdCents, true);
       cash += filledUsdCents - fees.totalUsdCents;
+      if (cash < availableUsdCents) availableUsdCents = cash;
       const remaining = position.quantityMicros - quantityMicros;
       if (remaining) positions.set(listingId, { entryDate, quantityMicros: remaining });
       else {
@@ -284,11 +289,11 @@ function simulate(
       });
       stage = risk(date, account());
     }
-    function buy(listingId: string, proposed: bigint, floor: bigint) {
+    function buy(listingId: string, proposed: bigint) {
       let amountUsdCents = proposed;
       while (
         amountUsdCents > 0n &&
-        amountUsdCents + charges(amountUsdCents).totalUsdCents > cash - floor
+        amountUsdCents + charges(amountUsdCents).totalUsdCents > availableUsdCents - reserve
       )
         amountUsdCents--;
       if (!amountUsdCents) {
@@ -312,7 +317,9 @@ function simulate(
         ...fees,
       });
       if (!filledUsdCents) return;
-      cash -= filledUsdCents + fees.totalUsdCents;
+      const spent = filledUsdCents + fees.totalUsdCents;
+      cash -= spent;
+      availableUsdCents -= spent;
       const previous = positions.get(listingId);
       if (!previous) entries++;
       positions.set(listingId, {
@@ -322,15 +329,18 @@ function simulate(
       if (!benchmark) stage = risk(date, account());
     }
     if (benchmark) {
-      if (index === 0) buy(input.benchmark.listingId, (cash * 10000n) / (10000n + buyRate), 0n);
+      if (index === 0) buy(input.benchmark.listingId, (cash * 10000n) / (10000n + buyRate));
     } else {
       for (const signal of result.buySignals) {
-        if (stage >= 20) break;
-        const { allocations, equityKrwE4 } = allocatePortfolio(account(), [signal], buyRate);
+        if (stage >= 20 || availableUsdCents <= reserve) break;
+        const { allocations } = allocatePortfolio(
+          { ...account(), availableUsdCents: availableUsdCents - reserve },
+          [signal],
+          buyRate,
+        );
         const [order] = allocations;
         if (!order) continue;
-        const floor = (equityKrwE4 + 5n * krwPerUsdHundredths - 1n) / (5n * krwPerUsdHundredths);
-        buy(order.listingId, order.amountUsdCents, floor);
+        buy(order.listingId, order.amountUsdCents);
       }
     }
     const closing = account();
@@ -353,6 +363,7 @@ function simulate(
       equityKrwE4,
       riskStage: benchmark ? null : stage,
       cashUsdCents: cash,
+      availableUsdCents,
       equityUsdCents,
       dividendsUsdCents,
       positions: Object.fromEntries(positions),

@@ -404,3 +404,51 @@ test('later ranked buys in one session use actual cash and equity after a stress
     [15996n, 16000n, 15998n],
   );
 });
+
+test('unsettled full and partial sales cannot finance a competing buy or its rounded costs', () => {
+  const input = example((days) => {
+    for (const day of days) {
+      const market = day.listing.markets.find((row) => row.source.market === 'NYSE');
+      for (const symbol of ['B', 'C', 'D', 'E']) {
+        market.data.push({ ...market.data[0], symbol, isinCode: '' });
+        for (const observations of [day.prices, day.quotes, day.conditions]) {
+          observations.push({ ...observations[0], symbol, isinCode: null });
+        }
+        for (const { batch } of day.candlePages) {
+          const row = batch.data[0];
+          batch.data.push({ ...row, symbol, source: { ...row.source, symbol } });
+        }
+      }
+    }
+    const second = days[1];
+    second.prices[1].price = '21';
+    second.quotes[1].ask = second.quotes[1].bid = '21';
+    const bar = second.candlePages[0].batch.data[1].data[0];
+    bar.openPrice = bar.highPrice = bar.lowPrice = bar.closePrice = '21';
+  });
+  input.costs = { transactionBps: 10, fxBps: 20, taxBps: 0 };
+  const incumbent = freezeTradingStrategies({ ...plan, trendDays: 61 })[2];
+  const { paths } = runTradingBacktest({ ...input, replacement: { incumbent, costUsdCents: 0n } });
+  for (const [key, opening, principal, cost, available, total] of [
+    ['base', 20000n, 3244n, 13n, 16743n, 80159n],
+    ['sellHalf', 20000n, 3244n, 13n, 16743n, 73794n],
+    ['sellMiss', 20000n, 3244n, 13n, 16743n, 67431n],
+    ['slippage', 20000n, 3270n, 13n, 16717n, 79879n],
+    ['buyMiss', 35847n, 13872n, 49n, 21926n, 72781n],
+    ['buyHalf', 27842n, 10741n, 39n, 17062n, 74262n],
+  ]) {
+    for (const path of [paths[key], paths[key].incumbent]) {
+      const order = path.orders.find((o) => o.date === dates[1] && o.listingId === etf);
+      assert.equal(order.filledUsdCents, principal, key);
+      assert.equal(order.totalUsdCents, cost, key);
+      assert.equal(path.days[0].cashUsdCents, opening, key);
+      assert.equal(path.days[1].availableUsdCents, available, key);
+      assert.equal(path.days[1].cashUsdCents, total, key);
+      assert.equal(path.days[2].availableUsdCents, path.days[2].cashUsdCents, key);
+    }
+  }
+  assert.equal(paths.base.days[1].positions[stock], undefined);
+  assert.equal(paths.sellHalf.days[1].positions[stock].quantityMicros, 7992008n);
+  assert.equal(paths.sellMiss.days[1].positions[stock].quantityMicros, 15984015n);
+  assert.ok(paths.base.orders.some((o) => o.date === dates[2] && o.side === 'buy'));
+});
