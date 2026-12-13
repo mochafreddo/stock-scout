@@ -450,14 +450,40 @@ async function scenario(url, init) {
   return response;
 }
 
+const loopbackRequests = [];
+if (process.env.TEST_TRACE_LOOPBACK)
+  process.once('exit', () => {
+    appendFileSync(
+      process.env.TEST_TRACE,
+      loopbackRequests.map((request) => `${JSON.stringify(request)}\n`).join(''),
+      { mode: 0o600 },
+    );
+  });
+
 mock.method(https, 'request', (url, options, receive) => {
   assert.equal(url.origin, 'https://openapi.tossinvest.com');
   if (process.env.TEST_LOOPBACK_PORT) {
-    return http.request(
+    const req = http.request(
       new URL(url.pathname + url.search, `http://127.0.0.1:${process.env.TEST_LOOPBACK_PORT}`),
       options,
       receive,
     );
+    if (process.env.TEST_TRACE_LOOPBACK) {
+      const trace = { method: req.method, pid: process.pid };
+      const end = req.end.bind(req);
+      req.end = (...args) => {
+        const sentNs = nativeHrtime();
+        const result = end(...args);
+        trace.nativeNs = sentNs.toString();
+        loopbackRequests.push(trace);
+        return result;
+      };
+      req.prependOnceListener('response', (response) => {
+        trace.responseNs = nativeHrtime().toString();
+        trace.status = response.statusCode;
+      });
+    }
+    return req;
   }
   const req = new EventEmitter();
   req.end = (body) => {
