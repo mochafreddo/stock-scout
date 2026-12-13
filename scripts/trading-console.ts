@@ -9,10 +9,10 @@ import { tradingAdjudicationPage } from './trading-adjudication-page.ts';
 import { type ConsoleStatus, deniedPage, loginPage, statusPage } from './trading-console-page.ts';
 import { controlStatus, type TradingControlSource } from './trading-control.ts';
 import {
-  monitorTradingControl,
-  readTradingOwner,
-  submitTradingControl,
-} from './trading-order-owner.ts';
+  flushTradingNotifications,
+  monitorTradingNotifications,
+} from './trading-notification-workflow.ts';
+import { readTradingOwner, submitTradingControl } from './trading-order-owner.ts';
 import { readTradingReport, type TradingReportSource } from './trading-report.ts';
 import { readTradingReportConfig } from './trading-report-config.ts';
 import { reportDayPage, reportPage, unavailableReportPage } from './trading-report-page.ts';
@@ -273,17 +273,19 @@ export async function startTradingConsole({
             res.writeHead(409).end('현재 제한을 다시 확인하세요.');
             return;
           }
-          if (form.get('action') === 'stop') {
-            try {
-              await monitorTradingControl(control);
-            } catch {
-              res
-                .writeHead(202)
-                .end(
-                  '긴급 중지를 저장했습니다. 취소와 대조 진행 상황을 다시 확인하세요. <a href="/">운용 현황</a>',
-                );
-              return;
-            }
+          const stopped = form.get('action') === 'stop';
+          try {
+            if (stopped) await monitorTradingNotifications(control);
+            else await flushTradingNotifications(control);
+          } catch {
+            res
+              .writeHead(202)
+              .end(
+                stopped
+                  ? '긴급 중지를 저장했습니다. 취소와 대조 진행 상황을 다시 확인하세요. <a href="/">운용 현황</a>'
+                  : '제어 변경을 저장했습니다. 알림과 현재 제한을 다시 확인하세요. <a href="/">운용 현황</a>',
+              );
+            return;
           }
           res.writeHead(303, { Location: '/' }).end();
           return;

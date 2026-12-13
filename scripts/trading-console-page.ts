@@ -172,6 +172,7 @@ const restrictionsKo: Record<string, string> = {
   risk_unconfirmed: '위험 자료 대조 필요',
   emergency_stop: '긴급 중지 · 모든 새 주문 차단',
   notification: '긴급 알림 장애 · 승인된 위험 축소 매도만 허용',
+  notification_pending: '긴급 알림 전달 확인 대기 · 승인된 위험 축소 매도만 허용',
   control: '제어 불능 · 모든 새 주문 차단',
   supervision: '감독 무효 · 모든 새 주문 차단',
   records: '필수 기록 불능 · 모든 새 주문 차단',
@@ -227,6 +228,29 @@ function orderProgress(control: NonNullable<ConsoleStatus['control']>) {
       .join('')}</ul></section>`;
 }
 
+function notificationSection(notification: NonNullable<ConsoleStatus['control']>['notification']) {
+  if (!notification) return '';
+  const deliveries = {
+    pending: '전달 시도 대기',
+    accepted: '전달 서비스 수락',
+    rejected: '전달 서비스 거절',
+    unknown: '전달 결과 미확인',
+    unapproved: '전송 승인 미확인',
+    outage: '공통 알림 채널 장애',
+  };
+  const reasons = {
+    account_fault: '계좌 대조 필요',
+    order_fault: '주문 또는 취소 확인 필요',
+    risk_changed: '위험 상태 변경',
+    control_stopped: '긴급 중지',
+    control_resumed: '수동 중지 해제',
+    control_fault: '제어 상태 변경',
+    channel_outage: '공통 알림 채널 장애',
+  };
+  return `<section><h2>최근 긴급 알림</h2><p>${escapeText(notification.at)} · ${notification.reasons.map((reason) => reasons[reason]).join(' · ')}</p>
+    <p>${deliveries[notification.delivery]} · 사용자 수신 미확인</p></section>`;
+}
+
 export function statusPage(status: ConsoleStatus, withReports = false, nonce = '') {
   const { mode, accountLabel, strategyVersion, strategyApproved } = status;
   const restrictions = [
@@ -257,5 +281,5 @@ export function statusPage(status: ConsoleStatus, withReports = false, nonce = '
       restrictions.length
         ? `<ul>${restrictions.map((item) => `<li>${escapeText(item)}</li>`).join('')}</ul>`
         : '<p class="note">추가 제한 없음</p>'
-    }</section>${status.control ? orderProgress(status.control) + lossReview(status.control, nonce) : ''}${accountSection(status.account)}${withReports ? '<section><a href="/reports">전진 모의 운용 보고서</a></section>' : ''}`);
+    }</section>${status.control ? orderProgress(status.control) + lossReview(status.control, nonce) + notificationSection(status.control.notification) : ''}${accountSection(status.account)}${withReports ? '<section><a href="/reports">전진 모의 운용 보고서</a></section>' : ''}`);
 }

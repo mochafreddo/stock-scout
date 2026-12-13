@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { usDate } from './toss-sessions.ts';
 import { validTime } from './toss-values.ts';
 import type { TradingAccountSnapshot } from './trading-account.ts';
+import type { TradingNotificationChannel } from './trading-notification.ts';
 import type { cancelStoppedTradingBuys, TradingOwnerRecord } from './trading-order-owner.ts';
 import { type RiskDay, type RiskScope, riskReset, simulateTradingRisk } from './trading-risk.ts';
 
@@ -11,6 +12,7 @@ export type TradingControlSource = {
   scope: RiskScope;
   now: () => string;
   snapshot: () => TradingAccountSnapshot | Promise<TradingAccountSnapshot>;
+  notificationChannel?: TradingNotificationChannel;
   cancel: Parameters<typeof cancelStoppedTradingBuys>[3]['cancel'];
 };
 
@@ -95,7 +97,7 @@ export function monitorRisk(
 
 export function controlStatus(
   scope: RiskScope,
-  { control, attempts, mismatch, asOf, journal }: TradingOwnerRecord,
+  { control, attempts, mismatch, asOf, journal, notifications }: TradingOwnerRecord,
 ) {
   const risk = simulateTradingRisk(scope, [], journal);
   const stop = lossStop(risk.stage);
@@ -103,6 +105,9 @@ export function controlStatus(
   const reasons: string[] = [];
   if (control.manual) reasons.push('emergency_stop');
   reasons.push(...control.failures);
+  const notice = notifications?.immediate;
+  if (notice?.status === 'pending' || notice?.status === 'sending')
+    reasons.push('notification_pending');
   if (stop) reasons.push(stop);
   if (journal.pendingDate) reasons.push('risk_unconfirmed');
   if (mismatch) reasons.push('reconciliation_required');
@@ -139,6 +144,14 @@ export function controlStatus(
       cancellation,
     })),
     history: control.history,
+    ...(notice && {
+      notification: {
+        at: notice.at,
+        reasons: notice.reasons,
+        delivery: notice.status === 'sending' ? ('unknown' as const) : notice.status,
+        receipt: 'unconfirmed' as const,
+      },
+    }),
   };
 }
 
