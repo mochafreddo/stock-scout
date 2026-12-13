@@ -211,6 +211,7 @@ export function simulateTradingRisk(
 ) {
   const { journal, blockedReason } = appendDays(scope, days, prior);
   const history = [];
+  const thresholdEvents: { date: string; stage: number }[] = [];
   const returns: number[] = [];
   let lastDate = '';
   let currentStage = 0;
@@ -235,6 +236,7 @@ export function simulateTradingRisk(
       lifetime = losses(lifetimePeak, wealthIndex, pnlKrwE4, day.date);
       active = losses(riskPeak, wealthIndex, pnlKrwE4, day.date);
       const { lossKrwE4, drawdown } = active;
+      const priorStage = currentStage;
       currentStage = 0;
       for (const level of levels) {
         if (
@@ -243,6 +245,7 @@ export function simulateTradingRisk(
         )
           currentStage = level;
       }
+      if (currentStage > priorStage) thresholdEvents.push({ date: day.date, stage: currentStage });
       stage = stage >= 20 ? Math.max(stage, currentStage) : currentStage;
     }
     let applied = 0;
@@ -321,6 +324,7 @@ export function simulateTradingRisk(
       : volatilityWarning(returns, scope.annualVolatilityLimit),
     stage,
     currentStage,
+    thresholdEvents,
     history,
     journal,
     ...active,

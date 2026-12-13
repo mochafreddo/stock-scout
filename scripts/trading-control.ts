@@ -16,12 +16,26 @@ export type TradingControlSource = {
   cancel: Parameters<typeof cancelStoppedTradingBuys>[3]['cancel'];
 };
 
-export function tradingSourceIdentity({
-  directory,
-  scope,
-  notificationChannel,
-}: TradingControlSource) {
-  return { directory, scope, notificationChannel };
+export function captureTradingSource(source: TradingControlSource) {
+  const { directory, scope, notificationChannel, now, snapshot, cancel } = source;
+  const original = {
+    directory,
+    ...structuredClone({ scope, notificationChannel }),
+    now,
+    snapshot,
+    cancel,
+  };
+  function current() {
+    return (
+      source.directory === directory &&
+      source.now === now &&
+      source.snapshot === snapshot &&
+      source.cancel === cancel &&
+      isDeepStrictEqual(source.scope, original.scope) &&
+      isDeepStrictEqual(source.notificationChannel, original.notificationChannel)
+    );
+  }
+  return { original, current };
 }
 
 export const recoveryEvidence = {
@@ -72,86 +86,132 @@ export function lossStop(stage: number) {
 
 export type PendingRiskEvidence = { day: RiskDay; snapshot: TradingAccountSnapshot };
 
+type RiskEntry = TradingOwnerRecord['journal']['entries'][number];
+export type DeferredRiskDay = RiskEntry | { date: string; previous?: RiskEntry };
+
+function observedEntry(
+  scope: RiskScope,
+  day: RiskDay,
+  equity: bigint | undefined,
+  previous?: RiskEntry,
+) {
+  if (
+    equity === undefined ||
+    !Array.isArray(day.flows) ||
+    day.flows.some(
+      (flow) => typeof flow?.beforeKrwE4 !== 'bigint' || typeof flow.amountKrwE4 !== 'bigint',
+    )
+  )
+    return;
+  let next: RiskEntry | undefined;
+  try {
+    next = simulateTradingRisk(scope, [day]).journal.entries[0];
+  } catch (error) {
+    if (error instanceof RangeError) return;
+    throw error;
+  }
+  if (!next || next.equityKrwE4 !== String(equity)) return;
+  if (!previous) return next;
+  if (!isDeepStrictEqual(next.flows.slice(0, previous.flows.length), previous.flows)) return;
+  if (previous.equityKrwE4 === next.equityKrwE4 && previous.flows.length === next.flows.length)
+    return previous;
+  next.intraday = [
+    ...(previous.intraday ?? []),
+    {
+      equityKrwE4: previous.equityKrwE4,
+      flowCount: previous.flows.length,
+      review: previous.review,
+    },
+  ];
+  return next;
+}
+
 export function monitorRisk(
   scope: RiskScope,
   state: TradingOwnerRecord,
   day: RiskDay,
   equity: bigint | undefined,
   at: string,
-  pending?: PendingRiskEvidence,
 ) {
+  const { journal } = state;
+  const waiting: DeferredRiskDay[] = state.deferredRisk ?? [];
+  const last = journal.entries.at(-1);
   if (
     day.review ||
     day.accountId !== scope.accountId ||
     !validTime(at) ||
-    day.date !== usDate.format(new Date(at))
+    day.date !== usDate.format(new Date(at)) ||
+    day.date < (waiting.at(-1)?.date ?? journal.pendingDate ?? last?.date ?? '')
   )
     throw new Error('invalid_risk_day');
-  if (pending) {
-    const { day: prior, snapshot } = pending;
-    const asOf = snapshot.cash.asOf;
-    if (
-      prior.review ||
-      prior.date !== state.journal.pendingDate ||
-      prior.date >= day.date ||
-      !validTime(asOf) ||
-      usDate.format(new Date(asOf)) !== prior.date
-    )
-      throw new Error('invalid_pending_day');
-    const { allocation } = reconcileTradingAccount(
-      { accountId: scope.accountId, snapshot, asOf },
-      [],
-      0n,
-    );
-    const recovered = simulateTradingRisk(scope, [prior], state.journal);
-    if (
-      !allocation ||
-      allocation.blockedReason ||
-      recovered.blockedReason ||
-      recovered.journal.entries.at(-1)?.equityKrwE4 !== String(allocation.equityKrwE4)
-    )
-      throw new Error('invalid_pending_evidence');
-    state.journal = recovered.journal;
-  } else if (state.journal.pendingDate && state.journal.pendingDate < day.date) return;
-  const previous = state.journal.entries.at(-1);
-  if (previous?.date === day.date) {
-    const base = { ...state.journal, entries: state.journal.entries.slice(0, -1) };
-    const repeated = simulateTradingRisk(scope, [day], base);
-    const next = repeated.journal.entries.at(-1);
-    if (
-      repeated.blockedReason ||
-      !next ||
-      next.equityKrwE4 !== String(equity) ||
-      !isDeepStrictEqual(next.flows.slice(0, previous.flows.length), previous.flows)
-    ) {
+  if (journal.pendingDate && !waiting.length) waiting.push({ date: journal.pendingDate });
+  if (last?.date === day.date) {
+    const next = observedEntry(scope, day, equity, last);
+    if (!next) {
       state.mismatch = true;
       return;
     }
-    if (previous.equityKrwE4 === next.equityKrwE4 && previous.flows.length === next.flows.length)
-      return;
-    next.intraday = [
-      ...(previous.intraday ?? []),
-      {
-        equityKrwE4: previous.equityKrwE4,
-        flowCount: previous.flows.length,
-        review: previous.review,
-      },
-    ];
-    simulateTradingRisk(scope, [], repeated.journal);
-    state.journal = repeated.journal;
-    state.control.revision = randomUUID();
-    return;
-  }
-  const { journal, blockedReason } = simulateTradingRisk(scope, [day], state.journal);
-  if (
-    blockedReason ||
-    equity === undefined ||
-    journal.entries.at(-1)?.equityKrwE4 !== String(equity)
-  ) {
-    state.journal.pendingDate = day.date;
+    if (next === last) return;
+    journal.entries[journal.entries.length - 1] = next;
   } else {
-    state.journal = journal;
+    const latest = waiting.at(-1);
+    const sameDay = latest?.date === day.date ? latest : undefined;
+    const previous = sameDay && ('flows' in sameDay ? sameDay : sameDay.previous);
+    const next = observedEntry(scope, day, equity, previous);
+    if (next && next === sameDay) return;
+    if (sameDay) waiting.pop();
+    waiting.push(next ?? { date: day.date, previous });
+    commitObservations(state, waiting);
   }
+  simulateTradingRisk(scope, [], journal);
+  state.control.revision = randomUUID();
+}
+
+function commitObservations(state: TradingOwnerRecord, waiting: DeferredRiskDay[]) {
+  let confirmed = 0;
+  for (const item of waiting) {
+    if (!('flows' in item)) break;
+    state.journal.entries.push(item);
+    confirmed++;
+  }
+  waiting.splice(0, confirmed);
+  state.journal.pendingDate = waiting[0]?.date ?? null;
+  if (waiting.length) state.deferredRisk = waiting;
+  else delete state.deferredRisk;
+}
+
+export function reconcilePendingRisk(
+  scope: RiskScope,
+  state: TradingOwnerRecord,
+  today: string,
+  { day: prior, snapshot }: PendingRiskEvidence,
+) {
+  const { journal, deferredRisk: waiting } = state;
+  const gap = waiting?.[0];
+  const asOf = snapshot.cash.asOf;
+  if (
+    !waiting ||
+    !gap ||
+    'flows' in gap ||
+    prior.review ||
+    prior.date !== journal.pendingDate ||
+    prior.date !== gap.date ||
+    prior.date >= today ||
+    !validTime(asOf) ||
+    usDate.format(new Date(asOf)) !== prior.date
+  )
+    throw new Error('invalid_pending_day');
+  const { allocation } = reconcileTradingAccount(
+    { accountId: scope.accountId, snapshot, asOf },
+    [],
+    0n,
+  );
+  if (!allocation || allocation.blockedReason) throw new Error('invalid_pending_evidence');
+  const recovered = observedEntry(scope, prior, allocation.equityKrwE4, gap.previous);
+  if (!recovered) throw new Error('invalid_pending_evidence');
+  waiting[0] = recovered;
+  commitObservations(state, waiting);
+  simulateTradingRisk(scope, [], journal);
   state.control.revision = randomUUID();
 }
 

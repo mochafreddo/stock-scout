@@ -9,17 +9,19 @@ import { record as isRecord, laterThan, nonblankText, validTime } from './toss-v
 import type { TradingAccountSnapshot } from './trading-account.ts';
 import {
   applyControl,
+  captureTradingSource,
   controlStatus,
+  type DeferredRiskDay,
   dispatchStop,
   lossStop,
   monitorRisk,
   type PendingRiskEvidence,
+  reconcilePendingRisk,
   recoveryEvidence,
   type TradingControl,
   type TradingControlSource,
   type TradingFailure,
   type TradingRecovery,
-  tradingSourceIdentity,
   verifyControl,
 } from './trading-control.ts';
 import {
@@ -77,6 +79,7 @@ export type TradingOwnerRecord = {
   control: TradingControl;
   notifications?: TradingNotifications;
   journal: RiskJournal;
+  deferredRisk?: DeferredRiskDay[];
   balances?: OwnerBalances;
   asOf?: string;
   mismatch: boolean;
@@ -469,20 +472,16 @@ export async function recoverTradingControl(
   evidence: TradingRecovery,
   proof?: TransitionRecoveryProof,
 ) {
-  const identity = structuredClone(tradingSourceIdentity(source));
-  const { directory, scope } = identity;
-  const original = structuredClone(proof);
+  const { original, current } = captureTradingSource(source);
+  const { directory, scope } = original;
+  const supplied = structuredClone({ proof, evidence });
   if (
     (!proof?.facts || !proof.reportSource || !proof.approval) &&
     readTradingOwner(directory, scope).control.failures.includes('transition')
   )
     return false;
-  const snapshot = await readTradingSnapshot({ ...source, ...identity });
-  if (
-    !isDeepStrictEqual(tradingSourceIdentity(source), identity) ||
-    !isDeepStrictEqual(proof, original)
-  )
-    return false;
+  const snapshot = await readTradingSnapshot(original);
+  if (!current() || !isDeepStrictEqual({ proof, evidence }, supplied)) return false;
   const record = openRecord(directory, scope);
   try {
     const { state } = record;
@@ -497,13 +496,14 @@ export async function recoverTradingControl(
         control.failures.includes('notification') &&
         (state.notifications.immediate?.status !== 'accepted' ||
           state.notifications.immediate.revision !== revision ||
-          state.notifications.immediate.target !== notificationTarget(source)))
+          state.notifications.immediate.target !== notificationTarget(original)))
     )
       return false;
-    const at = source.now();
+    const at = original.now();
+    if (!current()) return false;
     if (
       control.failures.includes('transition') &&
-      (!proof || transitionRecoveryBlockers(source, state, proof, at).length)
+      (!proof || transitionRecoveryBlockers(original, state, proof, at).length)
     )
       return false;
     reconcileOwnerRecord(state, snapshot, at);
@@ -511,7 +511,7 @@ export async function recoverTradingControl(
       !notification(state) &&
       !control.manual &&
       journal.pendingDate === null &&
-      simulateTradingRisk(source.scope, [], journal).stage < 20;
+      simulateTradingRisk(scope, [], journal).stage < 20;
     if (recovered) {
       control.history.push({ action: 'recovery', failures: control.failures, at });
       control.failures = [];
@@ -524,29 +524,37 @@ export async function recoverTradingControl(
   }
 }
 
-function recordAccountFault(directory: string, scope: RiskScope, at: string) {
+function recordAccountFault(directory: string, scope: RiskScope, at: string, day?: RiskDay) {
   const record = openRecord(directory, scope);
   try {
     record.state.mismatch = true;
+    if (
+      day &&
+      !day.review &&
+      day.accountId === scope.accountId &&
+      validTime(at) &&
+      day.date === usDate.format(new Date(at)) &&
+      (!record.state.asOf || !laterThan(record.state.asOf, at))
+    )
+      monitorRisk(scope, record.state, day, undefined, at);
     record.save(at);
   } finally {
     record.close();
   }
 }
 
-export async function readTradingSnapshot(source: TradingControlSource) {
-  const identity = structuredClone(tradingSourceIdentity(source));
-  const original = { ...source, ...identity };
+export async function readTradingSnapshot(source: TradingControlSource, riskDay?: RiskDay) {
+  const { original, current } = captureTradingSource(source);
+  const day = structuredClone(riskDay);
   let snapshot: TradingAccountSnapshot;
   try {
-    snapshot = await source.snapshot();
+    snapshot = await original.snapshot();
   } catch (error) {
-    recordAccountFault(original.directory, original.scope, original.now());
+    recordAccountFault(original.directory, original.scope, original.now(), day);
     await deliverTradingImmediateNotification(original);
     throw error;
   }
-  if (!isDeepStrictEqual(tradingSourceIdentity(source), identity))
-    throw new Error('source_changed');
+  if (!current()) throw new Error('source_changed');
   return snapshot;
 }
 
@@ -555,18 +563,20 @@ export async function monitorTradingControl(
   riskDay?: RiskDay,
   pending?: PendingRiskEvidence,
 ) {
-  const { directory, now, cancel } = source;
-  const scope = structuredClone(source.scope);
-  const input = await readTradingSnapshot(source);
+  const { original, current } = captureTradingSource(source);
+  const { directory, scope, now, cancel } = original;
+  const evidence = structuredClone({ riskDay, pending });
+  const input = await readTradingSnapshot(original, evidence.riskDay);
+  if (!current()) throw new Error('source_changed');
   return cancelStoppedTradingBuys(directory, scope, input, {
     now,
     cancel,
-    riskDay,
-    pending,
-    stopReason: (state) =>
-      state.control.manual
-        ? 'emergency_stop'
-        : lossStop(simulateTradingRisk(scope, [], state.journal).stage),
+    ...evidence,
+    stopReason(state) {
+      if (!current()) return null;
+      if (state.control.manual) return 'emergency_stop';
+      return lossStop(simulateTradingRisk(scope, [], state.journal).stage);
+    },
   });
 }
 
@@ -609,7 +619,13 @@ export async function cancelStoppedTradingBuys(
     const asOf = io.now();
     const equity = reconcileOwnerRecord(state, snapshot, asOf);
     if (io.pending && !io.riskDay) throw new Error('missing_current_day');
-    if (io.riskDay) monitorRisk(scope, state, io.riskDay, equity, asOf, io.pending);
+    if (io.riskDay) {
+      monitorRisk(scope, state, io.riskDay, equity, asOf);
+      if (io.pending) {
+        record.save(asOf);
+        reconcilePendingRisk(scope, state, io.riskDay.date, io.pending);
+      }
+    }
     record.save(asOf);
     if (state.mismatch) return { ...state, immediateNotification: notification(state) };
     for (const attempt of state.attempts) {
@@ -674,7 +690,13 @@ function verifiedRisk(
 ) {
   const prior = state.journal;
   const { risk } = check;
-  if (!risk || risk.day.date !== plan.day.date || risk.journal.pendingDate !== null) return null;
+  if (
+    !risk ||
+    risk.day.date !== plan.day.date ||
+    risk.journal.pendingDate !== null ||
+    prior.pendingDate !== null
+  )
+    return null;
   const previous = prior.entries.at(-1);
   const sameDay = previous?.date === risk.day.date;
   const base = sameDay ? { ...prior, entries: prior.entries.slice(0, -1) } : prior;

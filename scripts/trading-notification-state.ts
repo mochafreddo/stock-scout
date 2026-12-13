@@ -37,7 +37,7 @@ export type TradingNotifications = {
     orderFaults: string[];
     manual: boolean;
     failures: string;
-    risk: { stage: number; unconfirmed: boolean };
+    risk: { stage: number; crossings: number; unconfirmed: boolean };
   };
   immediate?: Immediate;
   immediateHistory?: (Pick<Immediate, 'at' | 'reasons' | 'probe'> & {
@@ -53,7 +53,7 @@ export function newTradingNotifications(): TradingNotifications {
       orderFaults: [],
       manual: false,
       failures: '',
-      risk: { stage: 0, unconfirmed: false },
+      risk: { stage: 0, crossings: 0, unconfirmed: false },
     },
   };
 }
@@ -84,6 +84,7 @@ export function observeTradingNotifications(
       .join(','),
     risk: {
       stage: assessment.stage,
+      crossings: assessment.thresholdEvents.length,
       unconfirmed: state.journal.pendingDate !== null,
     },
   };
@@ -96,6 +97,7 @@ export function observeTradingNotifications(
     reasons.push(current.manual ? 'control_stopped' : 'control_resumed');
   if (
     current.risk.stage !== previous.risk.stage ||
+    current.risk.crossings > (previous.risk.crossings ?? 0) ||
     current.risk.unconfirmed !== previous.risk.unconfirmed
   )
     reasons.push('risk_changed');

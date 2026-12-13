@@ -486,10 +486,7 @@ test('the receiver cannot redirect a message and lack of urgent approval leaves 
   );
 });
 
-test('a pending snapshot cannot move a fault, a notification or a reconciliation to a different account', async (t) => {
-  const { monitorTradingNotifications } = await import(
-    '../scripts/trading-notification-workflow.ts'
-  );
+async function notificationAccounts(t) {
   const first = await setup(t);
   const second = await setup(t);
   const other = {
@@ -506,6 +503,14 @@ test('a pending snapshot cannot move a fault, a notification or a reconciliation
   );
   ownerStore.recordTradingFailure(other, 'control');
   const readOther = () => ownerStore.readTradingOwner(other.directory, other.scope);
+  return { first, second, other, readOther };
+}
+
+test('a pending snapshot cannot move a fault, a notification or a reconciliation to a different account', async (t) => {
+  const { monitorTradingNotifications } = await import(
+    '../scripts/trading-notification-workflow.ts'
+  );
+  const { first, second, other, readOther } = await notificationAccounts(t);
   const before = readOther();
   for (const fail of [true, false]) {
     const pending = Promise.withResolvers();
@@ -536,4 +541,126 @@ test('a pending snapshot cannot move a fault, a notification or a reconciliation
   assert.equal(await monitorTradingNotifications(first.control), null);
   assert.equal(first.state().mismatch, false);
   assert.equal(first.inbox.requests.length, 1);
+});
+
+test('an order pre-flush cannot replace a pre-transfer loss while awaiting delivery', async (t) => {
+  const { runTradingWithNotifications } = await import(
+    '../scripts/trading-notification-workflow.ts'
+  );
+  const { control, owner, plan, inbox, state } = await setup(t);
+  ownerStore.recordTradingFailure(control, 'control');
+  const {
+    snapshot,
+    risk: { day },
+  } = owner.refresh();
+  day.flows = [{ kind: 'cash', beforeKrwE4: 7000000000n, amountKrwE4: 100000000n }];
+  inbox.reply = (_body, res) => {
+    day.flows[0].beforeKrwE4 = 10000000000n;
+    res.writeHead(202).end();
+  };
+  await runTradingWithNotifications(control, plan, snapshot, { ...owner, riskDay: day });
+  assert.equal(simulateTradingRisk(control.scope, [], state().journal).stage, 30);
+  assert.deepEqual(
+    inbox.requests.map((request) => request.path),
+    ['/notifications', '/notifications'],
+  );
+});
+
+for (const mode of [
+  'flush',
+  'recover',
+  'before orders',
+  'during refresh',
+  'callback',
+  'recipient',
+]) {
+  test(`delayed notification workflow cannot switch accounts or callbacks (${mode})`, async (t) => {
+    const { flushTradingNotifications, recoverTradingNotifications, runTradingWithNotifications } =
+      await import('../scripts/trading-notification-workflow.ts');
+    const { first, second, other, readOther } = await notificationAccounts(t);
+    const source = {
+      ...first.control,
+      scope: structuredClone(first.control.scope),
+      notificationChannel: structuredClone(first.control.notificationChannel),
+    };
+    const before = readOther();
+    let reads = 0;
+    const input = source.snapshot();
+    source.snapshot = () => {
+      reads++;
+      throw new Error('unexpected reconciliation');
+    };
+    function switchSource() {
+      if (mode === 'callback') {
+        source.snapshot = () => {
+          reads++;
+          throw new Error('wrong callback');
+        };
+        return;
+      }
+      Object.assign(source.notificationChannel.approval, other.notificationChannel.approval);
+      source.notificationChannel.port = other.notificationChannel.port;
+      source.notificationChannel.recipient = other.notificationChannel.recipient;
+      if (mode === 'recipient') return;
+      source.directory = other.directory;
+      Object.assign(source.scope, other.scope);
+    }
+    if (mode === 'during refresh') {
+      first.owner.refresh = () => {
+        switchSource();
+        throw new Error('refresh failed');
+      };
+    } else {
+      if (mode !== 'before orders') ownerStore.recordTradingNotificationOutage(source);
+      if (mode !== 'recover') ownerStore.recordTradingFailure(source, 'control');
+      first.inbox.reply = (_body, res) => {
+        switchSource();
+        res.writeHead(202).end();
+      };
+    }
+    const run = () => runTradingWithNotifications(source, first.plan, input, first.owner);
+    if (mode === 'recover') assert.equal(await recoverTradingNotifications(source), false);
+    else if (mode === 'before orders') await assert.rejects(run(), /source_changed/);
+    else if (mode === 'during refresh') await run();
+    else assert.equal(await flushTradingNotifications(source), 'accepted');
+    assert.equal(reads, 0);
+    assert.deepEqual(second.inbox.requests, []);
+    assert.deepEqual(readOther(), before);
+    assert.deepEqual(first.state().attempts, []);
+    if (mode === 'during refresh') {
+      assert.equal(first.state().notifications.immediate.status, 'pending');
+      assert.deepEqual(first.inbox.requests, []);
+    } else {
+      assert.equal(first.state().notifications.immediate.status, 'accepted');
+      assert.equal(first.inbox.requests.length, 1);
+      if (mode !== 'before orders')
+        assert.ok(first.state().control.failures.includes('notification'));
+    }
+  });
+}
+
+test('a recovered transfer warning alerts once per new crossing through restart and replay', async (t) => {
+  const { monitorTradingNotifications } = await import(
+    '../scripts/trading-notification-workflow.ts'
+  );
+  const { control, owner, state, inbox } = await setup(t);
+  const day = owner.refresh().risk.day;
+  const restarted = { ...control };
+  const dip = { kind: 'cash', beforeKrwE4: 9000000000n, amountKrwE4: 100000000n };
+  day.flows = [dip];
+  assert.equal(await monitorTradingNotifications(control, day), 'accepted');
+  assert.equal(simulateTradingRisk(control.scope, [], state().journal).stage, 0);
+  assert.deepEqual(state().notifications.immediate.reasons, ['risk_changed']);
+  assert.equal(await monitorTradingNotifications(restarted, structuredClone(day)), null);
+  day.flows.push({ kind: 'securities', beforeKrwE4: 9100000000n, amountKrwE4: -100000000n });
+  assert.equal(await monitorTradingNotifications(restarted, day), 'accepted');
+  assert.equal(await monitorTradingNotifications(control, day), null);
+  assert.equal(simulateTradingRisk(control.scope, [], state().journal).stage, 0);
+  assert.deepEqual(
+    inbox.requests.map(({ body }) => body),
+    [
+      { recipient: 'synthetic-inbox', text: '긴급 확인이 필요합니다.' },
+      { recipient: 'synthetic-inbox', text: '긴급 확인이 필요합니다.' },
+    ],
+  );
 });

@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { usDate } from './toss-sessions.ts';
 import { laterThan, record, validTime } from './toss-values.ts';
-import type { TradingControlSource } from './trading-control.ts';
+import { captureTradingSource, type TradingControlSource } from './trading-control.ts';
 import type { ExecutionPlan, ExecutionResult } from './trading-execution.ts';
 import { approvedTradingNotificationTarget } from './trading-notification.ts';
 import {
@@ -204,15 +204,28 @@ export async function runTradingOrderJob(
     await monitorTradingNotifications(source, riskDay);
     return [{ status: 'held', reason: 'transition' }];
   }
+  const openingRisk = structuredClone(riskDay);
+  const { current, original } = captureTradingSource(source);
+  const { refresh, submit, authorize, supervision } = io;
   let snapshot: Awaited<ReturnType<typeof readTradingSnapshot>>;
   try {
-    snapshot = await readTradingSnapshot(source);
+    snapshot = await readTradingSnapshot(source, openingRisk);
   } catch {
     return [{ status: 'held', reason: 'account_unconfirmed' }];
   }
+  if (
+    !current() ||
+    io.refresh !== refresh ||
+    io.submit !== submit ||
+    io.authorize !== authorize ||
+    io.supervision !== supervision
+  )
+    return [{ status: 'held', reason: 'source_changed' }];
   return runTradingWithNotifications(source, plan, snapshot, {
-    ...io,
-    riskDay,
-    authorize: (attempt) => currentTradingSlot(slot, source.now()) && io.authorize(attempt),
+    refresh,
+    submit,
+    supervision,
+    riskDay: openingRisk,
+    authorize: (attempt) => currentTradingSlot(slot, original.now()) && authorize(attempt),
   });
 }

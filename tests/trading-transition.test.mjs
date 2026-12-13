@@ -547,3 +547,46 @@ test('snapshot and refresh exceptions persist one immediate account alert and ne
     ]);
   }
 });
+
+test('order jobs retain the entry risk evidence through snapshot and notification waits', async (t) => {
+  const { source, plan, owner, report, evidence, state, requests } = await rehearsed(t);
+  const {
+    snapshot,
+    risk: { day },
+  } = owner.refresh();
+  day.flows = [{ kind: 'cash', beforeKrwE4: 7000000000n, amountKrwE4: 100000000n }];
+  const pending = Promise.withResolvers();
+  source.snapshot = () => pending.promise;
+  owner.refresh = () => ({ hold: 'refresh_failed' });
+  const run = runTradingOrderJob(source, report, slot(), evidence, plan, owner, day);
+  day.flows[0].beforeKrwE4 = 10000000000n;
+  pending.resolve(snapshot);
+  await run;
+  assert.equal(simulateTradingRisk(source.scope, [], state().journal).stage, 30);
+  assert.deepEqual(requests, [
+    daily,
+    {
+      path: '/notifications',
+      body: { recipient: 'synthetic-inbox', text: '긴급 확인이 필요합니다.' },
+    },
+  ]);
+});
+
+test('order jobs reject a replaced refresh callback before leaving the snapshot wait', async (t) => {
+  const { source, plan, owner, report, evidence, state, requests } = await rehearsed(t);
+  const snapshot = source.snapshot();
+  const pending = Promise.withResolvers();
+  source.snapshot = () => pending.promise;
+  const run = runTradingOrderJob(source, report, slot(), evidence, plan, owner);
+  let reads = 0;
+  owner.refresh = () => {
+    reads++;
+    throw new Error('swapped refresh');
+  };
+  pending.resolve(snapshot);
+  const result = await run;
+  assert.equal(reads, 0);
+  assert.equal(result[0].status, 'held');
+  assert.deepEqual(state().sessions, []);
+  assert.deepEqual(requests, [daily]);
+});
