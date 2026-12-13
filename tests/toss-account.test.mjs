@@ -95,7 +95,7 @@ test('one account snapshot pins both the account and scopes until the next colle
     f,
     [accounts, { ...holdings(overview), gate: true }, accounts, buying],
     ['account-snapshot'],
-    { TEST_GATE: gate },
+    { TEST_GATE: gate, TEST_REAL_CLOCK: '1' },
   );
   try {
     await waitForFile(gate + '.ready', run);
@@ -111,7 +111,7 @@ test('one account snapshot pins both the account and scopes until the next colle
     financial(first.requests).map((r) => r.account),
     ['741', '741'],
   );
-  const next = await runAccountCli(f, [accounts, buying], ['account-snapshot']);
+  const next = await runCli(f, [accounts, buying], ['account-snapshot'], { TEST_REAL_CLOCK: '1' });
   assert.deepEqual(
     financial(next.requests)
       .slice(2)
