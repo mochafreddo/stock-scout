@@ -1,3 +1,5 @@
+import type { reconcileTradingAccount } from './trading-account.ts';
+
 const modes = { paper: '모의 운용', supervised: '제한적 실전', unattended: '무인 실전' };
 const supervision = {
   connected: '연결됨',
@@ -8,6 +10,7 @@ const supervision = {
 };
 
 export type ConsoleStatus = {
+  account?: ReturnType<typeof reconcileTradingAccount>['summary'];
   mode: keyof typeof modes;
   accountLabel: string;
   strategyVersion: string;
@@ -93,6 +96,71 @@ function escapeText(text: string) {
   return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 }
 
+function accountSection(account: ConsoleStatus['account']) {
+  if (!account) return '';
+  const reasons: Record<string, string> = {
+    live_unverified: '실계좌 검증 전',
+    account_mismatch: '계좌 불일치',
+    time_mismatch: '자료 기준 시점 불일치',
+    missing_cash: '총현금 미확인',
+    missing_exchange: '환율 미확인',
+    missing_usdPower: '달러 매수 가능 금액 미확인',
+    missing_krwPower: '원화 매수 가능 금액 미확인',
+    missing_holdings: '보유 내역 미확인',
+    missing_stocks: '상장 종목 자료 미확인',
+    invalid_lot: '매수 내역 불일치',
+    invalid_approval: '매도 승인 내역 불일치',
+    invalid_order: '주문과 체결 내역 불일치',
+    duplicate_holding: '보유 종목 중복',
+    invalid_holding: '보유 수량 또는 평가액 미확인',
+    invalid_amount: '금액 또는 수량 미확인',
+    invalid_precision: '금액 또는 수량의 소수 자릿수 초과',
+    missing_orders: '일반 주문 미확인',
+    missing_conditions: '조건 주문 미확인',
+    missing_lots: '매수 내역 미확인',
+    missing_approvals: '매도 승인 내역 미확인',
+    missing_buy_hold: '매수 예약 금액 미확인',
+    listing_unknown: '상장 종목 미확인',
+    unresolved_condition: '조건 주문 연결 미확인',
+    reservation_shortfall: '매수 예약에 필요한 현금 부족',
+  };
+  const warning = account.blockedReason
+    ? `<p class="warning">전체 매수 보류 · ${reasons[account.blockedReason] ?? '계좌 자료 미확인'}</p>`
+    : '';
+  const heading = `<section><h2>계좌 대사</h2>${warning}`;
+  if (!('positions' in account)) return `${heading}</section>`;
+  return `${heading}
+    <p class="note">합성 자료 · ${escapeText(account.asOf)}</p>
+    <dl><div class="row"><dt>원화 순자산</dt><dd>${account.equityKrw}원</dd></div>
+    ${account.cash
+      .map(
+        (c) => `<div class="row"><dt>${c.currency} 총현금 / 매수 가능</dt>
+      <dd>${c.total} / ${c.available} (차이 ${c.difference})</dd></div>`,
+      )
+      .join('')}</dl></section>
+    ${account.positions
+      .map(
+        (p) => `<section><h2>${escapeText(p.listingId)}</h2>
+      <dl><div class="row"><dt>보유 / 평가액</dt><dd>${p.quantity}주 / ${p.valueKrw}원</dd></div>
+      <div class="row"><dt>자동매수</dt><dd>${p.automatic}주</dd></div>
+      <div class="row"><dt>기존·수동 / 승인 잔량</dt><dd>${p.manual}주 / ${p.approvedManual}주</dd></div>
+      <div class="row"><dt>귀속 미확인 / 매도 예약</dt><dd>${p.unattributed}주 / ${p.reserved}주</dd></div>
+      <div class="row"><dt>자동매도 가능</dt><dd>${p.sellable}주</dd></div></dl></section>`,
+      )
+      .join('')}
+    <section><h2>주문 잔량</h2>${
+      account.orders.length
+        ? `<ul>${account.orders
+            .map(
+              (o) =>
+                `<li>${escapeText(o.listingId)} · ${o.kind === 'triggered' ? '조건 발동' : o.kind === 'condition' ? '조건 대기' : '일반'} ·
+      ${o.side === 'SELL' ? `매도 ${o.remaining}주` : `매수 ${o.remaining} ${o.currency}`}</li>`,
+            )
+            .join('')}</ul>`
+        : '<p>주문 없음</p>'
+    }</section>`;
+}
+
 export function statusPage(status: ConsoleStatus) {
   const { mode, accountLabel, strategyVersion, strategyApproved, restrictions } = status;
   return page(`<div class="hero"><p>현재 운용 단계</p>
@@ -108,5 +176,5 @@ export function statusPage(status: ConsoleStatus) {
       restrictions.length
         ? `<ul>${restrictions.map((item) => `<li>${escapeText(item)}</li>`).join('')}</ul>`
         : '<p class="note">추가 제한 없음</p>'
-    }</section>`);
+    }</section>${accountSection(status.account)}`);
 }
