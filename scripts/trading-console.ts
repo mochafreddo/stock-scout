@@ -4,6 +4,8 @@ import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage } from 'node:http';
 import { validDate } from './toss-sessions.ts';
 import { reconcileTradingAccount, type TradingAccountSnapshot } from './trading-account.ts';
+import { readTradingAdjudication, submitTradingDecision } from './trading-adjudication.ts';
+import { tradingAdjudicationPage } from './trading-adjudication-page.ts';
 import { type ConsoleStatus, deniedPage, loginPage, statusPage } from './trading-console-page.ts';
 import { readTradingReport, type TradingReportSource } from './trading-report.ts';
 import { readTradingReportConfig } from './trading-report-config.ts';
@@ -29,15 +31,20 @@ function accountStatus(state: TradingConsoleState): ConsoleStatus['account'] {
   return reconcileTradingAccount({ accountId: state.accountId, asOf, snapshot }, [], 0n).summary;
 }
 
-async function authenticate(req: IncomingMessage, expected: Buffer) {
+async function readForm(req: IncomingMessage) {
   if (req.headers['content-type']?.split(';')[0] !== 'application/x-www-form-urlencoded')
-    return false;
+    return null;
+  req.setEncoding('utf8');
   let body = '';
   for await (const chunk of req) {
     body += chunk;
-    if (body.length > 4096) return false;
+    if (body.length > 4096) return null;
   }
-  const password = new URLSearchParams(body).get('password');
+  return new URLSearchParams(body);
+}
+
+async function authenticate(req: IncomingMessage, expected: Buffer) {
+  const password = (await readForm(req))?.get('password') ?? null;
   return password !== null && timingSafeEqual(digest(password), expected);
 }
 
@@ -46,11 +53,13 @@ export async function startTradingConsole({
   approvedAccountId,
   readStatus,
   forwardReport,
+  adjudicationDirectory,
 }: {
   passphrase: string;
   approvedAccountId: string | null;
   readStatus: () => TradingConsoleState | null;
   forwardReport?: TradingReportSource;
+  adjudicationDirectory?: string;
 }) {
   if (passphrase.trim().length < 16 || passphrase.length > 256 || /[\r\n]/.test(passphrase)) {
     throw new Error('접속 암호는 한 줄로 16~256자를 입력하세요.');
@@ -85,18 +94,23 @@ export async function startTradingConsole({
       };
       res
         .writeHead(303, {
-          Location: '/',
+          Location: adjudicationDirectory ? '/adjudication' : '/',
           'Set-Cookie': `${session.cookie}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${lifetime}`,
         })
         .end();
       return;
     }
+    const review =
+      adjudicationDirectory &&
+      req.url === '/adjudication' &&
+      (req.method === 'GET' || req.method === 'POST');
     const logout = req.method === 'POST' && req.url === '/logout';
     const date = req.url?.startsWith('/reports/') ? req.url.slice(9) : undefined;
     const reportRequest =
       forwardReport && (req.url === '/reports' || req.url === '/reports.json' || validDate(date));
     if (
       !logout &&
+      !review &&
       (req.method !== 'GET' || (req.url !== '/' && req.url !== '/status' && !reportRequest))
     ) {
       res.writeHead(404).end();
@@ -109,7 +123,8 @@ export async function startTradingConsole({
       Date.now() >= session.expiresAt ||
       !req.headers.cookie?.split(/; */).includes(session.cookie)
     ) {
-      if (json) res.writeHead(401).end(JSON.stringify({ error: 'unauthenticated' }));
+      if (review && req.method === 'POST') res.writeHead(401).end();
+      else if (json) res.writeHead(401).end(JSON.stringify({ error: 'unauthenticated' }));
       else res.end(loginPage());
       return;
     }
@@ -125,15 +140,55 @@ export async function startTradingConsole({
     }
     if (!json)
       res.setHeader('Refresh', `${Math.ceil((session.expiresAt - Date.now()) / 1000)}; url=/`);
+    let form: URLSearchParams | null = null;
+    if (review && req.method === 'POST') {
+      const current = session;
+      form = await readForm(req).catch(() => null);
+      if (!form || session !== current || Date.now() >= current.expiresAt) {
+        res.writeHead(403).end();
+        return;
+      }
+    }
     let state: TradingConsoleState | null;
     try {
       state = readStatus();
+      if (
+        adjudicationDirectory &&
+        !review &&
+        !reportRequest &&
+        state?.mode === 'paper' &&
+        state.accountId === approvedAccountId
+      ) {
+        const { adopted } = readTradingAdjudication(adjudicationDirectory, state.accountId);
+        state = { ...state, approvedStrategyVersion: adopted };
+      }
     } catch {
       state = null;
     }
     if (!state || !approvedAccountId?.trim() || state.accountId !== approvedAccountId) {
       const error = state ? 'account_not_approved' : 'status_unknown';
       res.writeHead(state ? 403 : 503).end(json ? JSON.stringify({ error }) : deniedPage(error));
+      return;
+    }
+    if (review && adjudicationDirectory) {
+      if (state.mode !== 'paper') {
+        res.writeHead(403).end();
+        return;
+      }
+      try {
+        if (!form)
+          res.end(
+            tradingAdjudicationPage(
+              readTradingAdjudication(adjudicationDirectory, approvedAccountId),
+              state.accountLabel,
+            ),
+          );
+        else if (submitTradingDecision(adjudicationDirectory, approvedAccountId, form))
+          res.writeHead(303, { Location: '/adjudication' }).end();
+        else res.writeHead(409).end('전략과 판정 상태를 다시 확인하세요.');
+      } catch {
+        res.writeHead(503).end('전략 판정 기록을 확인할 수 없습니다.');
+      }
       return;
     }
     if (reportRequest) {
@@ -192,9 +247,15 @@ if (import.meta.main) {
   try {
     if (process.stdin.isTTY)
       throw new Error('합성 검사 전용 접속 암호를 표준 입력으로 전달하세요.');
-    const [option, configuration, ...extra] = process.argv.slice(2);
-    if (option !== undefined && (option !== '--forward' || !configuration || extra.length))
-      throw new Error('사용법: trading-console.ts [--forward 설정파일]');
+    const [option, configuration, review, adjudicationDirectory, ...extra] = process.argv.slice(2);
+    if (
+      (option !== undefined && (option !== '--forward' || !configuration)) ||
+      (review !== undefined &&
+        (review !== '--adjudication' || !adjudicationDirectory || extra.length))
+    )
+      throw new Error(
+        '사용법: trading-console.ts [--forward 설정파일 [--adjudication 판정디렉터리]]',
+      );
     const forward = configuration ? readTradingReportConfig(configuration) : undefined;
     const accountId = forward?.accountId ?? 'synthetic-1';
     const asOf = '2026-11-06T15:00:00Z';
@@ -251,6 +312,7 @@ if (import.meta.main) {
       passphrase: readFileSync(0, 'utf8').replace(/\r?\n$/, ''),
       approvedAccountId: accountId,
       forwardReport: forward?.source,
+      adjudicationDirectory,
       readStatus: () => ({
         accountId,
         account: forward ? undefined : { asOf, snapshot },
