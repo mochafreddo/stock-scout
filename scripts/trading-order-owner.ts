@@ -14,9 +14,20 @@ import {
   type ExecutionResult,
   executeTradingSession,
 } from './trading-execution.ts';
-import { type OwnerBalances, reconcileOwnerRecord } from './trading-order-owner-reconciliation.ts';
+import {
+  type OrderProgress,
+  type OwnerBalances,
+  reconcileOwnerRecord,
+} from './trading-order-owner-reconciliation.ts';
 import { type RiskJournal, type RiskScope, simulateTradingRisk } from './trading-risk.ts';
 
+export type CancellationReason = 'buy_stop' | 'strategy_stop' | 'emergency_stop';
+type Cancellation = {
+  reason: CancellationReason;
+  asOf: string;
+  remainingPrincipal: string;
+  status: 'unknown' | 'accepted' | 'rejected';
+};
 type Receipt = Awaited<ReturnType<ExecutionOwner['submit']>>;
 export type TradingOwnerRecord = {
   journal: RiskJournal;
@@ -24,7 +35,11 @@ export type TradingOwnerRecord = {
   asOf?: string;
   mismatch: boolean;
   sessions: string[];
-  attempts: (ExecutionAttempt & { receipt: Receipt | { status: 'not_sent' } })[];
+  attempts: (ExecutionAttempt & {
+    receipt: Receipt | { status: 'not_sent' };
+    progress?: OrderProgress;
+    cancellation?: Cancellation;
+  })[];
 };
 
 function digest(data: string) {
@@ -125,6 +140,70 @@ export function reconcileTradingOwner(
     reconcileOwnerRecord(record.state, snapshot, now);
     record.save();
     return { ...record.state, immediateNotification: notification(record.state) };
+  } finally {
+    record.close();
+  }
+}
+
+export async function cancelStoppedTradingBuys(
+  directory: string,
+  scope: RiskScope,
+  input: TradingAccountSnapshot,
+  io: {
+    now: () => string;
+    stopReason: (state: TradingOwnerRecord) => CancellationReason | null;
+    cancel: (request: {
+      accountId: string;
+      orderId: string;
+      remainingPrincipal: string;
+    }) => Promise<unknown>;
+  },
+) {
+  const record = openRecord(directory, scope);
+  try {
+    const { state } = record;
+    const snapshot = structuredClone(input);
+    const asOf = io.now();
+    reconcileOwnerRecord(state, snapshot, asOf);
+    record.save();
+    if (state.mismatch) return { ...state, immediateNotification: notification(state) };
+    for (const attempt of state.attempts) {
+      const { receipt, order } = attempt;
+      if (receipt.status !== 'accepted' || order.side !== 'BUY' || attempt.cancellation) continue;
+      const { orderId } = receipt;
+      const row = snapshot.orders.data.find((item) => item.orderId === orderId);
+      if (
+        row?.cancellable !== true ||
+        !['PENDING', 'PARTIAL_FILLED'].includes(row.status) ||
+        row.buyHold?.remainingPrincipal == null
+      )
+        continue;
+      const { remainingPrincipal } = row.buyHold;
+      const reason = io.stopReason(structuredClone(state));
+      if (reason !== 'buy_stop' && reason !== 'strategy_stop' && reason !== 'emergency_stop') break;
+      if (io.now() !== asOf) break;
+      attempt.cancellation = { reason, asOf, remainingPrincipal, status: 'unknown' };
+      record.save();
+      let response: unknown;
+      try {
+        response = await io.cancel({
+          accountId: state.journal.accountId,
+          orderId,
+          remainingPrincipal,
+        });
+      } catch {
+        continue;
+      }
+      if (
+        isRecord(response) &&
+        response.orderId === orderId &&
+        (response.status === 'accepted' || response.status === 'rejected')
+      ) {
+        attempt.cancellation.status = response.status;
+        record.save();
+      }
+    }
+    return { ...state, immediateNotification: notification(state) };
   } finally {
     record.close();
   }

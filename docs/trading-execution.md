@@ -33,4 +33,18 @@ node scripts/test-preflight.ts && node --test tests/trading-order-owner.test.mjs
 - `runTradingOwner(directory, plan, snapshot, io)`는 현재 계좌를 먼저 대조한 뒤 `executeTradingSession`을 호출한다. `io`는 합성 시계, 주문 직전 조회, 동기식 최종 승인과 재시도 없는 루프백 제출을 제공한다. 회차 선점과 전송 시도는 실행 모듈만 기록한다. 조회 중에는 잠금을 놓고, 조회 후 잠금을 다시 얻어 현재 회차·잔액·위험 이력을 확인한다. 계좌별 잠금은 전송 시도를 저장한 뒤 최종 승인과 제출 결과 기록까지 유지한다. 후속 중지·취소 처리도 같은 파일과 잠금을 사용한다. 잠금을 얻지 못한 상태에서 중지를 적용했다고 표시하지 않는다.
 - `reconcileTradingOwner(directory, scope, snapshot, now)`는 주문 없이 대조하고 `readTradingOwner(directory, scope)`는 저장한 상태만 반환한다. 둘 다 내부용이다. `journal`은 입출고와 손실 이력을, `attempts`는 의도·배정·중복 방지 키와 접수 결과를 담는다. 계좌와 상장 종목, 접수번호, 수량·금액, 수수료, 누적 체결, 보유와 매도 권한, 통화별 총현금·가용액을 확인한다. 매수 가능 금액에서 이미 차감된 자체 주문의 예약은 한 번만 반영한다.
 - 전송 전에 저장한 `acceptance_unknown`은 응답을 잃거나 실행기가 종료돼도 남는다. `immediateNotification`이 `broker_confirmation_required`이면 사용자가 증권사 기록에서 접수 여부를 확인해야 한다. 빈 조회, 비슷한 주문, 10분 경과로 예약을 해제하거나 재전송하지 않는다. 전송 직전 거부가 확정되면 `not_sent`로 기록하고 회차를 소진한다.
-- `reconciliation_required`는 계좌 대조가 필요하다는 즉시 알림 사유다. 현재 자동 대조는 체결 전의 정확한 접수 기록까지만 인정한다. 체결·취소나 수동 거래로 잔액이 달라진 경우에는 추가 근거를 대조할 때까지 새 주문을 보류한다. 이 단계에는 사용자 확인 처리, 알림 전송, 실계좌 연결이 없다.
+- `reconciliation_required`는 계좌 대조가 필요하다는 즉시 알림 사유다. 주문으로 설명되지 않는 잔액 변화나 수동 거래가 있으면 마지막 대조 기록과 예약을 보존하고 새 주문을 보류한다. 사용자 확인 처리와 알림 전송, 실계좌 연결은 포함하지 않는다.
+
+## 부분 체결과 중지 시 취소
+
+[합성 검사](../tests/trading-order-cancellation.test.mjs)는 계좌별 실행 모듈과 루프백 서버의 수신 기록을 대조한다. 공개 조회 CLI의 권한은 그대로다.
+
+```sh
+node scripts/test-preflight.ts && node --test tests/trading-order-cancellation.test.mjs
+```
+
+- `cancelStoppedTradingBuys(directory, scope, snapshot, io)`는 일반 주문 시간 밖에서도 실행한다. 계좌 잠금을 얻은 뒤 현재 자료를 대조하고 `io.stopReason`이 저장 상태의 사본에서 매수 중지(`buy_stop`), 전략 중단(`strategy_stop`), 긴급 중지(`emergency_stop`)를 확인할 때만 진행한다. 이 함수는 중지 자체를 설정하거나 해제하지 않는다.
+- 프로그램의 접수번호와 일치하는 `PENDING` 또는 `PARTIAL_FILLED` 매수 중 `cancellable`이 참이고 `buyHold.remainingPrincipal`이 주문액에서 누적 체결액을 뺀 양수와 일치해야 한다. 전송 전에 `attempts[].cancellation`에 중지 사유·시각·잔액과 결과 미확인(`unknown`)을 저장한다. 저장 실패 시 전송하지 않는다. 거절·응답 유실·재시작 뒤에도 다시 취소하지 않는다. 수동 주문, 매도, 접수 여부 미확인 주문은 변경하지 않는다.
+- `reconcileTradingOwner`는 `attempts[].progress`에 누적 수량, 체결액과 비용, 남은 예약을 기록한다. 체결액과 수수료·세금 합계는 센트 단위다. 진행 중인 매수의 `reservedUsdCents`는 잔여 원금과 미지급 비용의 합이다. 매도는 `reservedQuantity`만큼 주식을 계속 예약한다. 합성 계좌는 체결대금과 비용이 달러 총현금과 매수 가능 금액에 함께 반영되며, 매수 체결분은 접수번호를 `lotId`로 쓰는 자동 매입 내역으로 합산한다고 가정한다. 매도 시 처분 수량은 자동 매입분과 승인된 수동 매입분에서만 늘어날 수 있다.
+- 취소 접수·장 마감·종료 목록이나 미체결 목록에서 사라졌다는 사실만으로 예약을 해제하지 않는다. 같은 시점의 합성 미체결 목록과 별도로 `snapshot.orderDetails`에 해당 계좌의 주문별 상세 응답을 넣는다. `FILLED`, `CANCELED`, `REJECTED`와 누적 수량·금액·수수료·세금, 실제 보유량과 현금이 모두 맞아야 종료로 확정한다. 취소 도중 추가 체결이 있으면 직전 대조 이후의 차이만 반영한다. 확정 후에는 해당 상세를 생략할 수 있다. 자동 정정과 잔량 재주문은 없다.
+- 취소 가능 여부와 잔여 원금, 매입 내역과 비용은 합성 입력이다. 실제 공급자 자료에서 이 근거를 확보할 수 있는지는 확인하지 않았다.

@@ -33,12 +33,20 @@ type Side = 'BUY' | 'SELL';
 type BuyHold = { remainingPrincipal?: string; fee: string; deductedFromAvailable: boolean };
 type Order = {
   orderId: string;
+  cancellable?: boolean;
+  orderType?: string;
+  clientOrderId?: string;
   symbol: string;
   currency: Currency;
   side: Side;
   status: string;
   quantity: string;
-  execution: { filledQuantity: string; filledAmount?: string | null };
+  execution: {
+    filledQuantity: string;
+    filledAmount?: string | null;
+    commission?: string | null;
+    tax?: string | null;
+  };
   orderAmount?: string | null;
   buyHold?: BuyHold;
 };
@@ -63,6 +71,7 @@ export type TradingAccountSnapshot = {
   stocks: Observation<Stock[]>;
   holdings: Observation<{ items: Holding[] }[]>;
   orders: Observation<Order[]>;
+  orderDetails?: Observation<Order>[];
   conditions: Observation<Condition[]>;
   lots: Observation<Lot[]>;
   approvals: Observation<Approval[]>;
@@ -83,6 +92,8 @@ function display(value: bigint, scale: number): string {
   const digits = String(value).padStart(scale + 1, '0');
   return `${digits.slice(0, -scale)}.${digits.slice(-scale)}`.replace(/\.?0+$/, '');
 }
+
+export { AccountHold, display as displayAccountUnits, units as accountUnits };
 
 type AccountInput = { accountId: string; asOf: string; snapshot: TradingAccountSnapshot };
 
