@@ -7,13 +7,19 @@ import { reconcileTradingAccount, type TradingAccountSnapshot } from './trading-
 import { readTradingAdjudication, submitTradingDecision } from './trading-adjudication.ts';
 import { tradingAdjudicationPage } from './trading-adjudication-page.ts';
 import { type ConsoleStatus, deniedPage, loginPage, statusPage } from './trading-console-page.ts';
+import { controlStatus, type TradingControlSource } from './trading-control.ts';
+import {
+  monitorTradingControl,
+  readTradingOwner,
+  submitTradingControl,
+} from './trading-order-owner.ts';
 import { readTradingReport, type TradingReportSource } from './trading-report.ts';
 import { readTradingReportConfig } from './trading-report-config.ts';
 import { reportDayPage, reportPage, unavailableReportPage } from './trading-report-page.ts';
 
 export type TradingConsoleState = Omit<
   ConsoleStatus,
-  'strategyApproved' | 'liveOrders' | 'account'
+  'strategyApproved' | 'liveOrders' | 'account' | 'control'
 > & {
   accountId: string;
   account?: { asOf: string; snapshot: TradingAccountSnapshot };
@@ -54,19 +60,21 @@ export async function startTradingConsole({
   readStatus,
   forwardReport,
   adjudicationDirectory,
+  control,
 }: {
   passphrase: string;
   approvedAccountId: string | null;
   readStatus: () => TradingConsoleState | null;
   forwardReport?: TradingReportSource;
   adjudicationDirectory?: string;
+  control?: TradingControlSource;
 }) {
   if (passphrase.trim().length < 16 || passphrase.length > 256 || /[\r\n]/.test(passphrase)) {
     throw new Error('접속 암호는 한 줄로 16~256자를 입력하세요.');
   }
   const expected = digest(passphrase);
   const lifetime = 15 * 60;
-  let session: { cookie: string; expiresAt: number } | undefined;
+  let session: { cookie: string; nonce: string; expiresAt: number } | undefined;
   const server = createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader(
@@ -90,6 +98,7 @@ export async function startTradingConsole({
       }
       session = {
         cookie: `${cookieName}=${randomBytes(32).toString('hex')}`,
+        nonce: randomBytes(24).toString('hex'),
         expiresAt: Date.now() + lifetime * 1000,
       };
       res
@@ -104,11 +113,13 @@ export async function startTradingConsole({
       adjudicationDirectory &&
       req.url === '/adjudication' &&
       (req.method === 'GET' || req.method === 'POST');
+    const action = control && req.url === '/control' && req.method === 'POST';
     const logout = req.method === 'POST' && req.url === '/logout';
     const date = req.url?.startsWith('/reports/') ? req.url.slice(9) : undefined;
     const reportRequest =
       forwardReport && (req.url === '/reports' || req.url === '/reports.json' || validDate(date));
     if (
+      !action &&
       !logout &&
       !review &&
       (req.method !== 'GET' || (req.url !== '/' && req.url !== '/status' && !reportRequest))
@@ -123,7 +134,7 @@ export async function startTradingConsole({
       Date.now() >= session.expiresAt ||
       !req.headers.cookie?.split(/; */).includes(session.cookie)
     ) {
-      if (review && req.method === 'POST') res.writeHead(401).end();
+      if (action || (review && req.method === 'POST')) res.writeHead(401).end();
       else if (json) res.writeHead(401).end(JSON.stringify({ error: 'unauthenticated' }));
       else res.end(loginPage());
       return;
@@ -141,7 +152,7 @@ export async function startTradingConsole({
     if (!json)
       res.setHeader('Refresh', `${Math.ceil((session.expiresAt - Date.now()) / 1000)}; url=/`);
     let form: URLSearchParams | null = null;
-    if (review && req.method === 'POST') {
+    if (action || (review && req.method === 'POST')) {
       const current = session;
       form = await readForm(req).catch(() => null);
       if (!form || session !== current || Date.now() >= current.expiresAt) {
@@ -149,9 +160,8 @@ export async function startTradingConsole({
         return;
       }
     }
-    let state: TradingConsoleState | null;
-    try {
-      state = readStatus();
+    function currentState() {
+      const state = readStatus();
       if (
         adjudicationDirectory &&
         !review &&
@@ -160,8 +170,13 @@ export async function startTradingConsole({
         state.accountId === approvedAccountId
       ) {
         const { adopted } = readTradingAdjudication(adjudicationDirectory, state.accountId);
-        state = { ...state, approvedStrategyVersion: adopted };
+        return { ...state, approvedStrategyVersion: adopted };
       }
+      return state;
+    }
+    let state: TradingConsoleState | null;
+    try {
+      state = currentState();
     } catch {
       state = null;
     }
@@ -214,6 +229,77 @@ export async function startTradingConsole({
       }
       return;
     }
+    let currentControl: ConsoleStatus['control'];
+    if (control) {
+      const { directory, scope } = control;
+      if (
+        state.mode !== 'paper' ||
+        scope.accountId !== approvedAccountId ||
+        scope.strategyVersion !== state.strategyVersion
+      ) {
+        res.writeHead(403).end();
+        return;
+      }
+      try {
+        if (form) {
+          if (
+            form.getAll('nonce').length !== 1 ||
+            form.get('nonce') !== session.nonce ||
+            (form.get('action') !== 'stop' &&
+              state.approvedStrategyVersion !== scope.strategyVersion)
+          ) {
+            res.writeHead(403).end();
+            return;
+          }
+          form.delete('nonce');
+          let snapshot: TradingAccountSnapshot | undefined;
+          if (form.get('action') === 'approve_loss' || form.get('action') === 'approve_reset') {
+            const current = session;
+            snapshot = await control.snapshot();
+            const updated = currentState();
+            if (
+              current !== session ||
+              Date.now() >= current.expiresAt ||
+              updated?.mode !== 'paper' ||
+              updated.accountId !== scope.accountId ||
+              updated.strategyVersion !== scope.strategyVersion ||
+              updated.approvedStrategyVersion !== scope.strategyVersion
+            ) {
+              res.writeHead(403).end();
+              return;
+            }
+          }
+          if (!submitTradingControl(control, form, snapshot)) {
+            res.writeHead(409).end('현재 제한을 다시 확인하세요.');
+            return;
+          }
+          if (form.get('action') === 'stop') {
+            try {
+              await monitorTradingControl(control);
+            } catch {
+              res
+                .writeHead(202)
+                .end(
+                  '긴급 중지를 저장했습니다. 취소와 대조 진행 상황을 다시 확인하세요. <a href="/">운용 현황</a>',
+                );
+              return;
+            }
+          }
+          res.writeHead(303, { Location: '/' }).end();
+          return;
+        }
+        currentControl = controlStatus(scope, readTradingOwner(directory, scope));
+      } catch {
+        res
+          .writeHead(503)
+          .end(
+            json
+              ? JSON.stringify({ error: 'control_unavailable' })
+              : '제어 기록을 확인할 수 없습니다. 중지 적용 여부를 다시 확인하세요.',
+          );
+        return;
+      }
+    }
     let account: ConsoleStatus['account'];
     try {
       account = accountStatus(state);
@@ -222,6 +308,7 @@ export async function startTradingConsole({
     }
     const status: ConsoleStatus = {
       account,
+      control: currentControl,
       mode: state.mode,
       accountLabel: state.accountLabel,
       strategyVersion: state.strategyVersion,
@@ -235,7 +322,7 @@ export async function startTradingConsole({
     res.end(
       json
         ? JSON.stringify(status)
-        : statusPage(status, forwardReport !== undefined && state.mode === 'paper'),
+        : statusPage(status, forwardReport !== undefined && state.mode === 'paper', session.nonce),
     );
   });
   server.listen(0, '127.0.0.1');

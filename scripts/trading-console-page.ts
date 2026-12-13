@@ -1,4 +1,6 @@
-import type { reconcileTradingAccount } from './trading-account.ts';
+import { displayAccountUnits, type reconcileTradingAccount } from './trading-account.ts';
+
+import type { controlStatus } from './trading-control.ts';
 
 const modes = { paper: '모의 운용', supervised: '제한적 실전', unattended: '무인 실전' };
 const supervision = {
@@ -10,6 +12,7 @@ const supervision = {
 };
 
 export type ConsoleStatus = {
+  control?: ReturnType<typeof controlStatus>;
   account?: ReturnType<typeof reconcileTradingAccount>['summary'];
   mode: keyof typeof modes;
   accountLabel: string;
@@ -51,6 +54,8 @@ const styles = `
   input, button, a { font: inherit; min-height: 2.85rem; border-radius: .75rem }
   input, button { display: block; width: 100%; padding: .7rem 1rem }
   input { margin: .5rem 0 1rem; border: 1px solid #93a8b0 }
+  input[type=checkbox] { display: inline-block; width: 1.3rem; vertical-align: middle; margin: 0 .6rem 0 0 }
+  label { display: block }
   button { cursor: pointer; border: 0; font-weight: 650; color: white; background: #00685c }
   button:hover { background: #00544b }
   header button { background: transparent; color: #36565d; padding: .5rem }
@@ -161,10 +166,86 @@ function accountSection(account: ConsoleStatus['account']) {
     }</section>`;
 }
 
-export function statusPage(status: ConsoleStatus, withReports = false) {
-  const { mode, accountLabel, strategyVersion, strategyApproved, restrictions } = status;
+const restrictionsKo: Record<string, string> = {
+  strategy_stop: '전략 중단 · 승인된 위험 축소 매도만 허용',
+  buy_stop: '신규·추가 매수 중지',
+  risk_unconfirmed: '위험 자료 대조 필요',
+  emergency_stop: '긴급 중지 · 모든 새 주문 차단',
+  notification: '긴급 알림 장애 · 승인된 위험 축소 매도만 허용',
+  control: '제어 불능 · 모든 새 주문 차단',
+  supervision: '감독 무효 · 모든 새 주문 차단',
+  records: '필수 기록 불능 · 모든 새 주문 차단',
+  reconciliation_required: '계좌 대조 필요',
+  broker_confirmation_required: '주문 접수 여부 미확인 · 증권사 확인 필요',
+};
+const actions = {
+  stop: '긴급 중지',
+  resume: '해제 승인',
+  failure: '장애 발생',
+  recovery: '복구 확인',
+};
+
+function lossReview(control: NonNullable<ConsoleStatus['control']>, nonce: string) {
+  const { stage, reset, reviews } = control;
+  const won = (value: string) => `${displayAccountUnits(BigInt(value), 4)}원`;
+  return `<section><h2>손실 단계와 재개 승인</h2>
+    <p>${stage ? `${stage}% 단계` : '손실 경고 없음'}</p>
+    ${
+      stage >= 20
+        ? `<form method="post" action="/control">
+    <input type="hidden" name="nonce" value="${nonce}">
+    <input type="hidden" name="revision" value="${control.revision}">
+    ${stage === 20 ? '<label><input type="checkbox" name="causeReviewed" value="yes" required>손실 원인 검토 완료</label><label><input type="checkbox" name="validityReviewed" value="yes" required>전략 유효성 검토 완료</label>' : ''}
+    ${stage === 30 || reset ? '<label><input type="checkbox" name="revalidated" value="yes" required>전략 재검증 완료</label>' : ''}
+    ${
+      reset
+        ? `<p>새 기준점 ${won(reset.basisKrwE4)}</p><p>낙폭과 원화 손실 한도 ${reset.drawdownPercent.map((percent, i) => `${percent}% / ${won(reset.lossKrwE4[i])}`).join(' · ')}</p>
+    <button name="action" value="approve_reset">새 기준점과 두 한도로 재개 승인</button>`
+        : '<button name="action" value="approve_loss">기존 기준으로 재개 승인</button>'
+    }
+    </form>`
+        : ''
+    }
+    <ul>${reviews.map((row) => `<li>${escapeText(row.date)} · ${row.stage}% · ${row.causeReviewed ? '원인 검토 · ' : ''}${row.validityReviewed ? '유효성 검토 · ' : ''}${row.revalidated ? '재검증 · ' : ''}${row.result === 'reset' ? '새 기준 승인' : row.result === 'resumed' ? '재개 승인' : '승인 불가'}</li>`).join('')}</ul>
+    </section>`;
+}
+
+function orderProgress(control: NonNullable<ConsoleStatus['control']>) {
+  const cancellation = {
+    accepted: '취소 접수',
+    rejected: '취소 거절',
+    unknown: '취소 결과 미확인',
+  };
+  return `<section><h2>주문 대조와 취소</h2><p>${escapeText(control.reconciledAt ?? '대조 필요')}</p>
+    <ul>${control.orders
+      .map((row) => {
+        const { progress, cancellation: request } = row;
+        return `<li>${escapeText(row.listingId)} · ${row.side === 'BUY' ? '매수' : '매도'} · ${escapeText(progress?.status ?? row.status)}
+        ${request ? ` · ${cancellation[request.status]}` : ''}
+        ${progress ? `<p>누적 체결 ${progress.filledQuantity}주 · 예약 ${progress.reservedQuantity !== undefined ? `${progress.reservedQuantity}주` : `${progress.reservedUsdCents}센트`}</p>` : ''}</li>`;
+      })
+      .join('')}</ul></section>`;
+}
+
+export function statusPage(status: ConsoleStatus, withReports = false, nonce = '') {
+  const { mode, accountLabel, strategyVersion, strategyApproved } = status;
+  const restrictions = [
+    ...status.restrictions,
+    ...(status.control?.reasons ?? []).map((reason) => restrictionsKo[reason]),
+  ];
   return page(`<div class="hero"><p>현재 운용 단계</p>
     <h1>${modes[mode]}</h1><span class="flag">실주문 꺼짐</span></div>
+    ${
+      status.control
+        ? `<section><form method="post" action="/control">
+    <input type="hidden" name="nonce" value="${nonce}">
+    <input type="hidden" name="revision" value="${status.control.revision}">
+    <button name="action" value="stop" style="background:#a32918">긴급 중지</button>
+    ${status.control.reasons.includes('emergency_stop') ? '<p class="warning">모든 새 주문 중지 중</p><button name="action" value="resume">수동 중지 해제 승인</button>' : ''}
+    </form><details><summary>중지와 복구 이력</summary>
+    <ul>${status.control.history.map((row) => `<li>${escapeText(row.at)} · ${actions[row.action]}${row.failures?.map((reason) => ` · ${restrictionsKo[reason]}`).join('') ?? ''}</li>`).join('')}</ul></details></section>`
+        : ''
+    }
     <section><div class="row"><h2>운용 현황</h2><a href="/">새로고침</a></div>
     <dl>
       <div class="row"><dt>대상 계좌</dt><dd>${escapeText(accountLabel)}</dd></div>
@@ -176,5 +257,5 @@ export function statusPage(status: ConsoleStatus, withReports = false) {
       restrictions.length
         ? `<ul>${restrictions.map((item) => `<li>${escapeText(item)}</li>`).join('')}</ul>`
         : '<p class="note">추가 제한 없음</p>'
-    }</section>${accountSection(status.account)}${withReports ? '<section><a href="/reports">전진 모의 운용 보고서</a></section>' : ''}`);
+    }</section>${status.control ? orderProgress(status.control) + lossReview(status.control, nonce) : ''}${accountSection(status.account)}${withReports ? '<section><a href="/reports">전진 모의 운용 보고서</a></section>' : ''}`);
 }

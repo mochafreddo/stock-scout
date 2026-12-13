@@ -162,6 +162,14 @@ function appendDays(scope: RiskScope, days: readonly RiskDay[], prior?: RiskJour
   return { journal, blockedReason };
 }
 
+export function riskReset(scope: RiskScope, basisKrwE4: string) {
+  return {
+    basisKrwE4,
+    drawdownPercent: [...levels],
+    lossKrwE4: levels.map((level) => String(lossLimitKrwE4(scope.initialKrw, level))),
+  };
+}
+
 function decideReview(
   scope: RiskScope,
   day: Entry,
@@ -184,12 +192,7 @@ function decideReview(
   } else if (stage !== 30 || review.revalidated !== true) return 'denied';
   if (measured < 20) return review.reset ? 'denied' : 'resumed';
   if (!funded || review.revalidated !== true) return 'denied';
-  const expected = {
-    basisKrwE4: day.equityKrwE4,
-    drawdownPercent: levels,
-    lossKrwE4: levels.map((level) => String(lossLimitKrwE4(scope.initialKrw, level))),
-  };
-  return isDeepStrictEqual(review.reset, expected) ? 'reset' : 'denied';
+  return isDeepStrictEqual(review.reset, riskReset(scope, day.equityKrwE4)) ? 'reset' : 'denied';
 }
 
 /**

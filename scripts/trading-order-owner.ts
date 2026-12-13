@@ -1,11 +1,23 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, constants, fsyncSync, lstatSync, openSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { privateStateDirectory } from './candidate-telegram.ts';
-import { record as isRecord, nonblankText } from './toss-values.ts';
+import { record as isRecord, laterThan, nonblankText, validTime } from './toss-values.ts';
 import type { TradingAccountSnapshot } from './trading-account.ts';
+import {
+  applyControl,
+  dispatchStop,
+  lossStop,
+  monitorRisk,
+  recoveryEvidence,
+  type TradingControl,
+  type TradingControlSource,
+  type TradingFailure,
+  type TradingRecovery,
+  verifyControl,
+} from './trading-control.ts';
 import {
   type ExecutionAttempt,
   type ExecutionCheck,
@@ -19,7 +31,12 @@ import {
   type OwnerBalances,
   reconcileOwnerRecord,
 } from './trading-order-owner-reconciliation.ts';
-import { type RiskJournal, type RiskScope, simulateTradingRisk } from './trading-risk.ts';
+import {
+  type RiskDay,
+  type RiskJournal,
+  type RiskScope,
+  simulateTradingRisk,
+} from './trading-risk.ts';
 
 export type CancellationReason = 'buy_stop' | 'strategy_stop' | 'emergency_stop';
 type Cancellation = {
@@ -30,6 +47,7 @@ type Cancellation = {
 };
 type Receipt = Awaited<ReturnType<ExecutionOwner['submit']>>;
 export type TradingOwnerRecord = {
+  control: TradingControl;
   journal: RiskJournal;
   balances?: OwnerBalances;
   asOf?: string;
@@ -66,6 +84,7 @@ function openRecord(directory: string, scope: RiskScope, initial?: RiskJournal) 
         'CREATE TABLE owner(id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL, checksum TEXT NOT NULL)',
       );
       const data = JSON.stringify({
+        control: { revision: randomUUID(), manual: false, failures: [], history: [] },
         journal: initial,
         sessions: [],
         attempts: [],
@@ -83,6 +102,14 @@ function openRecord(directory: string, scope: RiskScope, initial?: RiskJournal) 
     if (typeof row?.data !== 'string' || digest(row.data) !== row.checksum)
       throw new Error('owner_unavailable');
     const state: TradingOwnerRecord = JSON.parse(row.data);
+    if (
+      !state.journal ||
+      !Array.isArray(state.sessions) ||
+      !Array.isArray(state.attempts) ||
+      typeof state.mismatch !== 'boolean'
+    )
+      throw new Error('owner_unavailable');
+    verifyControl(state.control);
     simulateTradingRisk(scope, [], state.journal);
     function verify() {
       const current = lstatSync(path);
@@ -129,6 +156,134 @@ export function readTradingOwner(directory: string, scope: RiskScope) {
   return { ...record.state, immediateNotification: notification(record.state) };
 }
 
+function markFailure(control: TradingControl, reason: TradingFailure, at: string) {
+  if (!validTime(at) || !Object.hasOwn(recoveryEvidence, reason))
+    throw new Error('invalid_failure');
+  if (!control.failures.includes(reason)) control.failures.push(reason);
+  control.history.push({ action: 'failure', failures: [reason], at });
+  control.revision = randomUUID();
+}
+
+export function submitTradingControl(
+  source: TradingControlSource,
+  form: URLSearchParams,
+  snapshot?: TradingAccountSnapshot,
+) {
+  const record = openRecord(source.directory, source.scope);
+  try {
+    const at = source.now();
+    const { state } = record;
+    if (form.get('revision') !== state.control.revision) return false;
+    const action = form.get('action');
+    if (action === 'approve_reset' || action === 'approve_loss') {
+      if (!snapshot) return false;
+      const equity = reconcileOwnerRecord(state, snapshot, at);
+      if (equity === undefined || String(equity) !== state.journal.entries.at(-1)?.equityKrwE4) {
+        state.mismatch = true;
+        record.save();
+        return false;
+      }
+    }
+    const previous = structuredClone({
+      control: state.control,
+      journal: state.journal,
+      mismatch: state.mismatch,
+    });
+    if (!applyControl(source.scope, state, form, at)) return false;
+    try {
+      record.save();
+    } catch (error) {
+      Object.assign(state, previous);
+      markFailure(state.control, 'records', at);
+      record.save();
+      throw error;
+    }
+    return true;
+  } finally {
+    record.close();
+  }
+}
+
+export function expireTradingControlHistory(
+  source: Pick<TradingControlSource, 'directory' | 'scope' | 'now'>,
+  before: string,
+) {
+  const now = source.now();
+  if (!validTime(before) || !validTime(now) || laterThan(before, now))
+    throw new Error('invalid_cutoff');
+  const record = openRecord(source.directory, source.scope);
+  try {
+    const { control } = record.state;
+    control.history = control.history.filter((row) => !laterThan(before, row.at));
+    record.save();
+  } finally {
+    record.close();
+  }
+}
+
+export function recordTradingFailure(
+  source: Pick<TradingControlSource, 'directory' | 'scope' | 'now'>,
+  reason: TradingFailure,
+) {
+  const record = openRecord(source.directory, source.scope);
+  try {
+    const { control } = record.state;
+    markFailure(control, reason, source.now());
+    record.save();
+    return control.revision;
+  } finally {
+    record.close();
+  }
+}
+
+export async function recoverTradingControl(
+  source: TradingControlSource,
+  revision: string,
+  evidence: TradingRecovery,
+) {
+  const snapshot = await source.snapshot();
+  const record = openRecord(source.directory, source.scope);
+  try {
+    const { state } = record;
+    const { control, journal } = state;
+    if (
+      revision !== control.revision ||
+      !control.failures.length ||
+      control.failures.some((reason) => evidence[reason] !== recoveryEvidence[reason])
+    )
+      return false;
+    const at = source.now();
+    reconcileOwnerRecord(state, snapshot, at);
+    const recovered =
+      !notification(state) &&
+      !control.manual &&
+      journal.pendingDate === null &&
+      simulateTradingRisk(source.scope, [], journal).stage < 20;
+    if (recovered) {
+      control.history.push({ action: 'recovery', failures: control.failures, at });
+      control.failures = [];
+      control.revision = randomUUID();
+    }
+    record.save();
+    return recovered;
+  } finally {
+    record.close();
+  }
+}
+
+export async function monitorTradingControl(source: TradingControlSource, riskDay?: RiskDay) {
+  const { directory, scope, snapshot, now, cancel } = source;
+  return cancelStoppedTradingBuys(directory, scope, await snapshot(), {
+    now,
+    cancel,
+    riskDay,
+    stopReason: (state) =>
+      state.control.manual
+        ? 'emergency_stop'
+        : lossStop(simulateTradingRisk(scope, [], state.journal).stage),
+  });
+}
+
 export function reconcileTradingOwner(
   directory: string,
   scope: RiskScope,
@@ -151,6 +306,7 @@ export async function cancelStoppedTradingBuys(
   input: TradingAccountSnapshot,
   io: {
     now: () => string;
+    riskDay?: RiskDay;
     stopReason: (state: TradingOwnerRecord) => CancellationReason | null;
     cancel: (request: {
       accountId: string;
@@ -164,7 +320,8 @@ export async function cancelStoppedTradingBuys(
     const { state } = record;
     const snapshot = structuredClone(input);
     const asOf = io.now();
-    reconcileOwnerRecord(state, snapshot, asOf);
+    const equity = reconcileOwnerRecord(state, snapshot, asOf);
+    if (io.riskDay) monitorRisk(scope, state, io.riskDay, equity, asOf);
     record.save();
     if (state.mismatch) return { ...state, immediateNotification: notification(state) };
     for (const attempt of state.attempts) {
@@ -262,22 +419,26 @@ export async function runTradingOwner(
   try {
     reconcileOwnerRecord(state, snapshot, io.now());
     record.save();
-    const reason = notification(state);
+    const reason = dispatchStop(state.control) ?? notification(state);
     if (reason) return [{ status: 'held', reason }];
     const result = await executeTradingSession(plan, {
       now: io.now,
       authorize(attempt) {
-        if (io.authorize(attempt) !== true) return false;
+        if (io.authorize(attempt) !== true || dispatchStop(state.control)) return false;
         record.verify();
         return true;
       },
       async refresh(listingId) {
+        const revision = state.control.revision;
         record.close();
         const check = await io.refresh(listingId);
         if ('hold' in check) return check;
         try {
           record = openRecord(directory, plan.scope);
           state = record.state;
+          const stop = dispatchStop(state.control);
+          if (stop) return { hold: stop };
+          if (state.control.revision !== revision) return { hold: 'control_changed' };
           if (state.sessions.at(-1) !== sessionKey) return { hold: 'session_claimed' };
           if (check.asOf !== io.now()) return { hold: 'time_unconfirmed' };
           const equity = reconcileOwnerRecord(state, check.snapshot, check.asOf);
@@ -287,8 +448,14 @@ export async function runTradingOwner(
           }
           const journal = verifiedRisk(plan, state.journal, check, equity);
           if (!journal) return { hold: 'risk_unconfirmed' };
+          if (!isDeepStrictEqual(state.journal, journal)) state.control.revision = randomUUID();
           state.journal = journal;
           record.save();
+          if (
+            state.control.failures.includes('notification') &&
+            (check.control === 'open' || check.control === 'buy_stop')
+          )
+            return { ...check, control: 'reduce_only' };
           return check;
         } catch {
           return { hold: 'record_failed' };

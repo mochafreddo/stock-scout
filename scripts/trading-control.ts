@@ -1,0 +1,202 @@
+import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { usDate } from './toss-sessions.ts';
+import { validTime } from './toss-values.ts';
+import type { TradingAccountSnapshot } from './trading-account.ts';
+import type { cancelStoppedTradingBuys, TradingOwnerRecord } from './trading-order-owner.ts';
+import { type RiskDay, type RiskScope, riskReset, simulateTradingRisk } from './trading-risk.ts';
+
+export type TradingControlSource = {
+  directory: string;
+  scope: RiskScope;
+  now: () => string;
+  snapshot: () => TradingAccountSnapshot | Promise<TradingAccountSnapshot>;
+  cancel: Parameters<typeof cancelStoppedTradingBuys>[3]['cancel'];
+};
+
+export const recoveryEvidence = {
+  notification: 'accepted',
+  control: 'verified',
+  records: 'verified',
+  supervision: 'authenticated',
+} as const;
+
+export type TradingFailure = keyof typeof recoveryEvidence;
+export type TradingRecovery = Partial<typeof recoveryEvidence>;
+
+export type TradingControl = {
+  failures: TradingFailure[];
+  revision: string;
+  manual: boolean;
+  history: {
+    action: 'stop' | 'resume' | 'failure' | 'recovery';
+    failures?: TradingFailure[];
+    at: string;
+  }[];
+};
+
+export function verifyControl(control: TradingControl) {
+  if (
+    !control ||
+    typeof control.manual !== 'boolean' ||
+    typeof control.revision !== 'string' ||
+    !/^[-a-f0-9]{36}$/.test(control.revision) ||
+    !Array.isArray(control.failures) ||
+    control.failures.some((f) => !Object.hasOwn(recoveryEvidence, f)) ||
+    !Array.isArray(control.history)
+  )
+    throw new Error('control_unavailable');
+}
+
+export function dispatchStop({ manual, failures }: TradingControl) {
+  if (manual) return 'emergency_stop';
+  return failures.find((reason) => reason !== 'notification');
+}
+
+export function lossStop(stage: number) {
+  if (stage === 30) return 'strategy_stop';
+  if (stage === 20) return 'buy_stop';
+  return null;
+}
+
+export function monitorRisk(
+  scope: RiskScope,
+  state: TradingOwnerRecord,
+  day: RiskDay,
+  equity: bigint | undefined,
+  at: string,
+) {
+  if (day.review || !validTime(at) || day.date !== usDate.format(new Date(at)))
+    throw new Error('invalid_risk_day');
+  const previous = state.journal.entries.at(-1);
+  if (previous?.date === day.date) {
+    const base = { ...state.journal, entries: state.journal.entries.slice(0, -1) };
+    const repeated = simulateTradingRisk(scope, [day], base);
+    if (
+      repeated.blockedReason ||
+      previous.equityKrwE4 !== String(equity) ||
+      !isDeepStrictEqual(repeated.journal.entries.at(-1), { ...previous, review: undefined })
+    )
+      state.mismatch = true;
+    return;
+  }
+  const { journal, blockedReason } = simulateTradingRisk(scope, [day], state.journal);
+  if (
+    blockedReason ||
+    equity === undefined ||
+    journal.entries.at(-1)?.equityKrwE4 !== String(equity)
+  ) {
+    state.journal.pendingDate = day.date;
+  } else {
+    state.journal = journal;
+  }
+  state.control.revision = randomUUID();
+}
+
+export function controlStatus(
+  scope: RiskScope,
+  { control, attempts, mismatch, asOf, journal }: TradingOwnerRecord,
+) {
+  const risk = simulateTradingRisk(scope, [], journal);
+  const stop = lossStop(risk.stage);
+  const last = journal.entries.at(-1);
+  const reasons: string[] = [];
+  if (control.manual) reasons.push('emergency_stop');
+  reasons.push(...control.failures);
+  if (stop) reasons.push(stop);
+  if (journal.pendingDate) reasons.push('risk_unconfirmed');
+  if (mismatch) reasons.push('reconciliation_required');
+  if (attempts.some((a) => a.receipt.status === 'acceptance_unknown'))
+    reasons.push('broker_confirmation_required');
+  return {
+    revision: control.revision,
+    reasons,
+    stage: risk.stage,
+    reset: last && risk.currentStage >= 20 ? riskReset(scope, last.equityKrwE4) : null,
+    reviews: journal.entries.flatMap(({ review }, index) => {
+      if (!review) return [];
+      const { date, stage, causeReviewed, validityReviewed, revalidated, reset, userApproved } =
+        review;
+      return [
+        {
+          date,
+          stage,
+          causeReviewed,
+          validityReviewed,
+          revalidated,
+          reset,
+          userApproved,
+          result: risk.history[index].reviewResult,
+        },
+      ];
+    }),
+    reconciledAt: mismatch ? null : (asOf ?? null),
+    orders: attempts.map(({ listingId, order, receipt, progress, cancellation }) => ({
+      listingId,
+      side: order.side,
+      status: receipt.status,
+      progress,
+      cancellation,
+    })),
+    history: control.history,
+  };
+}
+
+function approveLoss(
+  scope: RiskScope,
+  state: TradingOwnerRecord,
+  form: URLSearchParams,
+  at: string,
+) {
+  const { journal } = state;
+  const last = journal.entries.at(-1);
+  if (
+    !last ||
+    last.review ||
+    journal.pendingDate ||
+    last.date !== usDate.format(new Date(at)) ||
+    state.attempts.some((a) => a.receipt.status === 'acceptance_unknown')
+  )
+    return false;
+  const { stage, currentStage } = simulateTradingRisk(scope, [], journal);
+  if (stage !== 20 && stage !== 30) return false;
+  const reset = currentStage >= 20;
+  if (form.get('action') !== (reset ? 'approve_reset' : 'approve_loss')) return false;
+  const required = [];
+  if (stage === 20) required.push('causeReviewed', 'validityReviewed');
+  if (stage === 30 || reset) required.push('revalidated');
+  if (form.size !== 2 + required.length || required.some((key) => form.get(key) !== 'yes'))
+    return false;
+  last.review = {
+    accountId: scope.accountId,
+    strategyVersion: scope.strategyVersion,
+    date: last.date,
+    stage,
+    userApproved: true,
+    causeReviewed: form.has('causeReviewed'),
+    validityReviewed: form.has('validityReviewed'),
+    revalidated: form.has('revalidated'),
+    ...(reset ? { reset: riskReset(scope, last.equityKrwE4) } : {}),
+  };
+  const result = simulateTradingRisk(scope, [], journal).history.at(-1)?.reviewResult;
+  return result === 'resumed' || result === 'reset';
+}
+
+export function applyControl(
+  scope: RiskScope,
+  state: TradingOwnerRecord,
+  form: URLSearchParams,
+  at: string,
+) {
+  const { control } = state;
+  const action = form.get('action');
+  if (!validTime(at)) return false;
+  if (action === 'stop' || action === 'resume') {
+    if (form.size !== 2 || (action === 'resume' && !control.manual)) return false;
+    control.manual = action === 'stop';
+    if (control.manual) state.mismatch = true;
+    control.history.push({ action, at });
+  } else if (!approveLoss(scope, state, form, at)) return false;
+  control.revision = randomUUID();
+  return true;
+}
