@@ -2,15 +2,27 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage } from 'node:http';
+import { reconcileTradingAccount, type TradingAccountSnapshot } from './trading-account.ts';
 import { type ConsoleStatus, deniedPage, loginPage, statusPage } from './trading-console-page.ts';
 
-export type TradingConsoleState = Omit<ConsoleStatus, 'strategyApproved' | 'liveOrders'> & {
+export type TradingConsoleState = Omit<
+  ConsoleStatus,
+  'strategyApproved' | 'liveOrders' | 'account'
+> & {
   accountId: string;
+  account?: { asOf: string; snapshot: TradingAccountSnapshot };
   approvedStrategyVersion: string | null;
 };
 
 function digest(value: string) {
   return createHash('sha256').update(value).digest();
+}
+
+function accountStatus(state: TradingConsoleState): ConsoleStatus['account'] {
+  if (!state.account) return;
+  if (state.mode !== 'paper') return { blockedReason: 'live_unverified' };
+  const { asOf, snapshot } = state.account;
+  return reconcileTradingAccount({ accountId: state.accountId, asOf, snapshot }, [], 0n).summary;
 }
 
 async function authenticate(req: IncomingMessage, expected: Buffer) {
@@ -112,7 +124,14 @@ export async function startTradingConsole({
       res.writeHead(state ? 403 : 503).end(json ? JSON.stringify({ error }) : deniedPage(error));
       return;
     }
+    let account: ConsoleStatus['account'];
+    try {
+      account = accountStatus(state);
+    } catch {
+      account = { blockedReason: 'invalid_snapshot' };
+    }
     const status: ConsoleStatus = {
+      account,
       mode: state.mode,
       accountLabel: state.accountLabel,
       strategyVersion: state.strategyVersion,
@@ -134,11 +153,63 @@ if (import.meta.main) {
   try {
     if (process.stdin.isTTY)
       throw new Error('합성 검사 전용 접속 암호를 표준 입력으로 전달하세요.');
+    const accountId = 'synthetic-1';
+    const asOf = '2026-11-06T15:00:00Z';
+    const observation = { accountId, asOf, status: 'success' } as const;
+    const listingId = 'NASDAQ:DEMO';
+    const snapshot: TradingAccountSnapshot = {
+      source: 'synthetic',
+      cash: { ...observation, data: { KRW: '200000', USD: '500' } },
+      krwPower: { ...observation, data: [{ currency: 'KRW', cashBuyingPower: '200000' }] },
+      usdPower: { ...observation, data: [{ currency: 'USD', cashBuyingPower: '400' }] },
+      exchange: { ...observation, data: '1300' },
+      stocks: { ...observation, data: [{ market: 'NASDAQ', symbol: 'DEMO' }] },
+      holdings: {
+        ...observation,
+        data: [
+          {
+            items: [
+              {
+                symbol: 'DEMO',
+                currency: 'USD',
+                marketCountry: 'US',
+                quantity: '5',
+                marketValue: { amount: '100' },
+              },
+            ],
+          },
+        ],
+      },
+      lots: {
+        ...observation,
+        data: [
+          { lotId: 'a', listingId, origin: 'automatic', quantity: '2', disposed: '0' },
+          { lotId: 'b', listingId, origin: 'manual', quantity: '3', disposed: '0' },
+        ],
+      },
+      approvals: { ...observation, data: [{ lotId: 'b', listingId, quantity: '1' }] },
+      orders: {
+        ...observation,
+        data: [
+          {
+            orderId: 'sell',
+            symbol: 'DEMO',
+            currency: 'USD',
+            side: 'SELL',
+            status: 'PENDING',
+            quantity: '0.5',
+            execution: { filledQuantity: '0' },
+          },
+        ],
+      },
+      conditions: { ...observation, data: [] },
+    };
     const server = await startTradingConsole({
       passphrase: readFileSync(0, 'utf8').replace(/\r?\n$/, ''),
-      approvedAccountId: 'synthetic-1',
+      approvedAccountId: accountId,
       readStatus: () => ({
-        accountId: 'synthetic-1',
+        accountId,
+        account: { asOf, snapshot },
         accountLabel: '합성 계좌 A',
         mode: 'paper',
         strategyVersion: '눌림목 스윙 v1.0',
