@@ -116,7 +116,8 @@ function open(directory: string, create: boolean) {
   }
   const db = new DatabaseSync(path, { timeout: 2500 });
   try {
-    db.exec('PRAGMA locking_mode=EXCLUSIVE; PRAGMA synchronous=EXTRA; BEGIN EXCLUSIVE;');
+    // Exclusive mode would retain the shared lock taken by synchronous before BEGIN.
+    db.exec('PRAGMA synchronous=EXTRA; BEGIN EXCLUSIVE; PRAGMA locking_mode=EXCLUSIVE;');
     return db;
   } catch (error) {
     db.close();

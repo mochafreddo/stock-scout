@@ -11,6 +11,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { candleQuery } from '../scripts/toss-candles.ts';
@@ -374,19 +375,21 @@ test('unsafe permissions, lost writes, damaged records and missing storage canno
 test('simultaneous processes commit one fill and send no requests', async (t) => {
   const directory = start(t);
   const input = JSON.stringify([directory, plan, day(0, [100])]);
-  const script = `
- import {readFileSync} from 'node:fs';
- import {runTradingForwardDay} from './scripts/trading-forward.ts';
- globalThis.fetch=()=>{process.exit(2)};
- try {runTradingForwardDay(...JSON.parse(readFileSync(0,'utf8')));}
- catch(error){if(error.errcode===5||error.message==='Unexpected forward date')process.exit(1);throw error;}
- `;
+  const gates = { begin: [], close: [] };
   const attempts = Array.from(
     { length: 2 },
     () =>
       new Promise((resolve, reject) => {
-        const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
-          stdio: ['pipe', 'ignore', 'pipe'],
+        const child = spawn(process.execPath, ['tests/trading-forward-child.mjs'], {
+          stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
+          timeout: 15000,
+        });
+        createInterface({ input: child.stdout }).on('line', (stage) => {
+          const gate = gates[stage];
+          gate.push(child.stdio[3]);
+          if (gate.length === 2) {
+            for (const pipe of gate) pipe.write('x');
+          }
         });
         let error = '';
         child.stderr.on('data', (chunk) => {
@@ -398,8 +401,12 @@ test('simultaneous processes commit one fill and send no requests', async (t) =>
       }),
   );
   assert.deepEqual((await Promise.all(attempts)).sort(), [0, 1]);
+  assert.equal(gates.begin.length, 2);
+  assert.equal(gates.close.length, 2);
   const saved = readTradingForward(directory);
   assert.equal(saved.days.length, 1);
+  assert.equal(saved.days[0].orders.length, 1);
+  assert.equal(saved.days[0].orders[0].status, 'filled');
   assert.equal(saved.days[0].cashUsdCents, '83992');
   assert.equal(saved.journal.entries.length, 1);
 });
