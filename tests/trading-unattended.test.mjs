@@ -358,3 +358,39 @@ test('a passed and adopted strategy can operate after its final validation decis
     await response.body.cancel();
   }
 });
+
+test('verified exclusions allow a normal no-signal session only with a real decision', async (t) => {
+  const app = await rehearsal(t);
+  for (const [index, kind] of ['REIT', 'ETF', 'unknown', 'only', 'empty'].entries()) {
+    const { plan, owner } = app.day(index);
+    const { data } = plan.day.listing.markets[0];
+    const [first, second] = data;
+    if (kind === 'empty') data.length = 0;
+    else if (kind === 'only') first.securityType = second.securityType = 'REIT';
+    else second.securityType = kind === 'unknown' ? 'ETF' : kind;
+    if (kind === 'ETF')
+      plan.day.etfEvidence = [
+        {
+          symbol: 'E',
+          market: 'NYSE',
+          isinCode: second.isinCode,
+          leveraged: true,
+          inverse: false,
+          source: 'synthetic',
+          validFrom: dates[0],
+          validThrough: dates[20],
+          observedAt: plan.asOf,
+        },
+      ];
+    const response = await app.send('/supervision', 'start');
+    try {
+      const results = await app.server.runSupervisedOrders(plan, owner, owner.refresh().risk.day);
+      if (kind === 'unknown') assert.equal(results[0].reason, 'ETF_ELIGIBILITY_UNCONFIRMED');
+      else assert.deepEqual(results, []);
+    } finally {
+      await response.body.cancel();
+    }
+  }
+  assert.deepEqual((await app.status()).unattended.dates, dates.slice(0, 2));
+  assert.deepEqual(app.orders, []);
+});

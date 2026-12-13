@@ -1,5 +1,9 @@
 import { isDeepStrictEqual } from 'node:util';
-import type { TradingControlSource } from './trading-control.ts';
+import {
+  type PendingRiskEvidence,
+  type TradingControlSource,
+  tradingSourceIdentity,
+} from './trading-control.ts';
 import type { TradingNotificationDelivery } from './trading-notification.ts';
 import {
   deliverTradingImmediateNotification,
@@ -20,12 +24,18 @@ export async function flushTradingNotifications(source: TradingControlSource) {
   return delivery?.status ?? null;
 }
 
-export async function monitorTradingNotifications(source: TradingControlSource, riskDay?: RiskDay) {
+export async function monitorTradingNotifications(
+  source: TradingControlSource,
+  riskDay?: RiskDay,
+  pending?: PendingRiskEvidence,
+) {
+  const identity = structuredClone(tradingSourceIdentity(source));
   let status: TradingNotificationDelivery | null = null;
   try {
-    await monitorTradingControl(source, riskDay);
+    await monitorTradingControl(source, riskDay, pending);
   } finally {
-    status = await flushTradingNotifications(source);
+    if (isDeepStrictEqual(tradingSourceIdentity(source), identity))
+      status = await flushTradingNotifications(source);
   }
   return status;
 }

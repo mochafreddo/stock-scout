@@ -489,25 +489,39 @@ function comparison(scope, version) {
 
 test('quarter comparisons reject incomplete or ambiguous evidence, mismatched cutoffs and future costs', (t) => {
   const { directory, plan, config, scope } = start(t);
+  const other = start(t, strategies[0]);
   runTradingForwardDay(directory, plan, day(dates[0]));
-  const good = comparison(scope, strategies[0].version);
+  runTradingForwardDay(other.directory, other.plan, day(dates[0]));
+  const { strategyVersion } = other.scope;
+  const good = comparison(scope, strategyVersion);
+  const asOf = '2025-09-26T15:00:00Z';
+  const alternatives = [{ directory: other.directory, strategyVersion }];
   const read = (...comparisons) =>
-    readTradingReport({ ...config, comparisons }, scope, '2025-09-26T15:00:00Z').quarters[0];
+    readTradingReport({ ...config, alternatives, comparisons }, scope, asOf).quarters[0];
+  const current = read({ ...good, observedAt: asOf });
+  const cost = { strategyVersion, usdCents: '500', netDifferenceBps: -50 };
+  assert.equal(current.alternatives[0].status, 'compared');
+  assert.deepEqual(current.switchCosts, [cost]);
+  assert.deepEqual(current.alternatives[0].switchCost, cost);
   for (const change of [
+    { observedAt: '2025-09-26T15:00:00.001Z' },
+    { observedAt: '2025-09-26T16:00:00Z' },
     { currency: 'KRW' },
     { basis: 'gross' },
     { times: [day(dates[1]).observedAt] },
     { accountId: 'other' },
     { strategyVersion: 'other' },
     { openingAt: good.observedAt },
-    { observedAt: '2025-09-26T16:00:00Z' },
   ]) {
     const quarter = read({ ...good, ...change });
-    assert.equal(quarter.benchmark, 'unknown');
     assert.equal(quarter.switchCosts, 'unknown');
+    assert.equal(quarter.alternatives[0].status, 'compared');
+    assert.equal(quarter.alternatives[0].switchCost, null);
+    assert.equal(quarter.benchmark, 'unknown');
   }
   assert.equal(read(good, good).benchmark, 'unknown');
-  const partial = read({ ...good, nasdaq100: { ...good.nasdaq100, values: ['10000'] } });
+  const comparisons = [{ ...good, nasdaq100: { ...good.nasdaq100, values: ['10000'] } }];
+  const partial = readTradingReport({ ...config, comparisons }, scope, asOf).quarters[0];
   assert.equal(partial.benchmark.nasdaq100, 'unknown');
   assert.equal(partial.benchmark.sp500.returnBps, 250);
   assert.equal(partial.switchCosts, 'unknown');

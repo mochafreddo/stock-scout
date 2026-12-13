@@ -13,11 +13,13 @@ import {
   dispatchStop,
   lossStop,
   monitorRisk,
+  type PendingRiskEvidence,
   recoveryEvidence,
   type TradingControl,
   type TradingControlSource,
   type TradingFailure,
   type TradingRecovery,
+  tradingSourceIdentity,
   verifyControl,
 } from './trading-control.ts';
 import {
@@ -467,22 +469,17 @@ export async function recoverTradingControl(
   evidence: TradingRecovery,
   proof?: TransitionRecoveryProof,
 ) {
-  const { directory, scope, notificationChannel } = structuredClone({
-    directory: source.directory,
-    scope: source.scope,
-    notificationChannel: source.notificationChannel,
-  });
+  const identity = structuredClone(tradingSourceIdentity(source));
+  const { directory, scope } = identity;
   const original = structuredClone(proof);
   if (
     (!proof?.facts || !proof.reportSource || !proof.approval) &&
     readTradingOwner(directory, scope).control.failures.includes('transition')
   )
     return false;
-  const snapshot = await readTradingSnapshot({ ...source, directory, scope, notificationChannel });
+  const snapshot = await readTradingSnapshot({ ...source, ...identity });
   if (
-    source.directory !== directory ||
-    !isDeepStrictEqual(source.scope, scope) ||
-    !isDeepStrictEqual(source.notificationChannel, notificationChannel) ||
+    !isDeepStrictEqual(tradingSourceIdentity(source), identity) ||
     !isDeepStrictEqual(proof, original)
   )
     return false;
@@ -538,22 +535,34 @@ function recordAccountFault(directory: string, scope: RiskScope, at: string) {
 }
 
 export async function readTradingSnapshot(source: TradingControlSource) {
+  const identity = structuredClone(tradingSourceIdentity(source));
+  const original = { ...source, ...identity };
+  let snapshot: TradingAccountSnapshot;
   try {
-    return await source.snapshot();
+    snapshot = await source.snapshot();
   } catch (error) {
-    recordAccountFault(source.directory, source.scope, source.now());
-    await deliverTradingImmediateNotification(source);
+    recordAccountFault(original.directory, original.scope, original.now());
+    await deliverTradingImmediateNotification(original);
     throw error;
   }
+  if (!isDeepStrictEqual(tradingSourceIdentity(source), identity))
+    throw new Error('source_changed');
+  return snapshot;
 }
 
-export async function monitorTradingControl(source: TradingControlSource, riskDay?: RiskDay) {
-  const { directory, scope, now, cancel } = source;
+export async function monitorTradingControl(
+  source: TradingControlSource,
+  riskDay?: RiskDay,
+  pending?: PendingRiskEvidence,
+) {
+  const { directory, now, cancel } = source;
+  const scope = structuredClone(source.scope);
   const input = await readTradingSnapshot(source);
   return cancelStoppedTradingBuys(directory, scope, input, {
     now,
     cancel,
     riskDay,
+    pending,
     stopReason: (state) =>
       state.control.manual
         ? 'emergency_stop'
@@ -584,6 +593,7 @@ export async function cancelStoppedTradingBuys(
   io: {
     now: () => string;
     riskDay?: RiskDay;
+    pending?: PendingRiskEvidence;
     stopReason: (state: TradingOwnerRecord) => CancellationReason | null;
     cancel: (request: {
       accountId: string;
@@ -598,7 +608,8 @@ export async function cancelStoppedTradingBuys(
     const snapshot = structuredClone(input);
     const asOf = io.now();
     const equity = reconcileOwnerRecord(state, snapshot, asOf);
-    if (io.riskDay) monitorRisk(scope, state, io.riskDay, equity, asOf);
+    if (io.pending && !io.riskDay) throw new Error('missing_current_day');
+    if (io.riskDay) monitorRisk(scope, state, io.riskDay, equity, asOf, io.pending);
     record.save(asOf);
     if (state.mismatch) return { ...state, immediateNotification: notification(state) };
     for (const attempt of state.attempts) {
@@ -715,6 +726,8 @@ export async function runTradingOwner(
     record.save(at);
     const reason = dispatchStop(state.control) ?? notification(state);
     if (reason) return [{ status: 'held', reason }];
+    if (state.journal.pendingDate && state.journal.pendingDate < plan.day.date)
+      return [{ status: 'held', reason: 'risk_unconfirmed' }];
     function supervisionBlock() {
       const hold = supervisionHold(io.supervision, state, plan.scope, pending);
       if (hold === 'transition') {

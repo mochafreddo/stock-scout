@@ -181,7 +181,7 @@ function features(strategy: TradingStrategy, listing: Listing) {
 
 type Decision = {
   listingId: string;
-  signal: 'entry' | 'exit' | 'none' | 'unavailable';
+  signal: 'entry' | 'exit' | 'none' | 'excluded' | 'unavailable';
   reason: string;
   signalDate?: string;
   referenceClose?: string;
@@ -303,11 +303,16 @@ function prepare(strategy: TradingStrategy, frame: TradingReplayFrame) {
   for (const listing of frame.listings) {
     const issue = invalid ? 'FRAME_UNCONFIRMED' : historyIssue(frame, listing);
     if (issue) {
-      if (!['INELIGIBLE_TYPE', 'INELIGIBLE_ETF'].includes(issue)) {
+      const excluded = issue === 'INELIGIBLE_TYPE' || issue === 'INELIGIBLE_ETF';
+      if (!excluded) {
         missingPeers++;
         reasons.add(issue);
       }
-      decisions.push({ listingId: listingIdOf(listing), signal: 'unavailable', reason: issue });
+      decisions.push({
+        listingId: listingIdOf(listing),
+        signal: excluded ? 'excluded' : 'unavailable',
+        reason: issue,
+      });
       continue;
     }
     const row = features(strategy, listing);

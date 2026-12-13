@@ -485,3 +485,55 @@ test('the receiver cannot redirect a message and lack of urgent approval leaves 
     ['/notifications'],
   );
 });
+
+test('a pending snapshot cannot move a fault, a notification or a reconciliation to a different account', async (t) => {
+  const { monitorTradingNotifications } = await import(
+    '../scripts/trading-notification-workflow.ts'
+  );
+  const first = await setup(t);
+  const second = await setup(t);
+  const other = {
+    ...second.control,
+    scope: { ...second.control.scope, accountId: 'synthetic-second' },
+  };
+  other.notificationChannel.recipient = other.notificationChannel.approval.recipient =
+    'synthetic-second';
+  ownerStore.initializeTradingOwner(
+    other.directory,
+    other.scope,
+    simulateTradingRisk(other.scope, []).journal,
+    { notifications: true },
+  );
+  ownerStore.recordTradingFailure(other, 'control');
+  const readOther = () => ownerStore.readTradingOwner(other.directory, other.scope);
+  const before = readOther();
+  for (const fail of [true, false]) {
+    const pending = Promise.withResolvers();
+    const source = {
+      ...first.control,
+      scope: structuredClone(first.control.scope),
+      notificationChannel: structuredClone(first.control.notificationChannel),
+      snapshot: () => pending.promise,
+    };
+    const run = monitorTradingNotifications(source);
+    source.directory = other.directory;
+    Object.assign(source.scope, other.scope);
+    Object.assign(source.notificationChannel.approval, other.notificationChannel.approval);
+    source.notificationChannel.port = other.notificationChannel.port;
+    source.notificationChannel.recipient = other.notificationChannel.recipient;
+    if (fail) pending.reject(new Error('read failed'));
+    else pending.resolve(first.control.snapshot());
+    await assert.rejects(run, fail ? /read failed/ : /source_changed/);
+    assert.equal(first.state().mismatch, true);
+    assert.deepEqual(first.state().notifications.immediate.reasons, ['account_fault']);
+    assert.deepEqual(
+      first.inbox.requests.map((r) => r.body),
+      [{ recipient: 'synthetic-inbox', text: '긴급 확인이 필요합니다.' }],
+    );
+    assert.deepEqual(second.inbox.requests, []);
+    assert.deepEqual(readOther(), before);
+  }
+  assert.equal(await monitorTradingNotifications(first.control), null);
+  assert.equal(first.state().mismatch, false);
+  assert.equal(first.inbox.requests.length, 1);
+});

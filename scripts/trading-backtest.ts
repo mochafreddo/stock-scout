@@ -102,7 +102,9 @@ function prepare({ strategy, days, benchmark, costs, initialUsdCents }: TradingB
       throw new RangeError('Unconfirmed corporate actions or prices');
     const result = evaluateTradingStrategy(strategy, frame);
     const unavailable = new Set(
-      result.decisions.filter((d) => d.signal === 'unavailable').map((d) => d.listingId),
+      result.decisions
+        .filter((d) => d.signal === 'excluded' || d.signal === 'unavailable')
+        .map((d) => d.listingId),
     );
     const prices = new Map<
       string,

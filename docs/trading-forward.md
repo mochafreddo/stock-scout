@@ -25,7 +25,7 @@ node --test --test-name-pattern='daily synthetic example|partial exits' tests/tr
 `readTradingForward(directory)`에서 계획과 일별 결과 `days`, [위험 기록](../scripts/trading-risk.ts) `journal`, 관측일 `observedDates`, 완결 거래 `completedTrades`를 확인하세요. 일별 결과에는 판단 근거, 배정 제외 사유, 주문별 예정 금액 또는 예정 수량과 실제 모의 체결분, 수수료, 보유 수량과 현금, 위험 단계와 제한이 있습니다.
 
 - `no_signal`은 정상 무신호, `held`는 신호가 있어도 주문 조건이나 배정을 충족하지 못한 경우입니다. `risk_restricted`는 위험 제한으로 주문하지 못한 경우입니다. `unfilled`는 전부 미체결, `traded`는 한 건 이상 체결된 경우입니다. 각 주문의 `status`에서 부분 체결 `partial`을 구분하세요.
-- `missing_data`, `missed`, `paused`, `interrupted`는 관측일에서 제외합니다. 개장 15분 전에는 실행하지 마세요. 개장 20분부터는 놓친 회차입니다. 자료가 불완전하거나 탐색용이면 해당 회차 전체를 보류합니다. 독립 검증에 필요한 전체 종목군이나 순위를 확정할 수 없기 때문입니다.
+- `missing_data`, `missed`, `paused`, `interrupted`는 관측일에서 제외합니다. 개장 15분 전에는 실행하지 마세요. 개장 20분부터는 놓친 회차입니다. 자료가 불완전하거나 탐색용이면 해당 회차 전체를 보류합니다. 독립 검증에 필요한 전체 종목군이나 순위를 확정할 수 없기 때문입니다. 보유 ETF가 부적격으로 바뀌어 주문 시점 가격이 없으면 보유량을 유지합니다. 유효한 `marksUsd`가 있으면 계좌 평가에만 사용하고 회차는 `missing_data`로 기록합니다. 평가 가격도 없으면 `account_missing`입니다.
 - `account_missing`이면 다음 날짜로 넘어갈 수 없습니다. 같은 날짜에 올바른 평가 자료와 보완 시각, `frame: null`을 전달하세요. 위험 기록만 보완하고 `reconciled`로 표시합니다. 주문이나 관측일을 추가하지 않습니다.
 - 성과 판정에는 검토 이전의 `risk.measuredStage`와 `risk.lossKrwE4`를 사용하세요. 계좌 평가가 빠지면 두 값은 `null`입니다. 기준점 재설정으로 현재 제한 단계 `risk.stage`가 낮아져도 이미 관측한 손실 단계는 유지합니다.
 - 한 종목을 처음 매수한 때부터 전량 매도한 때까지 한 건으로 셉니다. 현금만으로 시작하고 양 끝이 모두 이 실행에서 관측된 거래만 남깁니다. 여러 실행의 중복 날짜·거래를 합산하지 마세요. `actualAcceptance`는 항상 `false`입니다. 관측일 사이의 달력 기간이나 합성 거래 수로 실제 기간·표본 요건을 충족할 수 없습니다.

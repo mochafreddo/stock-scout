@@ -307,6 +307,10 @@ test('volatility needs sixty valid daily returns and a validated cap and only wa
       i % 2 === 0 ? 1010n : 1000n,
     ),
   );
+  sessions[0].flows = [
+    { kind: 'cash', beforeKrwE4: 10000000n, amountKrwE4: 1000000n },
+    { kind: 'securities', beforeKrwE4: 11000000n, amountKrwE4: -1000000n },
+  ];
   const capped = { ...scope, annualVolatilityLimit: 0.15 };
   assert.equal(simulateTradingRisk(capped, sessions.slice(0, 59)).volatilityWarning, null);
   assert.equal(simulateTradingRisk(scope, sessions).volatilityWarning, null);
@@ -369,4 +373,59 @@ test('one ten-thousandth of a won above a boundary does not round into a buy sto
     ]);
     assert.equal(result.stage, expected);
   }
+});
+
+test('pre-transfer valuations set both peaks and latch stops before rebounds and reviews', () => {
+  for (const [kind, before, stage] of [
+    ['cash', 700n, 30],
+    ['securities', 800n, 20],
+    ['cash', 900n, 0],
+  ]) {
+    const result = simulateTradingRisk(scope, [
+      day('2026-01-02', 1100n, {
+        flows: [{ kind, beforeKrwE4: before * 10000n, amountKrwE4: 1000000n }],
+      }),
+    ]);
+    assert.equal(result.stage, stage);
+    assert.equal(result.currentStage, 0);
+    assert.equal(result.pnlKrwE4, 0n);
+    const journal = JSON.parse(JSON.stringify(result.journal));
+    assert.equal(simulateTradingRisk(scope, [], journal).stage, stage);
+    if (stage) {
+      const resumed = simulateTradingRisk(
+        scope,
+        [day('2026-01-05', 1100n, { review: approval(stage) })],
+        journal,
+      );
+      assert.equal(resumed.history.at(-1).reviewResult, 'resumed');
+      assert.equal(resumed.stage, 0);
+    }
+  }
+  const peak = simulateTradingRisk(scope, [
+    day('2026-01-05', 1200n, {
+      flows: [
+        { kind: 'securities', beforeKrwE4: 12000000n, amountKrwE4: -7000000n },
+        { kind: 'cash', beforeKrwE4: 3500000n, amountKrwE4: 7000000n },
+      ],
+      review: approval(20),
+    }),
+  ]);
+  assert.equal(peak.stage, 30);
+  assert.equal(peak.history.at(-1).reviewResult, 'denied');
+  assert.equal(peak.pnlKrwE4, 2000000n);
+  assert.deepEqual(peak.lifetime.drawdown, { numerator: 1n, denominator: 5n });
+  assert.equal(peak.lifetime.lossKrwE4, 0n);
+  assert.equal(peak.lifetime.unrecoveredSince, '2026-01-05');
+});
+
+test('a pre-deposit profit peak binds the fixed KRW limit even when drawdown only warns', () => {
+  const result = simulateTradingRisk(scope, [
+    day('2026-01-02', 1800n, {
+      flows: [{ kind: 'cash', beforeKrwE4: 12000000n, amountKrwE4: 8000000n }],
+    }),
+  ]);
+  assert.equal(result.stage, 20);
+  assert.equal(result.lossKrwE4, 2000000n);
+  assert.deepEqual(result.drawdown, { numerator: 1n, denominator: 10n });
+  assert.equal(result.lifetime.lossKrwE4, 2000000n);
 });

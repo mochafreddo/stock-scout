@@ -232,6 +232,18 @@ export function simulateTradingRisk(
       wealthIndex = ratio(wealthIndex.numerator * value, wealthIndex.denominator * previous);
       pnlKrwE4 += value - previous;
       previous = value;
+      lifetime = losses(lifetimePeak, wealthIndex, pnlKrwE4, day.date);
+      active = losses(riskPeak, wealthIndex, pnlKrwE4, day.date);
+      const { lossKrwE4, drawdown } = active;
+      currentStage = 0;
+      for (const level of levels) {
+        if (
+          lossKrwE4 >= lossLimitKrwE4(scope.initialKrw, level) ||
+          drawdown.numerator * 100n >= drawdown.denominator * BigInt(level)
+        )
+          currentStage = level;
+      }
+      stage = stage >= 20 ? Math.max(stage, currentStage) : currentStage;
     }
     let applied = 0;
     for (const markAt of [...(day.intraday ?? []), { ...day, flowCount: day.flows.length }]) {
@@ -249,18 +261,7 @@ export function simulateTradingRisk(
       }
       applied = markAt.flowCount;
       mark(amount(markAt.equityKrwE4));
-      lifetime = losses(lifetimePeak, wealthIndex, pnlKrwE4, day.date);
-      active = losses(riskPeak, wealthIndex, pnlKrwE4, day.date);
       const { lossKrwE4, drawdown } = active;
-      currentStage = 0;
-      for (const level of levels) {
-        if (
-          lossKrwE4 >= lossLimitKrwE4(scope.initialKrw, level) ||
-          drawdown.numerator * 100n >= drawdown.denominator * BigInt(level)
-        )
-          currentStage = level;
-      }
-      stage = stage >= 20 ? Math.max(stage, currentStage) : currentStage;
       const reviewResult = decideReview(
         scope,
         { ...day, equityKrwE4: markAt.equityKrwE4, review: markAt.review },

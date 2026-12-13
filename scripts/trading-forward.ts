@@ -318,7 +318,10 @@ export function runTradingForwardDay(
         row.execution?.price.price,
       ]),
     );
-    if (!hold && prior?.positions.some(({ listingId }) => !prices.has(listingId))) {
+    if (
+      !hold &&
+      prior?.positions.some(({ listingId }) => !positiveDecimal(prices.get(listingId)))
+    ) {
       reasons.push('HOLDING_UNCONFIRMED');
       hold = 'missing_data';
     }

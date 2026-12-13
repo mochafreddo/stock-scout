@@ -49,6 +49,7 @@ const decisionStatus = {
   entry: '매수 신호',
   exit: '매도 신호',
   none: '무신호',
+  excluded: '대상 제외',
   unavailable: '판단 보류',
 };
 
@@ -64,6 +65,8 @@ const reasonLabels: Record<string, string> = {
   LISTING_ELIGIBILITY_UNCONFIRMED: '종목 적격성 미확인',
   HOLDING_UNCONFIRMED: '보유 종목 자료 누락',
   EXECUTION_UNCONFIRMED: '시세·호가 또는 주문 조건 미확인',
+  INELIGIBLE_TYPE: '거래 대상 외 종목 유형',
+  INELIGIBLE_ETF: '거래 대상 외 ETF',
   HISTORY_UNCONFIRMED: '일봉 이력 미확인',
   STALE_MARKET: '시세 또는 호가가 오래됨',
   PRICE_MOVE: '기준가 대비 변동 한도 초과',

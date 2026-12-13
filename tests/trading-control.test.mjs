@@ -94,7 +94,7 @@ async function setup(t) {
     };
     return { read, send, form, html, login, server };
   }
-  return { open, owner, run, status, source, requests };
+  return { open, owner, run, status, source, requests, port: receiver.address().port };
 }
 
 test('a durable authenticated stop during refresh wins over both pending signals and survives restart', async (t) => {
@@ -608,4 +608,112 @@ test('a confirmed loss during pre-send refresh remains binding on the next refre
   await trading.monitorTradingControl(source, refresh().risk.day);
   const restarted = await open();
   assert.deepEqual((await restarted.read()).reasons, ['strategy_stop']);
+});
+
+test('owner monitoring requires dated pending evidence and a fresh account reconciliation after restart', async (t) => {
+  const { source, owner, open, requests } = await setup(t);
+  const app = await open();
+  const {
+    snapshot,
+    risk: { day },
+  } = owner.refresh();
+  await trading.monitorTradingControl(source, { ...day, flows: null });
+  assert.equal(await app.send(await app.form('stop')), 303);
+  const restarted = await open();
+  const read = () => trading.readTradingOwner(source.directory, source.scope);
+  assert.equal(read().journal.pendingDate, day.date);
+  owner.now = () => '2025-10-01T13:45:00Z';
+  const today = { ...owner.refresh().risk.day, date: '2025-10-01' };
+  await trading.monitorTradingControl(source, today);
+  assert.equal(read().journal.pendingDate, day.date);
+  snapshot.exchange.data = '700';
+  day.account.krwPerUsdHundredths = 70000n;
+  for (const bad of [
+    { day: today, snapshot },
+    { day, snapshot: source.snapshot() },
+    { day: { ...day, accountId: 'other' }, snapshot },
+    { day, snapshot: { ...snapshot, cash: { ...snapshot.cash, accountId: 'other' } } },
+    { day, snapshot: { ...snapshot, exchange: { ...snapshot.exchange, data: '800' } } },
+    { day: { ...day, review: { stage: 30 } }, snapshot },
+    { day: { ...day, flows: null }, snapshot },
+  ]) {
+    await assert.rejects(trading.monitorTradingControl(source, today, bad));
+    assert.equal(read().journal.pendingDate, day.date);
+  }
+  const { monitorTradingNotifications } = await import(
+    '../scripts/trading-notification-workflow.ts'
+  );
+  await assert.rejects(trading.monitorTradingControl(source, undefined, { day, snapshot }));
+  await monitorTradingNotifications(source, today, { day, snapshot });
+  assert.equal(read().journal.pendingDate, null);
+  assert.deepEqual(
+    read().journal.entries.map((e) => [e.date, e.equityKrwE4]),
+    [
+      [day.date, '7000000000'],
+      [today.date, '10000000000'],
+    ],
+  );
+  assert.equal(read().asOf, source.now());
+  assert.deepEqual((await restarted.read()).reasons, ['emergency_stop', 'strategy_stop']);
+  await assert.rejects(trading.monitorTradingControl(source, today, { day, snapshot }));
+  assert.deepEqual(requests, []);
+});
+
+test('a pending prior day blocks dispatch and a mismatched current valuation stays pending', async (t) => {
+  const { source, owner, requests, port } = await setup(t);
+  const {
+    snapshot,
+    risk: { day },
+  } = owner.refresh();
+  await trading.monitorTradingControl(source, { ...day, account: null });
+  const today = executionFixture(port, '2025-10-01T13:45:00Z', '2025-10-01');
+  owner.now = today.owner.now;
+  const check = today.owner.refresh();
+  const result = await trading.runTradingOwner(source.directory, today.plan, check.snapshot, {
+    ...today.owner,
+    riskDay: check.risk.day,
+    submit: () => assert.fail('unresolved risk dispatched an order'),
+  });
+  assert.deepEqual(result, [{ status: 'held', reason: 'risk_unconfirmed' }]);
+  const read = () => trading.readTradingOwner(source.directory, source.scope);
+  assert.deepEqual(read().sessions, []);
+  assert.equal(read().journal.pendingDate, day.date);
+  check.risk.day.account.krwPerUsdHundredths = 80000n;
+  await trading.monitorTradingControl(source, check.risk.day, { day, snapshot });
+  assert.equal(read().journal.pendingDate, today.plan.day.date);
+  assert.deepEqual(
+    read().journal.entries.map((entry) => entry.date),
+    [day.date],
+  );
+  await trading.monitorTradingControl(source, today.owner.refresh().risk.day);
+  assert.equal(read().journal.pendingDate, null);
+  assert.deepEqual(requests, []);
+});
+
+test('an earlier same-day approval does not release a later pre-transfer stop on replay', async (t) => {
+  const { source, owner, open } = await setup(t);
+  const {
+    snapshot,
+    risk: { day },
+  } = owner.refresh();
+  source.snapshot = () => snapshot;
+  const app = await open();
+  snapshot.exchange.data = '700';
+  day.account.krwPerUsdHundredths = 70000n;
+  await trading.monitorTradingControl(source, day);
+  assert.equal(await app.send({ ...(await app.form('approve_reset')), revalidated: 'yes' }), 303);
+  assert.equal((await app.read()).stage, 0);
+  day.flows = [{ kind: 'securities', beforeKrwE4: 4900000000n, amountKrwE4: 1000000000n }];
+  snapshot.exchange.data = '900';
+  day.account.krwPerUsdHundredths = 90000n;
+  await trading.monitorTradingControl(source, day);
+  const restarted = await open();
+  const state = await restarted.read();
+  assert.equal(state.stage, 30);
+  assert.deepEqual(
+    state.reviews.map((review) => review.result),
+    ['reset'],
+  );
+  await trading.monitorTradingControl(source, day);
+  assert.deepEqual(await restarted.read(), state);
 });

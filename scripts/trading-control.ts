@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { usDate } from './toss-sessions.ts';
 import { validTime } from './toss-values.ts';
-import type { TradingAccountSnapshot } from './trading-account.ts';
+import { reconcileTradingAccount, type TradingAccountSnapshot } from './trading-account.ts';
 import type { TradingNotificationChannel } from './trading-notification.ts';
 import type { cancelStoppedTradingBuys, TradingOwnerRecord } from './trading-order-owner.ts';
 import { type RiskDay, type RiskScope, riskReset, simulateTradingRisk } from './trading-risk.ts';
@@ -15,6 +15,14 @@ export type TradingControlSource = {
   notificationChannel?: TradingNotificationChannel;
   cancel: Parameters<typeof cancelStoppedTradingBuys>[3]['cancel'];
 };
+
+export function tradingSourceIdentity({
+  directory,
+  scope,
+  notificationChannel,
+}: TradingControlSource) {
+  return { directory, scope, notificationChannel };
+}
 
 export const recoveryEvidence = {
   notification: 'accepted',
@@ -62,15 +70,49 @@ export function lossStop(stage: number) {
   return null;
 }
 
+export type PendingRiskEvidence = { day: RiskDay; snapshot: TradingAccountSnapshot };
+
 export function monitorRisk(
   scope: RiskScope,
   state: TradingOwnerRecord,
   day: RiskDay,
   equity: bigint | undefined,
   at: string,
+  pending?: PendingRiskEvidence,
 ) {
-  if (day.review || !validTime(at) || day.date !== usDate.format(new Date(at)))
+  if (
+    day.review ||
+    day.accountId !== scope.accountId ||
+    !validTime(at) ||
+    day.date !== usDate.format(new Date(at))
+  )
     throw new Error('invalid_risk_day');
+  if (pending) {
+    const { day: prior, snapshot } = pending;
+    const asOf = snapshot.cash.asOf;
+    if (
+      prior.review ||
+      prior.date !== state.journal.pendingDate ||
+      prior.date >= day.date ||
+      !validTime(asOf) ||
+      usDate.format(new Date(asOf)) !== prior.date
+    )
+      throw new Error('invalid_pending_day');
+    const { allocation } = reconcileTradingAccount(
+      { accountId: scope.accountId, snapshot, asOf },
+      [],
+      0n,
+    );
+    const recovered = simulateTradingRisk(scope, [prior], state.journal);
+    if (
+      !allocation ||
+      allocation.blockedReason ||
+      recovered.blockedReason ||
+      recovered.journal.entries.at(-1)?.equityKrwE4 !== String(allocation.equityKrwE4)
+    )
+      throw new Error('invalid_pending_evidence');
+    state.journal = recovered.journal;
+  } else if (state.journal.pendingDate && state.journal.pendingDate < day.date) return;
   const previous = state.journal.entries.at(-1);
   if (previous?.date === day.date) {
     const base = { ...state.journal, entries: state.journal.entries.slice(0, -1) };

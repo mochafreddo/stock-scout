@@ -285,7 +285,11 @@ export async function executeTradingSession(
   const sessionKey = JSON.stringify([scope.accountId, initial.date]);
   try {
     if (
-      owner.claimSession(sessionKey, reasons.length === 0 && initial.decisions.length > 0) !== true
+      owner.claimSession(
+        sessionKey,
+        reasons.length === 0 &&
+          initial.decisions.some(({ signal }) => signal !== 'excluded' && signal !== 'unavailable'),
+      ) !== true
     )
       return [{ status: 'held', reason: 'session_claimed' }];
   } catch {

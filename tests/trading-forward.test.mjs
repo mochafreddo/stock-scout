@@ -527,3 +527,28 @@ test('a failed contender waits for its blocked peer to close before fixture clea
     await done;
   }
 });
+
+test('a held ETF that becomes ineligible keeps its position and uses marks only for valuation', (t) => {
+  for (const marked of [true, false]) {
+    const directory = start(t);
+    const bought = runTradingForwardDay(directory, plan, day(0, [100]));
+    const next = day(1, [100, 90]);
+    const listing = next.frame.listings[0];
+    listing.eligibility = { eligible: false, reason: 'INELIGIBLE_ETF' };
+    listing.bars = [];
+    listing.execution = null;
+    if (!marked) next.valuation.marksUsd = {};
+    const result = runTradingForwardDay(directory, plan, next);
+    assert.equal(result.status, marked ? 'missing_data' : 'account_missing');
+    assert.ok(result.reasons.includes('HOLDING_UNCONFIRMED'));
+    assert.equal(result.decisions[0].signal, 'excluded');
+    assert.deepEqual(result.positions, bought.positions);
+    assert.deepEqual(result.orders, []);
+    assert.equal(result.cashUsdCents, '83992');
+    const saved = readTradingForward(directory);
+    assert.deepEqual(saved.observedDates, [dates[0]]);
+    assert.equal(saved.journal.pendingDate, marked ? null : dates[1]);
+    if (marked) assert.equal(saved.journal.entries.at(-1).equityKrwE4, '9837700000');
+    assert.deepEqual(saved.days.at(-1), result);
+  }
+});
