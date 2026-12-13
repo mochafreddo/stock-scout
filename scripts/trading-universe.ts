@@ -1,7 +1,7 @@
 import { dailyBarEvidence } from './daily-bar-evidence.ts';
 import { parseSessionInterval, usDate, validDate } from './toss-sessions.ts';
 import { isinPattern, usMarkets } from './toss-stock.ts';
-import { laterThan, record, symbolPattern, validTime } from './toss-values.ts';
+import { laterThan, nonblankText, record, symbolPattern, validTime } from './toss-values.ts';
 
 type Row = Record<string, unknown>;
 type Result = { status: string; source: Row; data: Row[]; omissions: Row[]; retrievedAt?: string };
@@ -39,8 +39,7 @@ export function selectTradingUniverse(results: Result[]) {
         !record(row) ||
         typeof row.symbol !== 'string' ||
         !symbolPattern.test(row.symbol) ||
-        typeof row.name !== 'string' ||
-        !row.name.trim() ||
+        !nonblankText(row.name) ||
         typeof row.securityType !== 'string' ||
         typeof row.isCommonShare !== 'boolean' ||
         typeof row.isinCode !== 'string' ||
@@ -203,8 +202,7 @@ export function classifyEtf(
   if (matching.length !== 1) return 'ETF_ELIGIBILITY_UNCONFIRMED';
   const item = matching[0];
   if (
-    typeof item.source !== 'string' ||
-    !item.source.trim() ||
+    !nonblankText(item.source) ||
     typeof item.leveraged !== 'boolean' ||
     typeof item.inverse !== 'boolean'
   )

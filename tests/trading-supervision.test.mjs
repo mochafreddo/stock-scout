@@ -300,7 +300,7 @@ test('only this stream can refresh its lease, and it never extends the login', a
     assert.equal((await renew(token)).status, 204);
   }
   assert.equal((await renew('stale')).status, 403);
-  await app.run().then((result) => assert.equal(result[0].status, 'accepted'));
+  assert.equal((await app.run())[0].status, 'accepted');
   t.mock.timers.tick(4000);
   assert.equal((await renew(token)).status, 401);
   assert.equal((await app.request('/status')).status, 401);

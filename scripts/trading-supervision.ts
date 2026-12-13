@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { nonblankText } from './toss-values.ts';
 import { accountUnits } from './trading-account.ts';
 import { readTradingAdjudication } from './trading-adjudication.ts';
 import type { TradingControlSource } from './trading-control.ts';
@@ -90,9 +91,7 @@ export function supervisionStatus(context: SupervisionContext, state: TradingOwn
     state.journal.entries.findLast((row) => row.review?.reset)?.review?.reset ??
     riskReset(scope, String(initialKrw * 10000n));
   const validCap = typeof buyCapUsdCents === 'string' && /^[1-9]\d*$/.test(buyCapUsdCents);
-  const validSales =
-    Array.isArray(sellListingIds) &&
-    sellListingIds.every((id) => typeof id === 'string' && id.trim());
+  const validSales = Array.isArray(sellListingIds) && sellListingIds.every(nonblankText);
   const validRisk =
     annualVolatilityLimit === undefined ||
     (Number.isFinite(annualVolatilityLimit) && annualVolatilityLimit >= 0);
