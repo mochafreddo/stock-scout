@@ -40,6 +40,8 @@ console.log(result.paths.base.againstBenchmark);
 
 ## 결과 해석
 
+같은 회차에서는 [주문 실행](trading-execution.md) 순서대로 매 체결 뒤 위험과 다음 매수 배정액을 다시 계산합니다. 백테스트는 매도 대금이 즉시 가용해진다고 가정합니다. [전진 모의 운용](trading-forward.md)은 회차 시작 잔고로 매수액을 정하므로 같은 날 여러 신호가 있으면 결과가 달라질 수 있습니다.
+
 `TradingBacktestResult`의 `paths`에는 `base`, `slippage`, `buyMiss`, `buyHalf`, `sellMiss`, `sellHalf`가 있습니다. 각 경로의 `orders`와 `days`에서 예정·체결 금액, 수량, 비용, 현금, 보유분, 진입·청산 건수와 위험 단계를 확인하세요. 금액과 수량의 정수는 API에서 `bigint`, 예제 JSON에서는 문자열입니다. `closedTrades`는 첫 매수부터 전량 매도까지 한 건입니다. 미청산분도 평가액에 포함합니다.
 
 `cagrPercent`는 첫날부터 마지막 날까지 달력상 경과 일수에 365일 기준을 적용한 비용 차감 후 USD 연복리수익률입니다. `maxDrawdownPercent`는 초기 자본과 일별 평가액 고점 대비 하락률의 최대 크기입니다. `againstBenchmark`와 교체 시 `againstIncumbent`는 후보의 초과 수익률과 낙폭 축소 폭을 %p로 표시합니다. 사흘간 변동을 연환산한 예제 수치는 장기 성과 근거로 사용할 수 없습니다.

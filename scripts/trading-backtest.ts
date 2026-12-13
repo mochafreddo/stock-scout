@@ -284,25 +284,7 @@ function simulate(
       });
       stage = risk(date, account());
     }
-    const allocation = allocatePortfolio(
-      account(),
-      benchmark || stage >= 20 ? [] : result.buySignals,
-      buyRate,
-    );
-    const floor = benchmark
-      ? 0n
-      : (allocation.equityKrwE4 + 5n * krwPerUsdHundredths - 1n) / (5n * krwPerUsdHundredths);
-    const allocations =
-      benchmark && index === 0
-        ? [
-            {
-              listingId: input.benchmark.listingId,
-              amountUsdCents: (cash * 10000n) / (10000n + buyRate),
-            },
-          ]
-        : allocation.allocations;
-    for (const { listingId, amountUsdCents: proposed } of allocations) {
-      if (stage >= 20) break;
+    function buy(listingId: string, proposed: bigint, floor: bigint) {
       let amountUsdCents = proposed;
       while (
         amountUsdCents > 0n &&
@@ -311,7 +293,7 @@ function simulate(
         amountUsdCents--;
       if (!amountUsdCents) {
         if (benchmark) throw new RangeError('Insufficient cash for benchmark');
-        continue;
+        return;
       }
       const filledUsdCents = filled('buy', listingId, amountUsdCents);
       const { units, sourceTime, referencePriceUsd } = price(listingId);
@@ -329,7 +311,7 @@ function simulate(
         quantityMicros,
         ...fees,
       });
-      if (!filledUsdCents) continue;
+      if (!filledUsdCents) return;
       cash -= filledUsdCents + fees.totalUsdCents;
       const previous = positions.get(listingId);
       if (!previous) entries++;
@@ -338,6 +320,18 @@ function simulate(
         entryDate: previous?.entryDate ?? date,
       });
       if (!benchmark) stage = risk(date, account());
+    }
+    if (benchmark) {
+      if (index === 0) buy(input.benchmark.listingId, (cash * 10000n) / (10000n + buyRate), 0n);
+    } else {
+      for (const signal of result.buySignals) {
+        if (stage >= 20) break;
+        const { allocations, equityKrwE4 } = allocatePortfolio(account(), [signal], buyRate);
+        const [order] = allocations;
+        if (!order) continue;
+        const floor = (equityKrwE4 + 5n * krwPerUsdHundredths - 1n) / (5n * krwPerUsdHundredths);
+        buy(order.listingId, order.amountUsdCents, floor);
+      }
     }
     const closing = account();
     const equityUsdCents = closing.holdings.reduce((sum, row) => sum + row.value, cash);

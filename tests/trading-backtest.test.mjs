@@ -387,3 +387,20 @@ test('sale costs that trigger a KRW stop prevent the next purchase in the same s
 test('a cash-only book cannot be reported as an invested benchmark', () => {
   assert.throws(() => runTradingBacktest({ ...example(), initialUsdCents: 1n }), RangeError);
 });
+
+test('later ranked buys in one session use actual cash and equity after a stressed fill', () => {
+  const input = example((days) => {
+    const first = days[0];
+    first.prices[1].price = '21';
+    first.quotes[1].bid = first.quotes[1].ask = '21';
+    const bar = first.candlePages[0].batch.data[1].data[0];
+    bar.openPrice = bar.highPrice = bar.lowPrice = bar.closePrice = '21';
+  });
+  const { base, buyMiss, buyHalf } = runTradingBacktest(input).paths;
+  assert.equal(base.orders[1].date, dates[0]);
+  assert.equal(base.orders[1].listingId, etf);
+  assert.deepEqual(
+    [base, buyMiss, buyHalf].map((path) => path.orders[1].plannedUsdCents),
+    [15996n, 16000n, 15998n],
+  );
+});
