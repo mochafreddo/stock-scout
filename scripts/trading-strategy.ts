@@ -1,0 +1,388 @@
+import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { usDate, validDate } from './toss-sessions.ts';
+import { isinPattern, usMarkets } from './toss-stock.ts';
+import {
+  laterThan,
+  nonblankText,
+  nonnegativeDecimal,
+  positiveDecimal,
+  symbolPattern,
+  validTime,
+} from './toss-values.ts';
+import type { BuySignal } from './trading-portfolio.ts';
+import type { TradingReplayFrame } from './trading-replay.ts';
+
+type ResearchPeriod = Readonly<{ experimentId: string; from: string; through: string }>;
+export type TradingStrategyPlan = {
+  from: string;
+  through: string;
+  decisionDates: readonly string[];
+  evaluation: 'return_improvement' | 'risk_reduction';
+  research: readonly ResearchPeriod[];
+  trendDays?: number;
+  breakoutDays?: number;
+  exitDays?: number;
+  momentumDays?: number;
+  minimumTurnoverUsd?: number;
+  maxSpreadBps?: number;
+  maxPriceMoveBps?: number;
+  maxAgeSeconds?: number;
+  feeBps?: number;
+};
+
+function nextQuarterEnd(date: string) {
+  const [year, month] = date.split('-').map(Number);
+  const endMonth = Math.ceil(month / 3) * 3;
+  const end = new Date(Date.UTC(year, endMonth, 0)).toISOString().slice(0, 10);
+  if (date < end) return end;
+  return new Date(Date.UTC(year, endMonth + 3, 0)).toISOString().slice(0, 10);
+}
+
+export function freezeTradingStrategies(plan: TradingStrategyPlan) {
+  const {
+    from,
+    through,
+    evaluation,
+    trendDays = 60,
+    breakoutDays = 55,
+    exitDays = 10,
+    momentumDays = 60,
+    minimumTurnoverUsd = 1000000,
+    maxSpreadBps = 30,
+    maxPriceMoveBps = 300,
+    maxAgeSeconds = 30,
+    feeBps = 5,
+  } = plan;
+  const decisionDates = Object.freeze([...plan.decisionDates]);
+  const research = Object.freeze(
+    plan.research.map(({ experimentId, from, through }) =>
+      Object.freeze({ experimentId, from, through }),
+    ),
+  );
+  if (
+    !validDate(from) ||
+    !validDate(through) ||
+    from > through ||
+    !['return_improvement', 'risk_reduction'].includes(evaluation) ||
+    decisionDates.at(-1) !== through ||
+    decisionDates.some(
+      (date, i) =>
+        !validDate(date) || date < from || (i > 0 && date !== nextQuarterEnd(decisionDates[i - 1])),
+    )
+  )
+    throw new RangeError('Invalid validation schedule');
+  const experiments = new Set<string>();
+  for (const period of research) {
+    if (
+      !nonblankText(period.experimentId) ||
+      experiments.has(period.experimentId) ||
+      !validDate(period.from) ||
+      !validDate(period.through) ||
+      period.from > period.through ||
+      (period.from <= through && period.through >= from)
+    )
+      throw new RangeError('Invalid or reused research period');
+    experiments.add(period.experimentId);
+  }
+  if (
+    trendDays < 3 ||
+    [trendDays, breakoutDays, exitDays, momentumDays].some(
+      (n) => !Number.isInteger(n) || n < 1 || n >= 120,
+    ) ||
+    [maxSpreadBps, maxPriceMoveBps, feeBps].some(
+      (n) => !Number.isInteger(n) || n < 0 || n > 10000,
+    ) ||
+    !Number.isSafeInteger(maxAgeSeconds) ||
+    maxAgeSeconds < 0 ||
+    !Number.isSafeInteger(minimumTurnoverUsd) ||
+    minimumTurnoverUsd < 0
+  )
+    throw new RangeError('Invalid strategy parameters');
+  const common = {
+    revision: 1,
+    universe: 'point_in_time_us_common_and_equity_etf_120',
+    allocation: 'portfolio_5_target16_cap20_cash20',
+    priority: 'trigger_return_bps_desc_listing_id_asc',
+    exit: 'below_prior_min_close',
+    liquidity: 'mean_close_times_volume_20_usd',
+    momentum: 'top_half_including_ties',
+    execution: 'next_regular_15_to_20_minutes',
+    benchmark: 'SP500_ETF_USD',
+    slippageBps: 10,
+    stressSlippageBps: 30,
+    from,
+    through,
+    decisionDates,
+    evaluation,
+    research,
+    trendDays,
+    breakoutDays,
+    exitDays,
+    momentumDays,
+    minimumTurnoverUsd,
+    maxSpreadBps,
+    maxPriceMoveBps,
+    maxAgeSeconds,
+    feeBps,
+  } as const;
+  return Object.freeze(
+    (['pullback', 'breakout'] as const).flatMap((rule) =>
+      [false, true].map((relativeMomentum) => {
+        const rules = { ...common, rule, relativeMomentum };
+        const version = createHash('sha256').update(JSON.stringify(rules)).digest('hex');
+        return Object.freeze({ ...rules, version });
+      }),
+    ),
+  );
+}
+
+export type TradingStrategy = ReturnType<typeof freezeTradingStrategies>[number];
+
+type Listing = TradingReplayFrame['listings'][number];
+
+function listingIdOf({ market, symbol, isinCode }: Listing) {
+  return [market, symbol, isinCode].filter(Boolean).join(':');
+}
+
+const scale = 10n ** 30n;
+function scaled(value: string) {
+  const [whole, fraction = ''] = value.split('.');
+  return BigInt(whole + fraction.padEnd(30, '0'));
+}
+
+function features(strategy: TradingStrategy, listing: Listing) {
+  const closes = listing.bars.map((bar) => scaled(bar.closePrice));
+  const latest = closes[closes.length - 1];
+  const previous = closes[closes.length - 2];
+  const base = closes[closes.length - 1 - strategy.momentumDays];
+  const floor = closes.slice(-strategy.exitDays - 1, -1).reduce((a, b) => (a < b ? a : b));
+  const high = closes.slice(-strategy.breakoutDays - 1, -1).reduce((a, b) => (a > b ? a : b));
+  const trendStart = closes[closes.length - 1 - strategy.trendDays];
+  const pullback =
+    previous > trendStart && previous < closes[closes.length - 3] && latest > previous;
+  let turnover = 0n;
+  for (let i = closes.length - 20; i < closes.length; i++) {
+    turnover += closes[i] * scaled(listing.bars[i].volume);
+  }
+  const liquid = turnover >= BigInt(strategy.minimumTurnoverUsd) * 20n * scale * scale;
+  return {
+    listing,
+    listingId: listingIdOf(listing),
+    latest,
+    base,
+    liquid,
+    exit: latest < floor,
+    pullback,
+    previous,
+    high,
+  };
+}
+
+type Decision = {
+  listingId: string;
+  signal: 'entry' | 'exit' | 'none' | 'unavailable';
+  reason: string;
+  signalDate?: string;
+  referenceClose?: string;
+  hold?: string | null;
+};
+
+function executionHold(
+  strategy: TradingStrategy,
+  frame: TradingReplayFrame,
+  execution: Listing['execution'],
+  close: bigint,
+) {
+  if (!execution || !frame.session) return 'EXECUTION_UNCONFIRMED';
+  const { price, quote, conditions, session } = execution;
+  const { asOf } = frame;
+  if (
+    session.startTime !== frame.session.startTime ||
+    session.endTime !== frame.session.endTime ||
+    laterThan(session.startTime, asOf, -900) ||
+    !laterThan(session.startTime, asOf, -1200) ||
+    !laterThan(session.endTime, asOf) ||
+    !validTime(conditions.orderableUntil) ||
+    !laterThan(conditions.orderableUntil, asOf) ||
+    !conditions.buy ||
+    !conditions.sell ||
+    !validTime(conditions.availableAt) ||
+    laterThan(conditions.availableAt, asOf) ||
+    !positiveDecimal(price.price) ||
+    !positiveDecimal(quote.bid) ||
+    !positiveDecimal(quote.ask)
+  )
+    return 'EXECUTION_UNCONFIRMED';
+  for (const observation of [price, quote]) {
+    if (
+      observation.currency !== 'USD' ||
+      observation.session !== 'regular' ||
+      !validTime(observation.sourceTime) ||
+      !validTime(observation.availableAt) ||
+      laterThan(observation.availableAt, asOf) ||
+      laterThan(observation.sourceTime, observation.availableAt) ||
+      laterThan(session.startTime, observation.sourceTime)
+    )
+      return 'EXECUTION_UNCONFIRMED';
+    if (laterThan(asOf, observation.sourceTime, strategy.maxAgeSeconds)) return 'STALE_MARKET';
+  }
+  const move = scaled(price.price) - close;
+  if ((move < 0n ? -move : move) * 10000n > close * BigInt(strategy.maxPriceMoveBps))
+    return 'PRICE_MOVE';
+  const bid = scaled(quote.bid);
+  const spread = scaled(quote.ask) - bid;
+  if (spread < 0n) return 'EXECUTION_UNCONFIRMED';
+  if (spread * 10000n > bid * BigInt(strategy.maxSpreadBps)) return 'SPREAD';
+  return null;
+}
+
+function historyIssue(
+  frame: TradingReplayFrame,
+  { eligibility, bars, market, isinCode, symbol }: Listing,
+) {
+  if (!eligibility.eligible) return eligibility.reason;
+  if (
+    !usMarkets.has(market) ||
+    !symbolPattern.test(symbol) ||
+    (isinCode !== null && !isinPattern.test(isinCode))
+  )
+    return 'IDENTITY_UNCONFIRMED';
+  if (
+    eligibility.reason !== 'SUFFICIENT_HISTORY' ||
+    bars.length !== 120 ||
+    bars.some(
+      (bar, i) =>
+        !validDate(bar.date) ||
+        bar.date >= frame.date ||
+        (i > 0 && bar.date <= bars[i - 1].date) ||
+        !validTime(bar.timestamp) ||
+        usDate.format(new Date(bar.timestamp)) !== bar.date ||
+        !validTime(bar.availableAt) ||
+        laterThan(bar.availableAt, frame.asOf) ||
+        laterThan(bar.timestamp, bar.availableAt) ||
+        bar.completion === 'incomplete' ||
+        Object.is(bar.inProgress, true) ||
+        bar.currency !== 'USD' ||
+        !positiveDecimal(bar.closePrice) ||
+        !nonnegativeDecimal(bar.volume),
+    )
+  )
+    return 'HISTORY_UNCONFIRMED';
+  return null;
+}
+
+export function evaluateTradingStrategy(saved: TradingStrategy, frame: TradingReplayFrame) {
+  const strategy = freezeTradingStrategies(saved).find((item) => item.version === saved.version);
+  if (!strategy || !isDeepStrictEqual(strategy, saved))
+    throw new RangeError('Invalid strategy version');
+  return evaluate(strategy, frame, prepare(strategy, frame));
+}
+
+function prepare(strategy: TradingStrategy, frame: TradingReplayFrame) {
+  const reasons = new Set(frame.reasons);
+  if (frame.date < strategy.from || frame.date > strategy.through)
+    reasons.add('OUTSIDE_VALIDATION');
+  if (
+    frame.listings.some(({ bars }) =>
+      bars.some(({ date }) =>
+        strategy.research.some((period) => date >= period.from && date <= period.through),
+      ),
+    )
+  )
+    reasons.add('RESEARCH_BAR_REUSED');
+  const symbols = frame.listings.map((row) => row.symbol.toUpperCase());
+  const invalid =
+    frame.universe !== 'point_in_time' ||
+    frame.coverage === 'missing' ||
+    !validTime(frame.asOf) ||
+    usDate.format(new Date(frame.asOf)) !== frame.date ||
+    new Set(symbols).size !== symbols.length;
+  if (invalid) reasons.add('FRAME_UNCONFIRMED');
+  const decisions: Decision[] = [];
+  const rows = [];
+  for (const listing of frame.listings) {
+    const issue = invalid ? 'FRAME_UNCONFIRMED' : historyIssue(frame, listing);
+    if (issue) {
+      if (!['INELIGIBLE_TYPE', 'INELIGIBLE_ETF'].includes(issue)) reasons.add(issue);
+      decisions.push({ listingId: listingIdOf(listing), signal: 'unavailable', reason: issue });
+      continue;
+    }
+    const row = features(strategy, listing);
+    const hold = executionHold(strategy, frame, listing.execution, row.latest);
+    if (hold === 'EXECUTION_UNCONFIRMED') reasons.add(hold);
+    rows.push({ ...row, hold });
+  }
+  const ranked = rows
+    .filter((row) => row.liquid)
+    .sort((a, b) => {
+      const difference = b.latest * a.base - a.latest * b.base;
+      return difference > 0n ? 1 : difference < 0n ? -1 : 0;
+    });
+  const cutoff = ranked[Math.ceil(ranked.length / 2) - 1];
+  return { rows, cutoff, decisions, reasons };
+}
+
+function evaluate(
+  strategy: TradingStrategy,
+  frame: TradingReplayFrame,
+  prepared: ReturnType<typeof prepare>,
+) {
+  const { rows, cutoff, reasons } = prepared;
+  const decisions = [...prepared.decisions];
+  const buySignals: BuySignal[] = [];
+  const sellListingIds: string[] = [];
+  for (const {
+    listing,
+    listingId,
+    exit,
+    latest,
+    base,
+    liquid,
+    previous,
+    high,
+    pullback,
+    hold,
+  } of rows) {
+    const bar = listing.bars[listing.bars.length - 1];
+    const source = { listingId, signalDate: bar.date, referenceClose: bar.closePrice };
+    const breakout = strategy.rule === 'breakout';
+    const entry = breakout ? latest > high : pullback;
+    if (exit) {
+      decisions.push({ ...source, signal: 'exit', reason: 'close_below_range', hold });
+      if (!hold) sellListingIds.push(listingId);
+    } else if (!entry) {
+      decisions.push({ ...source, signal: 'none', reason: 'no_trigger' });
+    } else if (!liquid) {
+      decisions.push({ ...source, signal: 'none', reason: 'liquidity' });
+    } else if (strategy.relativeMomentum && latest * cutoff.base < cutoff.latest * base) {
+      decisions.push({ ...source, signal: 'none', reason: 'relative_momentum' });
+    } else {
+      const trigger = breakout ? high : previous;
+      const score = Number(((latest - trigger) * 10000n) / trigger);
+      decisions.push({ ...source, signal: 'entry', reason: strategy.rule, hold });
+      if (!hold) buySignals.push({ listingId, score });
+    }
+  }
+  decisions.sort((a, b) => (a.listingId < b.listingId ? -1 : a.listingId > b.listingId ? 1 : 0));
+  sellListingIds.sort();
+  buySignals.sort((a, b) => b.score - a.score || (a.listingId < b.listingId ? -1 : 1));
+  return {
+    strategy,
+    date: frame.date,
+    asOf: frame.asOf,
+    decisions,
+    buySignals,
+    sellListingIds,
+    independent: frame.coverage === 'independent' && reasons.size === 0,
+    reasons: [...reasons].sort(),
+  };
+}
+
+export function compareTradingStrategies(plan: TradingStrategyPlan, frame: TradingReplayFrame) {
+  const strategies = freezeTradingStrategies(plan);
+  const prepared = prepare(strategies[0], frame);
+  return strategies.map((strategy) => evaluate(strategy, frame, prepared));
+}
+
+export type TradingStrategyResult = ReturnType<typeof evaluateTradingStrategy>;
