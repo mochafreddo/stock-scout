@@ -1,0 +1,345 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { monitorTradingNotifications } from '../scripts/trading-notification-workflow.ts';
+import { recordTradingFailure } from '../scripts/trading-order-owner.ts';
+import { recoverTradingTransition } from '../scripts/trading-recovery.ts';
+import { assessTradingRetirement } from '../scripts/trading-recovery-retirement.ts';
+import { runTradingReportJob } from '../scripts/trading-transition.ts';
+
+import { approval, at, healthy, setup, supervised } from './trading-recovery-fixture.mjs';
+
+test('restoring configuration leaves orders held until current explicit approval and fresh reconciliation', async (t) => {
+  const app = await setup(t);
+  const { source, report, orders, state } = app;
+  assert.equal((await app.run({ ...app.evidence, mac: 'active' }))[0].reason, 'transition');
+  app.setTime('13:45:06');
+  const evidence = healthy(app);
+  assert.equal((await app.run(evidence))[0].reason, 'transition');
+  assert.deepEqual(orders, []);
+  const held = await recoverTradingTransition(source, report, evidence);
+  assert.equal(held.outcome, 'held');
+  assert.deepEqual(held.blockers, ['recovery_approval']);
+  assert.deepEqual(state().control.failures, ['transition']);
+  const recovered = await recoverTradingTransition(
+    source,
+    report,
+    evidence,
+    approval(app, evidence),
+  );
+  assert.equal(recovered.outcome, 'recovered');
+  assert.equal(recovered.reconciledAt, source.now());
+  assert.deepEqual(state().control.failures, []);
+  assert.equal(state().control.history.at(-1).action, 'recovery');
+  assert.deepEqual(orders, []);
+});
+
+test('the recovery approval and healthy checks expire while the account read is in flight', async (t) => {
+  const app = await setup(t);
+  assert.equal((await app.run({ ...app.evidence, dot: 'active' }))[0].reason, 'transition');
+  app.setTime('13:45:06');
+  const evidence = healthy(app);
+  const decision = approval(app, evidence);
+  const snapshot = app.source.snapshot;
+  app.source.snapshot = async () => {
+    app.setTime('13:50:03.001');
+    return snapshot();
+  };
+  const result = await recoverTradingTransition(app.source, app.report, evidence, decision);
+  assert.equal(result.outcome, 'held');
+  assert.deepEqual(result.blockers, ['recovery_evidence_changed']);
+  assert.deepEqual(app.state().control.failures, ['transition']);
+  assert.deepEqual(app.orders, []);
+});
+
+test('approval is bound to the failure revision, full scope, release, receiver and checks', async (t) => {
+  const app = await setup(t);
+  await app.run({ ...app.evidence, permissions: 'unverified' });
+  app.setTime('13:45:06');
+  const evidence = healthy(app);
+  const decision = approval(app, evidence);
+  const snapshot = app.source.snapshot;
+  app.source.snapshot = () => assert.fail('unapproved recovery requested an account snapshot');
+  for (const change of [
+    { mode: 'live' },
+    { action: 'approve_transition' },
+    { scope: { ...decision.scope, initialKrw: 2000000n } },
+    { scope: { ...decision.scope, accountId: 'other-account' } },
+    { scope: { ...decision.scope, strategyVersion: 'other-strategy' } },
+    { scope: { ...decision.scope, annualVolatilityLimit: 25 } },
+    { version: 'b'.repeat(40) },
+    { recipient: 'synthetic-other' },
+    { observedAt: evidence.investmentReport.checkedAt },
+    { approvedAt: evidence.observedAt },
+    { approvedAt: at('13:45:07') },
+  ]) {
+    const result = await recoverTradingTransition(app.source, app.report, evidence, {
+      ...decision,
+      ...change,
+    });
+    assert.deepEqual(result.blockers, ['recovery_approval'], JSON.stringify(Object.keys(change)));
+  }
+  const restored = await recoverTradingTransition(
+    app.source,
+    app.report,
+    app.evidence,
+    approval(app, app.evidence),
+  );
+  assert.deepEqual(restored.blockers, ['stale_checks']);
+  app.source.snapshot = snapshot;
+  await app.run({ ...evidence, permissions: 'unverified' });
+  app.setTime('13:45:10');
+  const current = healthy(app, '13:45:07', '13:45:08');
+  app.source.snapshot = () => assert.fail('stale revision requested an account snapshot');
+  const stale = { ...approval(app, current, '13:45:09'), revision: decision.revision };
+  assert.deepEqual(
+    (await recoverTradingTransition(app.source, app.report, current, stale)).blockers,
+    ['recovery_approval'],
+  );
+  assert.deepEqual(app.orders, []);
+});
+
+test('a restarted scheduler preserves the unresolved buy, cap and notification attempts without replay', async (t) => {
+  const app = await setup(t, true);
+  const console = await supervised(t, app);
+  app.inbox.loseBuy = true;
+  const dispatched = await console.run();
+  assert.deepEqual(
+    dispatched.map((row) => row.status),
+    ['accepted', 'acceptance_unknown'],
+  );
+  await console.stream.body.cancel();
+
+  app.setTime('13:45:02');
+  assert.equal((await app.run({ ...app.evidence, mcp: 'active' }))[0].reason, 'transition');
+  const before = app.state();
+  const requestCounts = [app.orders.length, app.notices.length];
+  const evidence = healthy(app);
+  const worker = fileURLToPath(new URL('./trading-recovery-worker.mjs', import.meta.url));
+  const { stdout } = await promisify(execFile)(
+    process.execPath,
+    [
+      worker,
+      JSON.stringify({
+        directory: app.directory,
+        port: app.port,
+        time: at('13:45:06'),
+        report: app.report,
+        slot: { ...app.slot, trigger: 'manual' },
+        evidence,
+        sell: app.orders[0],
+      }),
+    ],
+    { env: {}, timeout: 10000 },
+  );
+  assert.deepEqual(JSON.parse(stdout), [{ status: 'held', reason: 'transition' }]);
+  assert.equal(app.state().asOf, at('13:45:06'));
+
+  app.setTime('13:45:06');
+  const result = await recoverTradingTransition(
+    app.source,
+    app.report,
+    evidence,
+    approval(app, evidence),
+  );
+  assert.equal(result.outcome, 'held');
+  assert.deepEqual(result.restrictions, ['transition', 'broker_confirmation_required']);
+  assert.equal(result.reconciledAt, null);
+  assert.deepEqual(result.cumulativeBuys, {
+    approvedCapUsdCents: '16008',
+    spentUsdCents: '0',
+    reservedUsdCents: '16008',
+    remainingUsdCents: '0',
+    exceeded: false,
+  });
+
+  const after = app.state();
+  assert.equal(after.attempts[1].receipt.status, 'acceptance_unknown');
+  for (const key of ['attempts', 'supervision', 'sessions', 'journal', 'notifications', 'control'])
+    assert.deepEqual(after[key], before[key]);
+  assert.deepEqual([app.orders.length, app.notices.length], requestCounts);
+});
+
+test('an authenticated manual stop and a separate control fault survive transition recovery attempts', async (t) => {
+  const app = await setup(t, true);
+  const operator = await supervised(t, app);
+  await operator.stream.body.cancel();
+  assert.equal((await operator.stop()).status, 303);
+  recordTradingFailure(app.source, 'control');
+  await app.run({ ...app.evidence, permissions: 'unverified' });
+  const before = app.state();
+  app.setTime('13:45:06');
+  const evidence = healthy(app);
+  const decision = approval(app, evidence);
+  const result = await recoverTradingTransition(app.source, app.report, evidence, decision, {
+    control: 'verified',
+  });
+  assert.equal(result.outcome, 'held');
+  assert.deepEqual(result.restrictions, ['emergency_stop', 'control', 'transition']);
+  assert.equal(result.reconciledAt, app.source.now());
+  assert.deepEqual(app.state().control, before.control);
+  assert.deepEqual(app.state().supervision, before.supervision);
+  assert.deepEqual(app.orders, []);
+});
+
+test('a stale snapshot holds recovery and a later matching account can recover without rerunning a missed slot', async (t) => {
+  const app = await setup(t, true);
+  const operator = await supervised(t, app);
+  assert.deepEqual(
+    (await operator.run()).map((row) => row.status),
+    ['accepted', 'accepted'],
+  );
+  await operator.stream.body.cancel();
+  app.setTime('13:45:02');
+  await app.run({ ...app.evidence, mcp: 'active' });
+  const before = app.state();
+  const takeSnapshot = app.source.snapshot;
+  const stale = takeSnapshot();
+  app.setTime('13:50:06');
+  const evidence = healthy(app, '13:50:03', '13:50:04');
+  app.source.snapshot = () => stale;
+  const rejected = await recoverTradingTransition(
+    app.source,
+    app.report,
+    evidence,
+    approval(app, evidence, '13:50:05'),
+  );
+  assert.equal(rejected.outcome, 'held');
+  assert.equal(rejected.reconciledAt, null);
+  assert.ok(rejected.restrictions.includes('reconciliation_required'));
+  app.source.snapshot = takeSnapshot;
+  await monitorTradingNotifications(app.source);
+  const recovered = await recoverTradingTransition(
+    app.source,
+    app.report,
+    evidence,
+    approval(app, evidence, '13:50:05'),
+  );
+  assert.equal(recovered.outcome, 'recovered');
+  assert.equal(recovered.reconciledAt, at('13:50:06'));
+  assert.equal(recovered.cumulativeBuys.reservedUsdCents, '16008');
+  assert.equal(recovered.cumulativeBuys.remainingUsdCents, '0');
+  assert.deepEqual(recovered.restrictions, ['notification_pending']);
+  const recoveredState = app.state();
+  const replay = await recoverTradingTransition(app.source, app.report, evidence);
+  assert.equal(replay.outcome, 'no_transition_failure');
+  assert.deepEqual(app.state(), recoveredState);
+  assert.equal((await app.run(evidence))[0].reason, 'outside_window');
+  assert.equal(app.state().notifications.immediate.status, 'accepted');
+  const notices = app.notices.slice();
+  assert.equal(
+    await runTradingReportJob(app.source, app.report, {
+      ...app.slot,
+      action: 'daily',
+      trigger: 'manual',
+    }),
+    null,
+  );
+  await monitorTradingNotifications(app.source);
+  assert.deepEqual(app.notices, notices);
+  assert.deepEqual(
+    app.orders.map(({ side }) => side),
+    ['SELL', 'BUY'],
+  );
+  for (const key of ['attempts', 'supervision', 'sessions', 'journal']) {
+    assert.deepEqual(app.state()[key], before[key]);
+  }
+  assert.deepEqual(app.state().notifications.daily, before.notifications.daily);
+});
+
+test('retirement requires release-matched actual acceptance, completed drill, obsolete-path evidence and later permission', () => {
+  const release = 'd'.repeat(40);
+  const paths = ['oci-candidate-alert', 'oci-investment-report'];
+  const actual = { mode: 'actual', release, at: at('14:00:01'), reference: 'acceptance-record' };
+  const drill = { mode: 'synthetic', release, at: at('14:00:02'), reference: 'recovery-drill' };
+  const obsolete = {
+    release,
+    paths: [...paths].reverse(),
+    at: at('14:00:03'),
+    reference: 'path-inventory',
+  };
+  const permission = { action: 'approve_retirement', release, paths, at: at('14:00:04') };
+  const inspect = (evidence) => assessTradingRetirement(release, paths, at('14:00:05'), evidence);
+  assert.deepEqual(inspect({ drill }), {
+    rehearsalComplete: true,
+    actualAccepted: false,
+    eligible: false,
+    blockers: ['actual_acceptance', 'obsolete_paths', 'retirement_approval'],
+  });
+  const all = { actual, drill, obsolete, permission };
+  for (const [change, reason] of [
+    [{ actual: { ...actual, mode: 'synthetic' } }, 'actual_acceptance'],
+    [{ drill: { ...drill, release: 'e'.repeat(40) } }, 'recovery_drill'],
+    [{ obsolete: { ...obsolete, paths: paths.slice(0, 1) } }, 'obsolete_paths'],
+    [{ permission: { ...permission, paths: [...paths, 'toss-query'] } }, 'retirement_approval'],
+    [{ permission: { ...permission, at: obsolete.at } }, 'retirement_approval'],
+    [{ permission: { ...permission, at: at('14:00:06') } }, 'retirement_approval'],
+    [
+      { permission: { ...permission, action: 'approve_transition_recovery' } },
+      'retirement_approval',
+    ],
+  ]) {
+    const result = inspect({ ...all, ...change });
+    assert.equal(result.eligible, false);
+    assert.deepEqual(result.blockers, [reason]);
+  }
+  assert.deepEqual(inspect(all), {
+    rehearsalComplete: true,
+    actualAccepted: true,
+    eligible: true,
+    blockers: [],
+  });
+});
+
+test('a new failure during the account read invalidates the in-flight recovery', async (t) => {
+  const app = await setup(t);
+  await app.run({ ...app.evidence, schedule: 'unverified' });
+  app.setTime('13:45:06');
+  const evidence = healthy(app);
+  const before = app.state();
+  const takeSnapshot = app.source.snapshot;
+  app.source.snapshot = () => {
+    app.setTime('13:45:07');
+    recordTradingFailure(app.source, 'transition');
+    return takeSnapshot();
+  };
+  const held = await recoverTradingTransition(
+    app.source,
+    app.report,
+    evidence,
+    approval(app, evidence),
+  );
+  assert.equal(held.outcome, 'held');
+  const after = app.state();
+  assert.notEqual(after.control.revision, before.control.revision);
+  assert.deepEqual(after.control.history.slice(0, -1), before.control.history);
+  assert.equal(after.control.history.at(-1).action, 'failure');
+  assert.deepEqual(after.control.failures, ['transition']);
+  assert.deepEqual(app.orders, []);
+});
+
+test('a pending immediate notice remains queued for monitoring when recovery is requested', async (t) => {
+  const app = await setup(t);
+  recordTradingFailure(app.source, 'transition');
+  const before = app.state();
+  assert.equal(before.notifications.immediate.status, 'pending');
+  app.setTime('13:45:06');
+  const evidence = healthy(app);
+  const decision = approval(app, evidence);
+  const snapshot = app.source.snapshot;
+  app.source.snapshot = () =>
+    assert.fail('recovery ran while an immediate notification was pending');
+  const held = await recoverTradingTransition(app.source, app.report, evidence, decision);
+  assert.equal(held.outcome, 'held');
+  assert.deepEqual(held.blockers, ['notification_pending']);
+  assert.deepEqual(app.state(), before);
+  assert.equal(app.notices.length, 1);
+  app.source.snapshot = snapshot;
+  await monitorTradingNotifications(app.source);
+  await monitorTradingNotifications(app.source);
+  assert.equal(app.notices.length, 2);
+  assert.equal(app.state().notifications.immediate.status, 'accepted');
+  assert.deepEqual(app.state().control.failures, ['transition']);
+});
