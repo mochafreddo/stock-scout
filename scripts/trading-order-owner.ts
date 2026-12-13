@@ -32,6 +32,7 @@ import {
   sendTradingNotification,
 } from './trading-notification.ts';
 import {
+  archiveTradingImmediateAttempt,
   newTradingNotifications,
   observeTradingNotifications,
   queueTradingNotification,
@@ -417,7 +418,13 @@ export async function deliverTradingImmediateNotification(
     const at = source.now();
     if (!validTime(at)) throw new Error('invalid_notification_time');
     if (wasInterrupted) markFailure(control, 'notification', at);
-    notifications.immediate = { ...notice, status: 'sending' };
+    const attempt = {
+      at,
+      reasons: notice.reasons,
+      ...(notice.status !== 'pending' && { probe: true as const }),
+    };
+    archiveTradingImmediateAttempt(notifications);
+    notifications.immediate = { ...attempt, status: 'sending' };
     control.revision = randomUUID();
     record.save();
     const target = notificationTarget(source);
@@ -425,14 +432,13 @@ export async function deliverTradingImmediateNotification(
     const needsRecovery = control.failures.includes('notification');
     if (status === 'accepted') {
       notifications.immediate = {
-        at,
-        reasons: notice.reasons,
+        ...attempt,
         status,
         revision: control.revision,
         target,
       };
     } else {
-      notifications.immediate = { at, reasons: notice.reasons, status };
+      notifications.immediate = { ...attempt, status };
       markFailure(control, 'notification', at);
     }
     record.save();

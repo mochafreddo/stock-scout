@@ -1,10 +1,17 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { monitorTradingNotifications } from '../scripts/trading-notification-workflow.ts';
-import { recordTradingFailure } from '../scripts/trading-order-owner.ts';
+import {
+  monitorTradingNotifications,
+  recoverTradingNotifications,
+} from '../scripts/trading-notification-workflow.ts';
+import {
+  recordTradingFailure,
+  recordTradingNotificationOutage,
+} from '../scripts/trading-order-owner.ts';
 import { recoverTradingTransition } from '../scripts/trading-recovery.ts';
 import { assessTradingRetirement } from '../scripts/trading-recovery-retirement.ts';
 import { runTradingReportJob } from '../scripts/trading-transition.ts';
@@ -342,4 +349,170 @@ test('a pending immediate notice remains queued for monitoring when recovery is 
   assert.equal(app.notices.length, 2);
   assert.equal(app.state().notifications.immediate.status, 'accepted');
   assert.deepEqual(app.state().control.failures, ['transition']);
+});
+
+test('a fresh delivery probe and transition recovery preserve earlier immediate sends and daily state', async (t) => {
+  const app = await setup(t);
+  const { source, state, report, inbox } = app;
+  const daily = state().notifications.daily;
+  inbox.reply = (res) => res.writeHead(408).end();
+  assert.equal((await app.run({ ...app.evidence, mcp: 'active' }))[0].reason, 'transition');
+  const unknown = { at: at('13:45:00'), status: 'unknown', reasons: ['control_fault'] };
+  assert.deepEqual(state().notifications.immediate, unknown);
+  assert.deepEqual(state().control.failures, ['transition', 'notification']);
+
+  inbox.reply = (res) => res.writeHead(202).end();
+  app.setTime('13:45:02');
+  assert.equal(await recoverTradingNotifications(source), false);
+  assert.deepEqual(state().notifications.immediateHistory, [unknown]);
+  assert.equal(state().notifications.immediate.status, 'accepted');
+  assert.equal(state().notifications.immediate.probe, true);
+  assert.deepEqual(state().control.failures, ['transition', 'notification']);
+
+  app.setTime('13:45:06');
+  const evidence = healthy(app);
+  const recovered = await recoverTradingTransition(
+    source,
+    report,
+    evidence,
+    approval(app, evidence),
+    {
+      notification: 'accepted',
+    },
+  );
+  assert.equal(recovered.outcome, 'recovered');
+  const probe = {
+    at: at('13:45:02'),
+    status: 'accepted',
+    reasons: ['control_fault'],
+    probe: true,
+  };
+  assert.deepEqual(state().notifications.immediateHistory, [unknown, probe]);
+  assert.equal(await monitorTradingNotifications(source), 'accepted');
+  assert.equal(await monitorTradingNotifications(source), null);
+  assert.deepEqual(state().notifications.immediateHistory, [unknown, probe]);
+  assert.deepEqual(state().notifications.daily, daily);
+  assert.deepEqual(app.orders, []);
+  assert.deepEqual(
+    app.notices.map(({ text }) => text),
+    [
+      '일일 요약이 준비되었습니다.',
+      '긴급 확인이 필요합니다.',
+      '긴급 확인이 필요합니다.',
+      '긴급 확인이 필요합니다.',
+    ],
+  );
+});
+
+test('a new immediate event archives the prior send once and coalesces unsent events', async (t) => {
+  const app = await setup(t);
+  const { source, state, inbox } = app;
+  inbox.reply = (res) => res.writeHead(403).end();
+  assert.equal((await app.run({ ...app.evidence, mcp: 'active' }))[0].reason, 'transition');
+  app.setTime('13:45:02');
+  recordTradingFailure(source, 'control');
+  recordTradingFailure(source, 'records');
+  assert.equal(state().notifications.immediate.status, 'pending');
+  const rejected = { at: at('13:45:00'), status: 'rejected', reasons: ['control_fault'] };
+  assert.deepEqual(state().notifications.immediateHistory, [rejected]);
+
+  inbox.reply = (res) => res.writeHead(202).end();
+  app.setTime('13:45:03');
+  assert.equal(await monitorTradingNotifications(source), 'accepted');
+  assert.equal(await monitorTradingNotifications(source), null);
+  assert.deepEqual(state().notifications.immediateHistory, [rejected]);
+  assert.deepEqual(state().control.failures, ['transition', 'notification', 'control', 'records']);
+  assert.equal(app.notices.length, 3);
+  assert.deepEqual(app.orders, []);
+});
+
+for (const replacement of ['probe', 'new event'])
+  test(`after a sender restart a ${replacement} preserves the interrupted attempt and the hold`, {
+    timeout: 10000,
+  }, async (t) => {
+    const app = await setup(t);
+    const { source, state, inbox } = app;
+    recordTradingFailure(source, 'transition');
+    const worker = fileURLToPath(new URL('./trading-recovery-worker.mjs', import.meta.url));
+    const job = (time) => [
+      worker,
+      JSON.stringify({
+        directory: app.directory,
+        port: app.port,
+        time: at(time),
+        monitor: true,
+      }),
+    ];
+    const arrived = Promise.withResolvers();
+    inbox.reply = () => arrived.resolve();
+    const sender = spawn(process.execPath, job('13:45:02'), {
+      env: {},
+      stdio: 'ignore',
+      timeout: 7000,
+    });
+    const exit = once(sender, 'close');
+    t.after(async () => {
+      if (sender.exitCode === null && !sender.signalCode) sender.kill('SIGKILL');
+      await exit;
+    });
+    await Promise.race([
+      arrived.promise,
+      exit.then(() => assert.fail('sender exited before delivery')),
+    ]);
+    assert.equal(sender.kill('SIGKILL'), true);
+    assert.deepEqual(await exit, [null, 'SIGKILL']);
+    assert.equal(state().notifications.immediate.status, 'sending');
+    assert.equal(state().notifications.immediate.at, at('13:45:02'));
+
+    inbox.reply = (res) => res.writeHead(202).end();
+    const restart = await promisify(execFile)(process.execPath, job('13:45:03'), {
+      env: {},
+      timeout: 5000,
+    });
+    assert.equal(JSON.parse(restart.stdout), null);
+    assert.equal(app.notices.length, 2);
+    assert.equal(state().notifications.immediate.status, 'sending');
+    assert.equal(state().notifications.immediateHistory, undefined);
+
+    app.setTime('13:45:04');
+    if (replacement === 'probe') {
+      assert.equal(await recoverTradingNotifications(source), false);
+      assert.equal(state().notifications.immediate.probe, true);
+    } else {
+      const fresh = source.snapshot;
+      source.snapshot = () => {
+        const snapshot = fresh();
+        snapshot.cash.status = 'error';
+        return snapshot;
+      };
+      assert.equal(await monitorTradingNotifications(source), 'accepted');
+      assert.deepEqual(state().notifications.immediate.reasons, ['account_fault']);
+    }
+    assert.equal(await monitorTradingNotifications(source), null);
+    assert.deepEqual(state().notifications.immediateHistory, [
+      { at: at('13:45:02'), status: 'interrupted', reasons: ['control_fault'] },
+    ]);
+    assert.deepEqual(state().control.failures, ['transition', 'notification']);
+    assert.equal(app.notices.length, 3);
+    assert.deepEqual(app.orders, []);
+  });
+
+test('an outage and an unapproved probe leave the buy hold without creating send history', async (t) => {
+  const app = await setup(t);
+  const { source, state } = app;
+  const approvedChannel = source.notificationChannel;
+  recordTradingNotificationOutage(source);
+  source.notificationChannel = { ...approvedChannel, approval: undefined };
+  assert.equal(await recoverTradingNotifications(source), false);
+  assert.equal(state().notifications.immediate.status, 'unapproved');
+  assert.deepEqual(state().control.failures, ['notification']);
+  assert.equal(app.notices.length, 1);
+
+  source.notificationChannel = approvedChannel;
+  app.setTime('13:45:02');
+  assert.equal(await recoverTradingNotifications(source), true);
+  assert.equal(state().notifications.immediateHistory, undefined);
+  assert.deepEqual(state().control.failures, []);
+  assert.equal(app.notices.length, 2);
+  assert.deepEqual(app.orders, []);
 });

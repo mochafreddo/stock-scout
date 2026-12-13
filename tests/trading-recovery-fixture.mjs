@@ -48,13 +48,13 @@ export function session(directory, port, now) {
 export async function setup(t, supervision = false) {
   const orders = [];
   const notices = [];
-  const inbox = { loseBuy: false };
+  const inbox = { loseBuy: false, reply: (res) => res.writeHead(202).end() };
   const server = createServer(async (req, res) => {
     const body = await json(req);
     assert.equal(req.method, 'POST');
     if (req.url === '/notifications') {
       notices.push(body);
-      return res.writeHead(202).end();
+      return inbox.reply(res);
     }
     assert.equal(req.url, '/api/v1/orders');
     orders.push(body);

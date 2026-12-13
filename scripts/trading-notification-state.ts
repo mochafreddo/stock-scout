@@ -15,6 +15,7 @@ type Reason =
 type Immediate = {
   at: string;
   reasons: Reason[];
+  probe?: true;
 } & (
   | { status: Exclude<TradingNotificationDelivery, 'accepted'> | 'pending' | 'sending' | 'outage' }
   | { status: 'accepted'; revision: string; target: string }
@@ -39,6 +40,9 @@ export type TradingNotifications = {
     risk: { stage: number; unconfirmed: boolean };
   };
   immediate?: Immediate;
+  immediateHistory?: (Pick<Immediate, 'at' | 'reasons' | 'probe'> & {
+    status: 'accepted' | 'rejected' | 'unknown' | 'interrupted';
+  })[];
 };
 
 export function newTradingNotifications(): TradingNotifications {
@@ -99,6 +103,25 @@ export function observeTradingNotifications(
   return reasons;
 }
 
+export function archiveTradingImmediateAttempt(notices: TradingNotifications) {
+  const last = notices.immediate;
+  if (
+    !last ||
+    last.status === 'pending' ||
+    last.status === 'outage' ||
+    last.status === 'unapproved'
+  )
+    return;
+  const { at, reasons, status, probe } = last;
+  notices.immediateHistory ??= [];
+  notices.immediateHistory.push({
+    at,
+    reasons,
+    status: status === 'sending' ? 'interrupted' : status,
+    ...(probe && { probe }),
+  });
+}
+
 export function queueTradingNotification(
   notices: TradingNotifications,
   reasons: Reason[],
@@ -106,8 +129,8 @@ export function queueTradingNotification(
 ) {
   if (!validTime(at)) throw new Error('invalid_notification_time');
   const last = notices.immediate;
-  if (last?.status === 'pending' || last?.status === 'sending')
-    reasons = [...new Set([...last.reasons, ...reasons])];
+  if (last?.status === 'pending') reasons = [...new Set([...last.reasons, ...reasons])];
+  archiveTradingImmediateAttempt(notices);
   const notice = { status: 'pending', at, reasons } as const;
   notices.immediate = notice;
   return notice;
