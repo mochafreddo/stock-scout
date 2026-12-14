@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { monitorTradingControl } from '../scripts/trading-order-owner.ts';
 import { openConsole } from './trading-console-fixture.mjs';
-import { setupControl } from './trading-control-fixture.mjs';
+import { prepareCancellableBuy, setupControl } from './trading-control-fixture.mjs';
 
 const { chromium } = createRequire(import.meta.url)('playwright-core');
 
@@ -93,11 +93,7 @@ for (const width of [320, 390]) {
   test(`mobile stop at ${width}px keeps reservations until reconciliation and rejects stale resume`, async (t) => {
     const { open, run, source, requests } = await setupControl(t);
     await run();
-    const snapshot = source.snapshot();
-    const buy = snapshot.orders.data[1];
-    buy.cancellable = true;
-    buy.buyHold.remainingPrincipal = '160';
-    source.snapshot = () => snapshot;
+    const { snapshot, buy } = prepareCancellableBuy(source);
     const app = await open();
     const { page, checkScreen, tap } = await login(t, app, width);
     await tap('button', '긴급 중지');
@@ -140,7 +136,9 @@ for (const width of [320, 390]) {
     const reconciled = (await checkScreen('모의 운용', 200)).control;
     assert.deepEqual(reconciled.reasons, []);
     assert.equal(reconciled.orders[1].progress.reservedUsdCents, '0');
-    assert.match(await progress.innerText(), /예약 0센트/);
+    const finalBuy = progress.getByRole('listitem').filter({ hasText: '매수' });
+    assert.match(await finalBuy.innerText(), /매수 · CANCELED/);
+    assert.match(await finalBuy.innerText(), /누적 체결 0주 · 예약 0센트/);
     assert.ok(await progress.getByText(source.now(), { exact: true }).isVisible());
     assert.deepEqual(requests.slice(2), [
       { accountId: source.scope.accountId, orderId: 'BUY', remainingPrincipal: '160' },

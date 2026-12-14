@@ -3,7 +3,7 @@ import { StatementSync } from 'node:sqlite';
 import { test } from 'node:test';
 import * as trading from '../scripts/trading-order-owner.ts';
 import { simulateTradingRisk } from '../scripts/trading-risk.ts';
-import { setupControl as setup } from './trading-control-fixture.mjs';
+import { prepareCancellableBuy, setupControl as setup } from './trading-control-fixture.mjs';
 import { applyLoss, executionFixture } from './trading-execution-fixture.mjs';
 
 test('a durable authenticated stop during refresh wins over both pending signals and survives restart', async (t) => {
@@ -83,11 +83,7 @@ test('stopping after dispatch cancels only the confirmed buy once and shows prog
   const { open, run, requests, source } = await setup(t);
   const app = await open();
   await run();
-  const snapshot = source.snapshot();
-  const buy = snapshot.orders.data[1];
-  buy.cancellable = true;
-  buy.buyHold.remainingPrincipal = '160';
-  source.snapshot = () => snapshot;
+  const { snapshot, buy } = prepareCancellableBuy(source);
   assert.equal(await app.send(await app.form('stop')), 303);
   assert.deepEqual(requests.slice(2), [
     { accountId: source.scope.accountId, orderId: 'BUY', remainingPrincipal: '160' },

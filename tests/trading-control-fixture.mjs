@@ -94,3 +94,12 @@ export async function setupControl(t) {
   }
   return { open, owner, run, status, source, requests, port: receiver.address().port };
 }
+
+export function prepareCancellableBuy(source) {
+  const snapshot = source.snapshot();
+  const buy = snapshot.orders.data[1];
+  buy.cancellable = true;
+  buy.buyHold.remainingPrincipal = '160';
+  source.snapshot = () => snapshot;
+  return { snapshot, buy };
+}
