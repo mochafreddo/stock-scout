@@ -17,3 +17,29 @@
 독립 검증에는 `coverage: 'independent'`인 프레임을 사용하세요. `exploratory`에는 증거가 일부 확보된 날의 누락 사유가 포함됩니다. `missing`은 해당 날짜에서 재현에 필요한 자료를 확보하지 못했음을 뜻합니다. `coverage.fiveYears`와 `coverage.recentThreeYears`는 각각 시작일 제외, 끝일 포함 구간의 관측 날짜·독립 검증 가능일·탐색일·누락일을 표시합니다. `unconfirmedUniverseDates`는 과거 종목군과 생존 편향이 미해결인 날입니다. 집계는 요청한 `cutoffs`를 기준으로 하므로 전체 거래일을 평가하려면 그 목록을 입력해야 합니다.
 
 실제 장기 보관 권한, 과거 전체 종목군, 주문 가능 시각의 호가·세션 및 5년 자료 확보 범위는 확인이 필요합니다. [합성 검사](../tests/trading-replay.test.mjs)는 저장소 루트에서 `node --test tests/trading-replay.test.mjs`로 실행하세요.
+
+## 요청에서 빠진 거래일 확인하기
+
+허용된 자료를 읽는 `load`의 반환값에 `coverageCalendar`를 추가하세요. 미국 시장 전체의 날짜별 `sessions` 결과를 휴장일도 포함해 하루 한 건씩 넣으세요. 종목별 일정은 사용할 수 없습니다. 미국 동부 시간으로 `through` 다음 날부터 조회한 결과는 제외합니다. 그 뒤에도 한 날짜에 결과가 여러 건 남거나 조회 시각·정규장 일정이 불명확하면 해당 날짜를 미확인으로 표시합니다. 이 달력은 누락 점검에만 쓰며 당시 전략이 사용한 일정·호가·종목군을 보완하지 않습니다.
+
+```ts
+const result = replayTradingHistory(request, load);
+if (result.status === 'replayed') {
+  console.log(result.coverage.calendarAudit);
+} else {
+  console.log(result.blockers);
+}
+```
+
+달력을 생략하면 `calendarAudit`은 `null`입니다. 빈 배열을 넣으면 전체 구간의 일정이 미확인입니다. `fiveYears`와 `recentThreeYears`에서 다음 항목을 각각 확인하세요.
+
+| 항목 | 해석 |
+| --- | --- |
+| `unconfirmedCalendarRanges` | 거래일인지 확인할 수 없는 날짜 범위입니다. 휴장일로 간주하지 마세요. |
+| `missingCutoffDates` | 정규장이 열렸지만 요청 목록에 없는 날입니다. |
+| `observedRanges` | 적격 종목 하나 이상에서 주문 시간대 가격 또는 일봉 시가를 확인한 연속 거래일 구간입니다. 양 끝을 포함하며 확인된 휴장일은 구간을 끊지 않습니다. |
+| `missingMarketDataDates` | 정규장이 열렸지만 위 가격 근거가 없는 날입니다. 요청에서 빠진 거래일도 포함합니다. |
+| `unconfirmedUniverseDates` | 당시 종목군이 확인되지 않아 생존 편향을 배제할 수 없는 거래일입니다. |
+| `executionEvidenceDates` | 한 종목 이상에서 주문 시점의 가격·호가·세션·거래 조건을 함께 확인한 날입니다. |
+
+가격을 관측한 구간만으로 전체 시장의 자료 확보나 독립 검증 적격성을 판단하지 마세요. 예를 들어 가격만 있고 호가가 없는 날은 관측 구간에 포함될 수 있습니다. 주문 근거와 독립 검증 여부는 각 프레임의 `listings[].execution`, `coverage`, `reasons`에서 확인하세요.

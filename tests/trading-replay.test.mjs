@@ -338,3 +338,81 @@ test('keeps known market and candle evidence when a later revision is present in
   assert.equal(revised.listings[0].execution.session.endTime, '2025-11-28T17:30:00Z');
   assert.equal(revised.listings[0].bars.at(-1).closePrice, '103');
 });
+
+test('audits omitted sessions separately from holidays and days with no calendar proof', () => {
+  const day = executableDay();
+  const result = replayTradingHistory(request, () => ({
+    days: [day],
+    disclosures: [],
+    coverageCalendar: day.calendar.slice(0, 3),
+  }));
+  const audit = result.coverage.calendarAudit.recentThreeYears;
+  assert.deepEqual(audit.missingCutoffDates, ['2025-11-26']);
+  assert.deepEqual(audit.unconfirmedCalendarRanges, [
+    { from: '2022-11-29', through: '2025-11-25' },
+  ]);
+  assert.deepEqual(audit.unconfirmedUniverseDates, ['2025-11-26']);
+  assert.deepEqual(audit.observedRanges, [{ from: date, through: date }]);
+  assert.deepEqual(result.coverage.fiveYears.missingDates, []);
+  assert.equal(result.frames.length, 1);
+});
+
+test('calendar evidence cannot fill a market data gap or reconstruct historical order evidence', () => {
+  const day = executableDay();
+  const earlier = '2025-11-26';
+  const cutoffs = [{ date: earlier, asOf: `${earlier}T14:45:00Z` }, ...request.cutoffs];
+  const data = {
+    coverageCalendar: day.calendar.slice(0, 4),
+    days: [
+      {
+        ...day,
+        date: earlier,
+        listing: { ...day.listing, basis: 'current_only' },
+        calendar: [{ ...day.calendar[2], retrievedAt: `${earlier}T13:00:00Z` }],
+      },
+      { ...day, quotes: [] },
+    ],
+    disclosures: [],
+  };
+  const result = replayTradingHistory({ ...request, cutoffs }, () => data);
+  const audit = result.coverage.calendarAudit.fiveYears;
+  assert.deepEqual(audit.missingCutoffDates, ['2025-11-25']);
+  assert.deepEqual(audit.missingMarketDataDates, ['2025-11-25', earlier]);
+  assert.deepEqual(audit.observedRanges, [{ from: date, through: date }]);
+  assert.deepEqual(audit.unconfirmedUniverseDates, ['2025-11-25', earlier]);
+  assert.deepEqual(audit.executionEvidenceDates, []);
+  assert.deepEqual(result.coverage.fiveYears.independentDates, []);
+});
+
+test('ignores later calendar corrections, flags ties and keeps the three and five year boundaries', () => {
+  const day = executableDay();
+  const today = day.calendar[0];
+  const holiday = day.calendar[1];
+  const coverageCalendar = [
+    today,
+    { ...today, retrievedAt: '2025-11-29T12:00:00Z' },
+    holiday,
+    holiday,
+    day.calendar[2],
+  ];
+  const result = replayTradingHistory(request, () => ({ days: [day], coverageCalendar }));
+  const { fiveYears, recentThreeYears } = result.coverage.calendarAudit;
+  assert.deepEqual(fiveYears.executionEvidenceDates, [date]);
+  assert.deepEqual(fiveYears.unconfirmedCalendarRanges, [
+    { from: '2020-11-29', through: '2025-11-25' },
+    { from: '2025-11-27', through: '2025-11-27' },
+  ]);
+  assert.equal(recentThreeYears.unconfirmedCalendarRanges[0].from, '2022-11-29');
+  assert.deepEqual(recentThreeYears.executionEvidenceDates, [date]);
+  assert.equal(replayTradingHistory(request, () => ({ days: [day] })).coverage.calendarAudit, null);
+});
+
+test('prior bars alone never establish a price on the replay date', () => {
+  const day = executableDay();
+  const audit = replayTradingHistory(request, () => ({
+    days: [{ ...day, prices: [], quotes: [], dailyOpens: [] }],
+    coverageCalendar: [day.calendar[0]],
+  })).coverage.calendarAudit.fiveYears;
+  assert.deepEqual(audit.observedRanges, []);
+  assert.deepEqual(audit.missingMarketDataDates, [date]);
+});

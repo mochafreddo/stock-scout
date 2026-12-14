@@ -60,6 +60,7 @@ type ReplayDay = {
 };
 export type TradingReplayEvidence = {
   days: readonly ReplayDay[];
+  coverageCalendar?: Calendar;
   disclosures?: readonly FilingRevision[];
 };
 
@@ -203,17 +204,24 @@ function replayUniverse({ date, asOf }: Cutoff, day: ReplayDay | undefined, cale
   return { universe, listings: candidates } as const;
 }
 
-function regularSession(date: string, calendar: Calendar) {
-  const result = calendar.find(({ source }) => source.date === date);
+function regularInterval(date: string, result: Calendar[number] | undefined) {
   if (
     result?.status !== 'success' ||
     !matchesSessionQuery(result.source, result.data, result.status, date)
   )
-    return null;
+    return undefined;
   const today = result.data[0].today;
-  if (!record(today)) return null;
+  if (!record(today)) return undefined;
+  if (today.regularMarket === null) return null;
   const interval = parseSessionInterval(today.regularMarket, date, 'regularMarket');
-  if (typeof interval === 'string') return null;
+  return typeof interval === 'string' ? undefined : interval;
+}
+
+function regularSession(date: string, calendar: Calendar) {
+  const result = calendar.find(({ source }) => source.date === date);
+  if (!result) return null;
+  const interval = regularInterval(date, result);
+  if (!interval) return null;
   return { ...interval, source: 'tossinvest', availableAt: result.retrievedAt };
 }
 
@@ -275,7 +283,7 @@ function replayExecution(
   asOf: string,
   session: Session | null,
 ) {
-  if (!session) return { execution: null, reasons: [] };
+  if (!session) return { execution: null, priceObserved: false, reasons: [] };
 
   const reasons = [];
   const price = marketObservation(day.prices, identity, asOf, session);
@@ -311,7 +319,7 @@ function replayExecution(
           },
         }
       : null;
-  return { execution, reasons };
+  return { execution, priceObserved: validPrice, reasons };
 }
 
 function replayFrame(
@@ -333,10 +341,13 @@ function replayFrame(
   else if (!executionSession) reasons.add('ORDER_WINDOW_UNCONFIRMED');
   if (day && day.sampleUse !== 'untouched') reasons.add('SAMPLE_NOT_INDEPENDENT');
   const listings = universe.listings.map(({ eligibility, bars, ...identity }) => {
-    const { execution, reasons: executionReasons } =
-      eligibility.eligible && day
-        ? replayExecution(day, identity, asOf, executionSession)
-        : { execution: null, reasons: [] };
+    const {
+      execution,
+      priceObserved,
+      reasons: executionReasons,
+    } = eligibility.eligible && day
+      ? replayExecution(day, identity, asOf, executionSession)
+      : { execution: null, priceObserved: false, reasons: [] };
     for (const reason of executionReasons) reasons.add(reason);
     if (
       !eligibility.eligible &&
@@ -355,7 +366,15 @@ function replayFrame(
           }
         : null;
     if (dailyOpen) reasons.add('DAILY_OPEN_ONLY');
-    return { ...identity, eligibility, bars, execution, dailyOpen, executionReasons };
+    return {
+      ...identity,
+      eligibility,
+      bars,
+      execution,
+      priceObserved,
+      dailyOpen,
+      executionReasons,
+    };
   });
   const observed = !!session || universe.universe === 'point_in_time' || listings.length > 0;
   let coverage: 'independent' | 'exploratory' | 'missing' = 'missing';
@@ -402,6 +421,74 @@ function horizon(through: string, years: number, frames: TradingReplayFrame[]) {
   };
 }
 
+function auditCalendar(
+  calendar: Calendar,
+  frames: TradingReplayFrame[],
+  window: ReturnType<typeof horizon>,
+) {
+  const sessions = Map.groupBy(
+    calendar.filter(
+      (row) =>
+        !validTime(row.retrievedAt) || usDate.format(new Date(row.retrievedAt)) <= window.through,
+    ),
+    (row) => row.source.date,
+  );
+  const byDate = new Map(frames.map((frame) => [frame.date, frame]));
+  type Range = { from: string; through: string };
+  const observedRanges: Range[] = [];
+  const unconfirmedCalendarRanges: Range[] = [];
+  const missingCutoffDates: string[] = [];
+  const missingMarketDataDates: string[] = [];
+  const executionEvidenceDates: string[] = [];
+  const unconfirmedUniverseDates: string[] = [];
+  let active: Range | undefined;
+  let unknown: Range | undefined;
+  const cursor = new Date(window.after);
+  while (cursor.toISOString().slice(0, 10) < window.through) {
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
+    const date = cursor.toISOString().slice(0, 10);
+    const rows = sessions.get(date);
+    const row = rows?.length === 1 ? rows[0] : undefined;
+    const regular =
+      row?.source.provider === 'tossinvest' && validTime(row.retrievedAt)
+        ? regularInterval(date, row)
+        : undefined;
+    if (regular === undefined) {
+      if (!unknown) {
+        unknown = { from: date, through: date };
+        unconfirmedCalendarRanges.push(unknown);
+      }
+      unknown.through = date;
+      active = undefined;
+      continue;
+    }
+    unknown = undefined;
+    if (regular === null) continue;
+    const frame = byDate.get(date);
+    if (!frame) missingCutoffDates.push(date);
+    if (frame?.universe !== 'point_in_time') unconfirmedUniverseDates.push(date);
+    if (!frame?.listings.some((listing) => listing.priceObserved || listing.dailyOpen)) {
+      missingMarketDataDates.push(date);
+      active = undefined;
+      continue;
+    }
+    if (frame.listings.some((listing) => listing.execution)) executionEvidenceDates.push(date);
+    if (!active) {
+      active = { from: date, through: date };
+      observedRanges.push(active);
+    }
+    active.through = date;
+  }
+  return {
+    observedRanges,
+    missingCutoffDates,
+    missingMarketDataDates,
+    executionEvidenceDates,
+    unconfirmedCalendarRanges,
+    unconfirmedUniverseDates,
+  };
+}
+
 export function replayTradingHistory(
   request: TradingReplayRequest,
   load: () => TradingReplayEvidence,
@@ -431,13 +518,22 @@ export function replayTradingHistory(
   const frames = ordered.map((cutoff) =>
     replayFrame(cutoff, days.get(cutoff.date), data.disclosures),
   );
+  const fiveYears = horizon(through, 5, frames);
+  const recentThreeYears = horizon(through, 3, frames);
+  const calendar = data.coverageCalendar;
   return {
     status: 'replayed',
     frames,
     coverage: {
       scope: 'requested_cutoffs',
-      fiveYears: horizon(through, 5, frames),
-      recentThreeYears: horizon(through, 3, frames),
+      fiveYears,
+      recentThreeYears,
+      calendarAudit: calendar
+        ? {
+            fiveYears: auditCalendar(calendar, frames, fiveYears),
+            recentThreeYears: auditCalendar(calendar, frames, recentThreeYears),
+          }
+        : null,
     },
   } as const;
 }
