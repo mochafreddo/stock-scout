@@ -14,6 +14,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { pairContenders, waitForContenders } from './trading-sqlite-contention.mjs';
 
 const script = new URL('../scripts/investment-report.ts', import.meta.url).pathname;
 const at = '2026-11-28T01:00:00Z';
@@ -96,6 +97,10 @@ async function fixture(t, { reply, listingCount = 1, secPages = {} } = {}) {
   writeFileSync(
     preload,
     `
+    if (process.env.CONTEND) {
+      const { synchronizeFirstOpen } = await import(${JSON.stringify(new URL('./trading-sqlite-contention.mjs', import.meta.url).href)});
+      synchronizeFirstOpen();
+    }
     if (process.env.STOP_BEFORE === 'delivery-record') {
       const {StatementSync} = await import('node:sqlite');
       const run = StatementSync.prototype.run;
@@ -168,6 +173,8 @@ async function fixture(t, { reply, listingCount = 1, secPages = {} } = {}) {
   });
   function start(time = at, options = {}) {
     const child = spawn(process.execPath, [script, '--send', '--at', time], {
+      stdio: options.CONTEND ? ['ignore', 'pipe', 'pipe', 'pipe'] : 'pipe',
+      timeout: options.CONTEND ? 15000 : undefined,
       env: {
         PATH: process.env.PATH,
         NODE_OPTIONS: '--import=' + preload,
@@ -308,6 +315,34 @@ test('the running owner keeps its delivery across overlapping --send calls for o
   assert.deepEqual(
     f.events.map((e) => e.method),
     ['responses', 'sendMessage', 'responses', 'sendMessage'],
+  );
+});
+
+test('simultaneous first opens deliver one report and a restart does not repeat it', async (t) => {
+  const f = await fixture(t);
+  const pair = pairContenders(t);
+  const attempts = Array.from({ length: 2 }, () => {
+    const attempt = f.start(at, { CONTEND: '1' });
+    pair(attempt.child);
+    return attempt;
+  });
+  const results = await waitForContenders(attempts);
+  const outcomes = results.map(({ code, stdout, stderr }) => {
+    assert.equal(code, 0, stdout + stderr);
+    const result = JSON.parse(stdout);
+    return result.delivery ?? result.status;
+  });
+  assert.deepEqual(outcomes.sort(), ['accepted', 'in_progress']);
+  assert.deepEqual(
+    f.events.map((event) => event.method),
+    ['responses', 'sendMessage'],
+  );
+  const repeated = await f.start().done;
+  assert.equal(repeated.code, 0, repeated.stderr);
+  assert.equal(JSON.parse(repeated.stdout).delivery, 'accepted');
+  assert.deepEqual(
+    f.events.map((event) => event.method),
+    ['responses', 'sendMessage'],
   );
 });
 

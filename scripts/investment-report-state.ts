@@ -24,12 +24,12 @@ export function openReportState(directory: string, tradeDate: string) {
   } finally {
     closeSync(fd);
   }
-  const db = new DatabaseSync(path);
+  const db = new DatabaseSync(path, { timeout: 50 });
   try {
     // Exclusive mode keeps this process's lock across durable commits and releases it on death.
-    db.exec(`PRAGMA locking_mode=EXCLUSIVE;
-      PRAGMA synchronous=EXTRA;
+    db.exec(`PRAGMA synchronous=EXTRA;
       BEGIN EXCLUSIVE;
+      PRAGMA locking_mode=EXCLUSIVE;
       CREATE TABLE IF NOT EXISTS attempts (effect TEXT PRIMARY KEY, outcome TEXT NOT NULL);
       COMMIT;`);
     const parent = openSync(

@@ -10,6 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { json } from 'node:stream/consumers';
 import { test } from 'node:test';
 import { startTradingConsole } from '../scripts/trading-console.ts';
+import { controlStatus } from '../scripts/trading-control.ts';
 import { createTradingForward, runTradingForwardDay } from '../scripts/trading-forward.ts';
 import * as ownerStore from '../scripts/trading-order-owner.ts';
 import { simulateTradingRisk } from '../scripts/trading-risk.ts';
@@ -636,6 +637,73 @@ for (const mode of [
       assert.equal(first.inbox.requests.length, 1);
       if (mode !== 'before orders')
         assert.ok(first.state().control.failures.includes('notification'));
+    }
+  });
+}
+
+for (const [rate, stage, stop] of [
+  [800, 20, 'buy_stop'],
+  [700, 30, 'strategy_stop'],
+]) {
+  test(`monitoring and pre-send repair preserve the same ${stage}% loss through rebound`, async (t) => {
+    const { monitorTradingNotifications, runTradingWithNotifications } = await import(
+      '../scripts/trading-notification-workflow.ts'
+    );
+    for (const path of ['monitor', 'pre-send']) {
+      const { control, owner, plan, state, inbox } = await setup(t);
+      const refresh = owner.refresh;
+      const original = refresh();
+      const day = original.risk.day;
+      await monitorTradingNotifications(control, { ...day, flows: null });
+      assert.equal(state().journal.pendingDate, day.date, path);
+      assert.deepEqual(controlStatus(control.scope, state()).reasons, ['risk_unconfirmed'], path);
+      assert.equal(inbox.requests.length, 1, path);
+
+      owner.refresh = () => {
+        const check = refresh();
+        check.snapshot.exchange.data = String(rate);
+        check.risk.day.account.krwPerUsdHundredths = BigInt(rate * 100);
+        check.risk.journal = simulateTradingRisk(control.scope, [check.risk.day]).journal;
+        return check;
+      };
+      if (path === 'monitor') {
+        await monitorTradingNotifications(control, owner.refresh().risk.day);
+      } else {
+        await runTradingWithNotifications(control, plan, original.snapshot, owner);
+      }
+      const confirmed = state();
+      assert.equal(confirmed.journal.pendingDate, null, path);
+      assert.deepEqual(controlStatus(control.scope, confirmed).reasons, [stop], path);
+      assert.deepEqual(confirmed.notifications.immediate.reasons, ['risk_changed'], path);
+      assert.equal(confirmed.notifications.immediate.status, 'accepted', path);
+      assert.equal(inbox.requests.length, 2, path);
+
+      const fresh = executionFixture(inbox.channel.port);
+      const restarted = {
+        ...control,
+        scope: fresh.plan.scope,
+        now: fresh.owner.now,
+        snapshot: () => fresh.owner.refresh().snapshot,
+      };
+      await monitorTradingNotifications(restarted, fresh.owner.refresh().risk.day);
+      await monitorTradingNotifications(restarted, structuredClone(day));
+      const saved = state();
+      const risk = controlStatus(control.scope, saved);
+      assert.equal(risk.stage, stage, path);
+      assert.deepEqual(risk.reasons, [stop], path);
+      assert.equal(saved.journal.entries.length, 1, path);
+      const [entry] = saved.journal.entries;
+      assert.deepEqual(
+        entry.intraday.map((mark) => mark.equityKrwE4),
+        [String(rate * 10000000)],
+        path,
+      );
+      assert.equal(entry.equityKrwE4, '10000000000', path);
+      assert.deepEqual(
+        inbox.requests.map((r) => r.path),
+        ['/notifications', '/notifications'],
+        path,
+      );
     }
   });
 }
