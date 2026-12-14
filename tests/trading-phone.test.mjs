@@ -38,10 +38,10 @@ test('phone bridge restricts peer, Host and Origin before forwarding authenticat
   const app = await fixture.open();
   const events = [];
   const report = (message) => events.push(message);
-  const denied = await phoneBridge(t, app.server, '127.0.0.1', '127.0.0.2', report);
+  const denied = await phoneBridge(t, app.server, '127.0.0.1', '127.0.0.2', report, 0);
   assert.equal((await fetch(denied)).status, 403);
   assert.deepEqual(events, ['허용 기기 주소 불일치']);
-  const url = await phoneBridge(t, app.server, '127.0.0.1', '127.0.0.1', report);
+  const url = await phoneBridge(t, app.server, '127.0.0.1', '127.0.0.1', report, 0);
   const wrongHost = await new Promise((resolve, reject) => {
     request(url, { headers: { host: 'example.invalid' } }, (res) => {
       res.resume();
@@ -102,8 +102,13 @@ test('phone diagnostics distinguish TLS from HTTP without exposing request data'
 }, async (t) => {
   const app = await (await setupControl(t)).open();
   const events = [];
-  const url = await phoneBridge(t, app.server, '127.0.0.1', '127.0.0.1', (message) =>
-    events.push(message),
+  const url = await phoneBridge(
+    t,
+    app.server,
+    '127.0.0.1',
+    '127.0.0.1',
+    (message) => events.push(message),
+    0,
   );
   await new Promise((resolve, reject) => {
     const client = connect({ host: '127.0.0.1', port: Number(new URL(url).port) });
@@ -122,4 +127,12 @@ test('phone diagnostics distinguish TLS from HTTP without exposing request data'
   });
   assert.equal(denied.status, 403);
   assert.deepEqual(events.slice(-3), ['HTTP 요청 도착', '요청 출처 불일치', 'HTTP 응답 403']);
+});
+
+test('phone bridge fails on the requested port instead of exposing a fallback port', async (t) => {
+  const app = await (await setupControl(t)).open();
+  await assert.rejects(
+    phoneBridge(t, app.server, '127.0.0.1', '127.0.0.1', () => {}, app.server.address().port),
+    { code: 'EADDRINUSE' },
+  );
 });

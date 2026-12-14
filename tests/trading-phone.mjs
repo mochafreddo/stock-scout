@@ -51,7 +51,9 @@ export async function* phoneDrill({ run, source, requests }) {
   yield '새로고침 후 취소 확정, 누적 체결 0주, 예약 0센트, 제한 해제와 중지·해제 승인 이력을 확인하세요. 로그아웃 후 Enter로 종료하세요.';
 }
 
-export async function phoneBridge(t, local, address, peer, report) {
+const phonePort = 15350;
+
+export async function phoneBridge(t, local, address, peer, report, listenPort = phonePort) {
   const port = local.address().port;
   const bridge = createServer((req, res) => {
     const host = `${address}:${req.socket.localPort}`;
@@ -110,7 +112,7 @@ export async function phoneBridge(t, local, address, peer, report) {
     }
     socket.destroy();
   });
-  bridge.listen(0, address);
+  bridge.listen(listenPort, address);
   await once(bridge, 'listening');
   t.after(() => {
     bridge.close();
@@ -172,7 +174,9 @@ async function main() {
 }
 
 if (import.meta.main)
-  main().catch(() => {
-    console.error('실습이 중단됐습니다. Tailscale 연결, 임시 암호와 조작 순서를 확인하세요.');
+  main().catch((error) => {
+    if (error.code === 'EADDRINUSE' && error.port === phonePort)
+      console.error(`TCP ${phonePort} 포트가 사용 중입니다. 기존 실습이 실행 중인지 확인하세요.`);
+    else console.error('실습이 중단됐습니다. Tailscale 연결, 임시 암호와 조작 순서를 확인하세요.');
     process.exitCode = 1;
   });
