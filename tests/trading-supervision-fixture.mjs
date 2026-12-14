@@ -8,6 +8,7 @@ import { syntheticBacktestInput } from '../scripts/trading-backtest-example.ts';
 import { createTradingForward, runTradingForwardDay } from '../scripts/trading-forward.ts';
 import { freezeTradingStrategies } from '../scripts/trading-strategy.ts';
 import { runTradingReportJob } from '../scripts/trading-transition.ts';
+import { handoff, runtime } from './trading-runtime-fixture.mjs';
 
 const through = '2025-06-30';
 export const strategy = freezeTradingStrategies({
@@ -144,6 +145,9 @@ export async function transition(source, report, date) {
   const old = {
     scheduled: 'stopped',
     manual: 'stopped',
+    direct: 'stopped',
+    bootEnabled: false,
+    lastDate: date,
     inFlight: 0,
     lastDelivery: 'accepted',
     checkedAt: `${date}T13:44:03Z`,
@@ -153,6 +157,7 @@ export async function transition(source, report, date) {
     mode: 'synthetic',
     version,
     observedAt: `${date}T13:44:04Z`,
+    runtime: runtime(source.scope, version, `${date}T13:44:04Z`),
     configuration: 'verified',
     schedule: 'verified',
     permissions: 'verified',
@@ -167,6 +172,7 @@ export async function transition(source, report, date) {
     receipt: { date, recipient, confirmedAt: `${date}T13:44:01Z` },
     approval: {
       action: 'approve_transition',
+      ...handoff(date),
       accountId: source.scope.accountId,
       strategyVersion: strategy.version,
       recipient,

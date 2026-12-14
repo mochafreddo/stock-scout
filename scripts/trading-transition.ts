@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { usDate } from './toss-sessions.ts';
+import { usDate, validDate } from './toss-sessions.ts';
 import { laterThan, record, validTime } from './toss-values.ts';
 import { captureTradingSource, type TradingControlSource } from './trading-control.ts';
 import type { ExecutionPlan, ExecutionResult } from './trading-execution.ts';
@@ -79,15 +79,56 @@ const required = {
 type Shutdown = {
   scheduled: 'stopped';
   manual: 'stopped';
+  direct: 'stopped';
+  bootEnabled: false;
+  lastDate: string;
   inFlight: 0;
   lastDelivery: 'accepted' | 'rejected' | 'not_sent';
   checkedAt: string;
+};
+
+const inactivePaths = {
+  mac: { scheduled: 'stopped', manual: 'blocked', tokenRefresh: 'stopped', inFlight: 0 },
+  dot: { scheduled: 'stopped', direct: 'blocked', inFlight: 0 },
+  mcp: { connected: false, toolAccess: 'blocked', inFlight: 0 },
+} as const;
+
+type RuntimeAccess = { user: string; orderKey: boolean; writeAttempts: boolean };
+type RuntimeStorage = { state: string; credential: string };
+
+type RuntimeRoute = {
+  host: 'oci';
+  instance: string;
+  client: string;
+  tossState: string;
+  attempts: string;
+  version: string;
+  node: string;
 };
 
 export type TradingTransitionEvidence = Partial<
   typeof required & {
     observedAt: string;
     version: string;
+    runtime: typeof inactivePaths & {
+      accountId: string;
+      strategyVersion: string;
+      observedAt: string;
+      timer: {
+        firstDate: string;
+        timezone: string;
+        active: boolean;
+        enabled: boolean;
+        persistent: boolean;
+      };
+      scheduled: RuntimeRoute;
+      manual: RuntimeRoute;
+      paper: RuntimeStorage;
+      live: RuntimeStorage;
+      orderUser: string;
+      report: RuntimeAccess;
+      alert: RuntimeAccess;
+    };
     receipt: { date: string; recipient: string; confirmedAt: string };
     approval: {
       action: 'approve_transition';
@@ -96,14 +137,91 @@ export type TradingTransitionEvidence = Partial<
       recipient: string;
       version: string;
       approvedAt: string;
+      lastDate: string;
+      nextDate: string;
+      timezone: string;
     };
     investmentReport: Shutdown;
     candidateAlert: Shutdown;
   }
 >;
 
+function runtimeId(value: unknown) {
+  return typeof value === 'string' && /^[a-z0-9][a-z0-9_-]*$/.test(value) && value !== 'unknown';
+}
+
+function validTimeZone(zone: string) {
+  if (typeof zone !== 'string') return false;
+  try {
+    new Intl.DateTimeFormat('en', { timeZone: zone });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function follows(time: unknown, previous: unknown) {
   return validTime(time) && validTime(previous) && laterThan(time, previous);
+}
+
+function runtimeBlockers(
+  scope: TradingControlSource['scope'],
+  { runtime, version, observedAt, approval }: TradingTransitionEvidence,
+) {
+  if (!runtime) return ['runtime'];
+  const blockers: string[] = [];
+  const { paper, live, orderUser, report, alert, scheduled: route } = runtime;
+  const stores = [paper?.state, live?.state, route?.tossState, route?.attempts];
+  if (
+    !stores.every(runtimeId) ||
+    new Set(stores).size !== stores.length ||
+    !runtimeId(paper?.credential) ||
+    !runtimeId(live?.credential) ||
+    paper.credential === live.credential
+  )
+    blockers.push('stateIsolation');
+  if (
+    !runtimeId(orderUser) ||
+    [report, alert].some(
+      (access) =>
+        !runtimeId(access?.user) ||
+        access.user === orderUser ||
+        access.orderKey !== false ||
+        access.writeAttempts !== false,
+    )
+  )
+    blockers.push('authoritySeparation');
+  for (const path of ['mac', 'dot', 'mcp'] as const) {
+    if (!isDeepStrictEqual(runtime[path], inactivePaths[path])) blockers.push(path);
+  }
+  if (
+    runtime.accountId !== scope.accountId ||
+    runtime.strategyVersion !== scope.strategyVersion ||
+    runtime.observedAt !== observedAt ||
+    route?.host !== 'oci' ||
+    route.version !== version ||
+    route.node !== process.versions.node ||
+    ![route.instance, route.client, route.tossState, route.attempts].every(runtimeId) ||
+    route.tossState === route.attempts ||
+    !isDeepStrictEqual(route, runtime.manual)
+  )
+    blockers.push('runtime');
+  const timer = runtime.timer;
+  if (
+    !validDate(approval?.lastDate) ||
+    !validDate(approval?.nextDate) ||
+    approval.nextDate <= approval.lastDate ||
+    !validTime(approval.approvedAt) ||
+    approval.nextDate < usDate.format(new Date(approval.approvedAt)) ||
+    timer?.firstDate !== approval.nextDate ||
+    timer.active !== true ||
+    timer.enabled !== true ||
+    timer.persistent !== false ||
+    !validTimeZone(timer.timezone) ||
+    timer.timezone !== approval.timezone
+  )
+    blockers.push('schedule');
+  return blockers;
 }
 
 export function assessTradingTransition(
@@ -126,6 +244,7 @@ export function assessTradingTransition(
     usDate.format(new Date(observedAt)) !== usDate.format(new Date(at))
   )
     blockers.push('observedAt');
+  blockers.push(...runtimeBlockers(source.scope, evidence));
   const target = approvedTradingNotificationTarget(source.notificationChannel, 'daily');
   const daily = receipt && verifyTradingDaily(source, report, receipt.date, at, owner);
   if (!daily?.delivery) blockers.push('delivery');
@@ -151,15 +270,20 @@ export function assessTradingTransition(
     if (
       job?.scheduled !== 'stopped' ||
       job.manual !== 'stopped' ||
+      job.direct !== 'stopped' ||
+      job.bootEnabled !== false ||
+      !validDate(job.lastDate) ||
+      job.lastDate !== approval?.lastDate ||
       job.inFlight !== 0 ||
       !['accepted', 'rejected', 'not_sent'].includes(job.lastDelivery) ||
       !follows(job.checkedAt, approval?.approvedAt) ||
+      job.lastDate > usDate.format(new Date(job.checkedAt)) ||
       !validTime(observedAt) ||
       laterThan(job.checkedAt, observedAt)
     )
       blockers.push(key);
   }
-  return { mode: 'synthetic', liveAccepted: false, blockers } as const;
+  return { mode: 'synthetic', liveAccepted: false, blockers: [...new Set(blockers)] } as const;
 }
 
 export async function runTradingOrderJob(

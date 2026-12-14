@@ -87,6 +87,7 @@ export async function rehearsal(t, cap = '30000') {
       closesAt: `${date}T13:50:00Z`,
     });
     supervision.evidence.observedAt = `${date}T13:44:04Z`;
+    supervision.evidence.runtime.observedAt = supervision.evidence.observedAt;
     return active;
   }
   day(0);

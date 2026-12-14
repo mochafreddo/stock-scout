@@ -551,3 +551,39 @@ test('a failed snapshot still records an account fault when recovery approval ex
   assert.deepEqual(app.state().control.failures, ['transition']);
   assert.deepEqual(app.orders, []);
 });
+
+test('runtime isolation failures stop orders and incomplete conflict checks prevent recovery', async (t) => {
+  const app = await setup(t);
+  const { source, report, orders, state } = app;
+  const unsafe = structuredClone(app.evidence);
+  unsafe.runtime.report = { ...unsafe.runtime.report, writeAttempts: true };
+  assert.deepEqual(await app.run(unsafe), [{ status: 'held', reason: 'transition' }]);
+  assert.deepEqual(orders, []);
+  app.setTime('13:45:06');
+  const safe = healthy(app);
+  const decision = approval(app, safe);
+  for (const [field, change, reason] of [
+    ['paper', { state: safe.runtime.live.state }, 'stateIsolation'],
+    ['paper', { credential: safe.runtime.live.credential }, 'stateIsolation'],
+    ['live', { state: safe.runtime.scheduled.tossState }, 'stateIsolation'],
+    ['report', { orderKey: true }, 'authoritySeparation'],
+    ['alert', { writeAttempts: true }, 'authoritySeparation'],
+    ['alert', { user: safe.runtime.orderUser }, 'authoritySeparation'],
+    ['mac', { tokenRefresh: 'active' }, 'mac'],
+    ['dot', { scheduled: 'unknown' }, 'dot'],
+    ['mcp', { connected: true }, 'mcp'],
+    ['mcp', { inFlight: 1 }, 'mcp'],
+    ['mcp', { toolAccess: undefined }, 'mcp'],
+  ]) {
+    const facts = structuredClone(safe);
+    Object.assign(facts.runtime[field], change);
+    const result = await recoverTradingTransition(source, report, facts, decision);
+    assert.ok(result.blockers.includes(reason), reason);
+    assert.deepEqual(state().control.failures, ['transition']);
+  }
+  assert.equal(
+    (await recoverTradingTransition(source, report, safe, decision)).outcome,
+    'recovered',
+  );
+  assert.deepEqual(orders, []);
+});

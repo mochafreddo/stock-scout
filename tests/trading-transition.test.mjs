@@ -23,6 +23,7 @@ import {
   runTradingReportJob,
 } from '../scripts/trading-transition.ts';
 import { executionFixture } from './trading-execution-fixture.mjs';
+import { handoff, runtime } from './trading-runtime-fixture.mjs';
 
 const date = '2025-09-30';
 const next = '2025-10-01';
@@ -235,6 +236,9 @@ function evidence({ source }) {
   const old = {
     scheduled: 'stopped',
     manual: 'stopped',
+    direct: 'stopped',
+    bootEnabled: false,
+    lastDate: date,
     inFlight: 0,
     lastDelivery: 'accepted',
     checkedAt: `${date}T13:45:03Z`,
@@ -242,6 +246,7 @@ function evidence({ source }) {
   return {
     mode: 'synthetic',
     observedAt: `${date}T13:45:04Z`,
+    runtime: runtime(source.scope, version, `${date}T13:45:04Z`),
     version,
     configuration: 'verified',
     schedule: 'verified',
@@ -257,6 +262,7 @@ function evidence({ source }) {
     receipt: { date, recipient: 'synthetic-inbox', confirmedAt: `${date}T13:45:01Z` },
     approval: {
       action: 'approve_transition',
+      ...handoff(date),
       accountId: source.scope.accountId,
       strategyVersion: source.scope.strategyVersion,
       recipient: 'synthetic-inbox',
@@ -589,4 +595,77 @@ test('order jobs reject a replaced refresh callback before leaving the snapshot 
   assert.equal(result[0].status, 'held');
   assert.deepEqual(state().sessions, []);
   assert.deepEqual(requests, [daily]);
+});
+
+test('summary flags alone cannot establish a shared OCI runtime', async (t) => {
+  const app = await rehearsed(t);
+  const facts = { ...app.evidence, runtime: undefined };
+  assert.ok(assessTradingTransition(app.source, app.report, facts).blockers.includes('runtime'));
+});
+
+test('the scheduled and manual OCI routes must share one scoped client, release and attempt ledger', async (t) => {
+  const { source, report, evidence } = await rehearsed(t);
+  const check = (runtime) =>
+    assessTradingTransition(source, report, { ...evidence, runtime }).blockers;
+  const good = evidence.runtime;
+  assert.deepEqual(check(good), []);
+  for (const key of ['accountId', 'strategyVersion', 'observedAt'])
+    assert.ok(check({ ...good, [key]: 'other' }).includes('runtime'), key);
+  for (const key of ['host', 'instance', 'client', 'tossState', 'attempts', 'node', 'version']) {
+    const manual = { ...good.manual, [key]: 'other' };
+    assert.ok(check({ ...good, manual }).includes('runtime'), key);
+    const empty = { ...manual, [key]: '' };
+    assert.ok(check({ ...good, manual: empty, scheduled: empty }).includes('runtime'), key);
+  }
+  for (const change of [
+    { node: '0.0.0' },
+    { version: 'b'.repeat(40) },
+    { host: 'mac' },
+    { attempts: good.manual.tossState },
+  ]) {
+    const route = { ...good.manual, ...change };
+    assert.ok(check({ ...good, scheduled: route, manual: route }).includes('runtime'));
+  }
+});
+
+test('handoff rejects missing final dates, overlapping or skipped slots and reboot replay', async (t) => {
+  const { source, report, evidence } = await rehearsed(t);
+  const check = (change) =>
+    assessTradingTransition(source, report, { ...evidence, ...change }).blockers;
+  const previous = { lastDate: '2025-09-29' };
+  assert.deepEqual(
+    check({
+      approval: { ...evidence.approval, ...previous, nextDate: '2025-09-30' },
+      runtime: {
+        ...evidence.runtime,
+        timer: { ...evidence.runtime.timer, firstDate: '2025-09-30' },
+      },
+      candidateAlert: { ...evidence.candidateAlert, ...previous },
+      investmentReport: { ...evidence.investmentReport, ...previous },
+    }),
+    [],
+  );
+  for (const job of ['candidateAlert', 'investmentReport']) {
+    for (const change of [
+      { lastDate: undefined },
+      { lastDate: '2025-09-29' },
+      { lastDate: '2025-10-01' },
+      { bootEnabled: true },
+      { direct: 'available' },
+    ])
+      assert.ok(check({ [job]: { ...evidence[job], ...change } }).includes(job));
+  }
+  for (const change of [
+    { firstDate: '2025-09-30' },
+    { firstDate: '2025-10-02' },
+    { persistent: true },
+    { active: false },
+    { enabled: false },
+    { timezone: undefined },
+  ])
+    assert.ok(
+      check({
+        runtime: { ...evidence.runtime, timer: { ...evidence.runtime.timer, ...change } },
+      }).includes('schedule'),
+    );
 });

@@ -97,6 +97,7 @@ export function healthy(app, checked = '13:45:03', observed = '13:45:04') {
   return {
     ...app.evidence,
     observedAt: at(observed),
+    runtime: { ...app.evidence.runtime, observedAt: at(observed) },
     investmentReport: { ...app.evidence.investmentReport, checkedAt: at(checked) },
     candidateAlert: { ...app.evidence.candidateAlert, checkedAt: at(checked) },
   };
