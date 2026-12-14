@@ -149,6 +149,7 @@ function openRecord(
     )
       throw new Error('owner_unavailable');
     verifyControl(state.control);
+    let savedMismatch = state.mismatch;
     const assessment = simulateTradingRisk(scope, [], state.journal);
     const observed = state.notifications?.observed.risk;
     if (observed && observed.crossings === undefined)
@@ -170,6 +171,8 @@ function openRecord(
       verify,
       save(at?: string) {
         verify();
+        if (state.control.manual && state.mismatch !== savedMismatch)
+          state.control.revision = randomUUID();
         const notices = state.notifications;
         if (notices && at !== undefined) {
           const reasons = observeTradingNotifications(scope, state, notices);
@@ -186,6 +189,7 @@ function openRecord(
             .changes !== 1
         )
           throw new Error('owner_unavailable');
+        savedMismatch = state.mismatch;
       },
       close() {
         if (db.isOpen) db.close();

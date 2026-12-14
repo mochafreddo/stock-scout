@@ -6,7 +6,13 @@ import { validDate } from './toss-sessions.ts';
 import { reconcileTradingAccount, type TradingAccountSnapshot } from './trading-account.ts';
 import { readTradingAdjudication, submitTradingDecision } from './trading-adjudication.ts';
 import { tradingAdjudicationPage } from './trading-adjudication-page.ts';
-import { type ConsoleStatus, deniedPage, loginPage, statusPage } from './trading-console-page.ts';
+import {
+  type ConsoleStatus,
+  deniedPage,
+  loginPage,
+  page,
+  statusPage,
+} from './trading-console-page.ts';
 import { controlStatus, type TradingControlSource } from './trading-control.ts';
 import {
   flushTradingNotifications,
@@ -378,7 +384,13 @@ export async function startTradingConsole({
             }
           }
           if (!submitTradingControl(control, form, snapshot, session.stops)) {
-            res.writeHead(409).end('현재 제한을 다시 확인하세요.');
+            res
+              .writeHead(409)
+              .end(
+                page(
+                  '<section><h1>제어 요청을 적용하지 않았습니다</h1><p>현재 제한을 다시 확인하세요.</p><a href="/">운용 현황</a></section>',
+                ),
+              );
             return;
           }
           const stopped = form.get('action') === 'stop';

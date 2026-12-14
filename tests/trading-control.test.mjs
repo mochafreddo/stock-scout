@@ -1,101 +1,10 @@
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
-import { once } from 'node:events';
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
-import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { StatementSync } from 'node:sqlite';
-import { json } from 'node:stream/consumers';
 import { test } from 'node:test';
-import { startTradingConsole } from '../scripts/trading-console.ts';
 import * as trading from '../scripts/trading-order-owner.ts';
 import { simulateTradingRisk } from '../scripts/trading-risk.ts';
+import { setupControl as setup } from './trading-control-fixture.mjs';
 import { applyLoss, executionFixture } from './trading-execution-fixture.mjs';
-
-async function setup(t) {
-  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'synthetic-control-')));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const requests = [];
-  const receiver = createServer(async (request, response) => {
-    const body = await json(request);
-    requests.push(body);
-    if (request.url === '/cancel')
-      response.end(JSON.stringify({ orderId: body.orderId, status: 'accepted' }));
-    else response.end(JSON.stringify({ result: { orderId: body.side } }));
-  });
-  receiver.listen(0, '127.0.0.1');
-  await once(receiver, 'listening');
-  t.after(() => receiver[Symbol.asyncDispose]());
-  const { plan, owner } = executionFixture(receiver.address().port);
-  const { scope } = plan;
-  const { accountId, strategyVersion } = scope;
-  trading.initializeTradingOwner(directory, scope, simulateTradingRisk(scope, []).journal);
-  const status = {
-    accountId,
-    strategyVersion,
-    approvedStrategyVersion: strategyVersion,
-    mode: 'paper',
-    accountLabel: '모의 계좌',
-    supervision: 'not_required',
-    restrictions: [],
-  };
-  const observe = owner.refresh;
-  const source = {
-    directory,
-    scope,
-    now: () => owner.now(),
-    snapshot: () => observe().snapshot,
-    async cancel(request) {
-      const response = await fetch(`http://127.0.0.1:${receiver.address().port}/cancel`, {
-        method: 'POST',
-        body: JSON.stringify(request),
-        redirect: 'error',
-        signal: AbortSignal.timeout(5000),
-      });
-      return response.json();
-    },
-  };
-  const run = (snapshot = owner.refresh().snapshot) =>
-    trading.runTradingOwner(directory, plan, snapshot, owner);
-  async function open() {
-    const passphrase = randomBytes(24).toString('hex');
-    const server = await startTradingConsole({
-      passphrase,
-      approvedAccountId: accountId,
-      readStatus: () => status,
-      control: source,
-    });
-    t.after(() => server.listening && server[Symbol.asyncDispose]());
-    const origin = `http://127.0.0.1:${server.address().port}`;
-    const post = (path, form, cookie = '') =>
-      fetch(origin + path, {
-        method: 'POST',
-        headers: { origin, cookie },
-        redirect: 'manual',
-        body: new URLSearchParams(form),
-      });
-    const login = async () => {
-      const response = await post('/session', { password: passphrase });
-      assert.equal(response.status, 303);
-      return response.headers.get('set-cookie').split(';')[0];
-    };
-    const cookie = await login();
-    const get = (path) => fetch(origin + path, { headers: { cookie } });
-    const html = async () => (await get('/')).text();
-    const read = async () => (await (await get('/status')).json()).control;
-    const send = async (form, session = cookie) => (await post('/control', form, session)).status;
-    const form = async (action) => {
-      const page = await html();
-      const fields = Array.from(
-        page.matchAll(/<input type="hidden" name="(\w+)" value="([^"]+)"/g),
-      );
-      return { ...Object.fromEntries(fields.map(([, key, value]) => [key, value])), action };
-    };
-    return { read, send, form, html, login, server };
-  }
-  return { open, owner, run, status, source, requests, port: receiver.address().port };
-}
 
 test('a durable authenticated stop during refresh wins over both pending signals and survives restart', async (t) => {
   const { open, run, owner, requests } = await setup(t);
@@ -191,12 +100,19 @@ test('stopping after dispatch cancels only the confirmed buy once and shows prog
   assert.equal(state.reconciledAt, source.now());
   assert.match(await restarted.html(), /취소 접수/);
   assert.doesNotMatch(await restarted.html(), /synthetic-account/);
+  const beforeMismatch = await restarted.form('resume');
   snapshot.orders.data.pop();
   await trading.monitorTradingControl(source);
   assert.deepEqual((await restarted.read()).reasons, ['emergency_stop', 'reconciliation_required']);
+  assert.equal(await restarted.send(beforeMismatch), 409);
+  const duringMismatch = await restarted.form('resume');
   snapshot.orders.data.push(buy);
   await trading.monitorTradingControl(source);
   assert.deepEqual((await restarted.read()).reasons, ['emergency_stop']);
+  assert.equal(await restarted.send(duringMismatch), 409);
+  const current = await restarted.form('resume');
+  await trading.monitorTradingControl(source);
+  assert.equal(await restarted.send(current), 303);
   assert.equal(requests.length, 3);
 });
 
