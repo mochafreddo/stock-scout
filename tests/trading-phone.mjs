@@ -1,0 +1,144 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
+import { createServer, request } from 'node:http';
+import { isIPv4 } from 'node:net';
+import { createInterface } from 'node:readline/promises';
+import { startTradingConsole } from '../scripts/trading-console.ts';
+import { controlStatus } from '../scripts/trading-control.ts';
+import { monitorTradingControl, readTradingOwner } from '../scripts/trading-order-owner.ts';
+import { prepareCancellableBuy, setupControl } from './trading-control-fixture.mjs';
+
+export async function* phoneDrill({ run, source, requests }) {
+  const state = () => controlStatus(source.scope, readTradingOwner(source.directory, source.scope));
+  await run();
+  assert.deepEqual(
+    requests.map((r) => r.side),
+    ['SELL', 'BUY'],
+  );
+  const { snapshot, buy } = prepareCancellableBuy(source);
+  yield '긴급 중지를 누르고 취소 접수와 예약 16008센트를 확인하세요. 화면을 그대로 두고 Enter를 누르세요.';
+  assert.deepEqual(state().reasons, ['emergency_stop']);
+  assert.equal(state().orders[1].cancellation.status, 'accepted');
+  assert.equal(state().orders[1].progress.reservedUsdCents, '16008');
+  assert.equal((await run(snapshot))[0].reason, 'emergency_stop');
+  const cancellation = [
+    { accountId: source.scope.accountId, orderId: 'BUY', remainingPrincipal: '160' },
+  ];
+  assert.deepEqual(requests.slice(2), cancellation);
+  snapshot.orders.data.pop();
+  await monitorTradingControl(source);
+  yield '중지 후 신규 주문 0건, 모의 취소 1건입니다. 열린 화면에서 수동 중지 해제 승인을 누르고 거절을 확인하세요. 운용 현황에서 다시 해제한 뒤 계좌 대조 필요와 예약 16008센트를 확인하고 Enter를 누르세요.';
+  const held = state();
+  assert.deepEqual(held.reasons, ['reconciliation_required']);
+  assert.equal(held.orders[1].progress.reservedUsdCents, '16008');
+  assert.deepEqual(
+    held.history.map((row) => row.action),
+    ['stop', 'resume'],
+  );
+  buy.status = 'CANCELED';
+  buy.execution = { filledQuantity: '0', filledAmount: '0', commission: '0', tax: '0' };
+  delete buy.buyHold;
+  delete buy.cancellable;
+  snapshot.orderDetails = [
+    { ...snapshot.orders, source: { endpoint: '/api/v1/orders/BUY' }, data: buy },
+  ];
+  await monitorTradingControl(source);
+  assert.deepEqual(state().reasons, []);
+  assert.equal(state().orders[1].progress.reservedUsdCents, '0');
+  assert.deepEqual(requests.slice(2), cancellation);
+  yield '새로고침 후 취소 확정, 누적 체결 0주, 예약 0센트, 제한 해제와 중지·해제 승인 이력을 확인하세요. 로그아웃 후 Enter로 종료하세요.';
+}
+
+export async function phoneBridge(t, local, address, peer) {
+  const port = local.address().port;
+  const bridge = createServer((req, res) => {
+    const host = `${address}:${req.socket.localPort}`;
+    if (
+      req.socket.remoteAddress !== peer ||
+      req.headers.host !== host ||
+      (req.method === 'POST' && req.headers.origin !== `http://${host}`)
+    ) {
+      res.writeHead(403).end();
+      return;
+    }
+    if (
+      !['GET /', 'GET /status', 'POST /session', 'POST /control', 'POST /logout'].includes(
+        `${req.method} ${req.url}`,
+      )
+    ) {
+      res.writeHead(404).end();
+      return;
+    }
+    const headers = { origin: `http://127.0.0.1:${port}` };
+    for (const name of ['cookie', 'content-type'])
+      if (req.headers[name]) headers[name] = req.headers[name];
+    const upstream = request(
+      { host: '127.0.0.1', port, path: req.url, method: req.method, headers },
+      (reply) => {
+        res.writeHead(reply.statusCode, reply.headers);
+        reply.pipe(res);
+      },
+    );
+    upstream.on('error', () => res.destroy());
+    res.on('close', () => upstream.destroy());
+    req.pipe(upstream);
+  });
+  bridge.listen(0, address);
+  await once(bridge, 'listening');
+  t.after(() => {
+    bridge.close();
+    bridge.closeAllConnections();
+  });
+  return `http://${address}:${bridge.address().port}`;
+}
+
+async function main() {
+  const status = JSON.parse(
+    execFileSync('tailscale', ['status', '--json'], { encoding: 'utf8', timeout: 5000 }),
+  );
+  const address = status.Self.TailscaleIPs.find(isIPv4);
+  const peer = process.argv[2];
+  if (
+    status.BackendState !== 'Running' ||
+    !address ||
+    !isIPv4(peer) ||
+    !Object.values(status.Peer).some(
+      (p) => p.Online && p.OS === 'iOS' && p.TailscaleIPs.includes(peer),
+    )
+  ) {
+    throw new Error('Tailscale에서 연결된 iOS 기기 주소를 확인하세요.');
+  }
+  const passphrase = readFileSync(3, 'utf8').replace(/\r?\n$/, '');
+  await using resources = new AsyncDisposableStack();
+  const t = { after: (fn) => resources.defer(fn) };
+  const fixture = await setupControl(t);
+  const drill = phoneDrill(fixture);
+  const first = await drill.next();
+  const local = resources.use(
+    await startTradingConsole({
+      passphrase,
+      approvedAccountId: fixture.status.accountId,
+      readStatus: () => fixture.status,
+      control: fixture.source,
+    }),
+  );
+  const terminal = createInterface({ input: process.stdin, output: process.stdout });
+  t.after(() => terminal.close());
+  const abort = new AbortController();
+  terminal.once('SIGINT', () => abort.abort());
+  terminal.once('close', () => abort.abort());
+  const timer = setTimeout(() => abort.abort(), 15 * 60 * 1000);
+  t.after(() => clearTimeout(timer));
+  console.log('아이폰 Safari에서 열고 로그인하세요.', await phoneBridge(t, local, address, peer));
+  const pause = (text) => terminal.question(`${text} `, { signal: abort.signal });
+  await pause(first.value);
+  for await (const step of drill) await pause(step);
+}
+
+if (import.meta.main)
+  main().catch(() => {
+    console.error('실습이 중단됐습니다. Tailscale 연결, 임시 암호와 조작 순서를 확인하세요.');
+    process.exitCode = 1;
+  });
