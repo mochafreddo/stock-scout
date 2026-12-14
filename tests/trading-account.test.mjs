@@ -364,11 +364,24 @@ test('only the protected paper console shows matched lot authority and reports m
   const headers = await login(origin, passphrase);
   const status = async () => (await fetch(`${origin}/status`, { headers })).json();
   const page = async () => (await fetch(origin, { headers })).text();
+  state.account.snapshot.cash.proof = {
+    field: 'cash',
+    accountId,
+    effectiveAt: asOf,
+    reference: 'private-source',
+    complete: true,
+  };
   const json = await status();
+  assert.equal(json.account.verification.liveVerified, false);
+  assert.equal(json.account.verification.unconfirmed.includes('cash'), false);
+  assert.ok(json.account.verification.unconfirmed.includes('exchange'));
   assert.equal(json.account.positions[0].sellable, '2.375');
   assert.equal(json.liveOrders, false);
   const html = await page();
   for (const value of [
+    '실계좌 검증 전',
+    '조회 승인 근거 미확인',
+    '환율 미확인',
     '자동매도 가능',
     '2.375주',
     'NASDAQ:DEMO',
@@ -381,13 +394,18 @@ test('only the protected paper console shows matched lot authority and reports m
     assert.ok(html.includes(value), value);
   assert.doesNotMatch(
     html + JSON.stringify(json),
-    /protected-identity|private-order|private-condition|unclear/,
+    /protected-identity|private-order|private-condition|private-source|unclear/,
   );
   state.account.snapshot.cash.accountId = 'same-alias';
   assert.deepEqual((await status()).account, { blockedReason: 'account_mismatch' });
   assert.doesNotMatch(await page(), /DEMO|1000000/);
   delete state.account.snapshot.cash;
   assert.match(await page(), /총현금.*미확인/);
+  state.account.snapshot.conditions.page = { hasNext: true };
+  const missing = await page();
+  assert.match(missing, /총현금 미확인/);
+  assert.match(missing, /조건 주문 미확인/);
+  assert.doesNotMatch(missing, /DEMO|1000000/);
   state.mode = 'supervised';
   assert.deepEqual((await status()).account, { blockedReason: 'live_unverified' });
 });
@@ -416,6 +434,10 @@ test('combines unfiltered synthetic CLI results with separate account, time and 
   assert.equal(summary.equityKrw, '725000');
   assert.equal(summary.positions[0].reserved, '0.125');
   assert.equal(allocation.allocations[0].amountUsdCents, 11600n);
+  const conditions = data.conditions;
+  data.conditions = { ...conditions, page: undefined };
+  assert.equal(reconcile(data).summary.blockedReason, 'missing_conditions');
+  data.conditions = conditions;
   data.holdings = query('holdings', 'DEMO');
   assert.equal(reconcile(data).summary.blockedReason, 'missing_holdings');
   data.holdings = holdings;
@@ -468,4 +490,118 @@ test('inconsistent fills or zero valuation cannot free buying or selling capacit
   const data = triggered('BUY');
   Object.assign(data.orders.data[0], { orderAmount: '60', status: 'FILLED' });
   assert.equal(reconcile(data).allocation, null);
+});
+
+test('rejects buying power or filtered evidence presented as complete account data', () => {
+  const power = { provider: 'tossinvest', endpoint: '/api/v1/buying-power', currency: 'USD' };
+  for (const [key, source] of [
+    ['cash', power],
+    ['cash', { endpoint: '/api/v1/holdings' }],
+    ['exchange', { endpoint: '/api/v1/exchange-rate' }],
+    ['stocks', { endpoint: '/api/v1/holdings' }],
+    ['approvals', { endpoint: '/api/v1/orders' }],
+    ['exchange', power],
+    ['krwPower', power],
+    ['usdPower', { ...power, endpoint: '/api/v1/holdings' }],
+    ['usdPower', { ...power, provider: 'other' }],
+    ['holdings', { endpoint: '/api/v1/holdings', provider: 'other' }],
+    ['conditions', { endpoint: '/api/v1/conditional-orders', status: 'OPEN', symbol: 'DEMO' }],
+  ]) {
+    const data = snapshot();
+    data[key].source = source;
+    const result = reconcile(data);
+    assert.equal(result.summary.blockedReason, `missing_${key}`, key);
+    assert.equal(result.allocation, null);
+  }
+});
+
+test('reports every missing input without disclosing balances or approving a different account', () => {
+  const data = snapshot();
+  delete data.cash;
+  data.exchange.status = 'partial';
+  data.conditions.page = { hasNext: true };
+  const result = reconcile(data);
+  assert.equal(result.allocation, null);
+  assert.deepEqual(result.summary, {
+    blockedReason: 'missing_cash',
+    missing: ['cash', 'exchange', 'conditions'],
+  });
+  data.orders.accountId = 'other';
+  assert.deepEqual(reconcile(data).summary, { blockedReason: 'account_mismatch' });
+});
+
+test('checks separate read approval and source evidence without granting trading authority', () => {
+  const data = mixed();
+  const original = reconcile(data);
+  const fields = [
+    'cash',
+    'exchange',
+    'krwPower',
+    'usdPower',
+    'stocks',
+    'holdings',
+    'orders',
+    'conditions',
+    'lots',
+    'approvals',
+  ];
+  assert.deepEqual(original.summary.verification, {
+    liveVerified: false,
+    approvalMatched: false,
+    unconfirmed: fields,
+  });
+  data.verificationApproval = {
+    purpose: 'read_only_reconciliation',
+    accountId,
+    asOf,
+    approvedAt: '2026-11-06T14:59:00Z',
+    reference: 'private-authorization',
+    fields,
+  };
+  for (const field of fields) {
+    data[field].proof = {
+      field,
+      accountId,
+      effectiveAt: asOf,
+      complete: true,
+      reference: 'private-source',
+    };
+  }
+  const checked = reconcile(data);
+  assert.deepEqual(checked.summary.verification, {
+    liveVerified: false,
+    approvalMatched: true,
+    unconfirmed: [],
+  });
+  assert.deepEqual(checked.allocation, original.allocation);
+  assert.deepEqual(checked.summary.positions, original.summary.positions);
+  assert.doesNotMatch(JSON.stringify(checked.summary), /private-|protected-identity/);
+  for (const change of [
+    { accountId: 'same-alias' },
+    { purpose: 'sell' },
+    { asOf: '2026-11-06T15:00:00Z' },
+    { approvedAt: '2026-11-06T15:01:00.000001Z' },
+    { fields: fields.slice(1) },
+    { reference: ' ' },
+  ]) {
+    const attempt = { ...data, verificationApproval: { ...data.verificationApproval, ...change } };
+    assert.equal(reconcile(attempt).summary.verification.approvalMatched, false);
+  }
+  data.cash.proof = data.usdPower.proof;
+  data.exchange.proof.effectiveAt = '2026-11-06T15:00:00Z';
+  data.orders.proof.complete = false;
+  data.lots.proof.accountId = 'other';
+  data.holdings.proof.reference = '';
+  assert.deepEqual(reconcile(data).summary.verification.unconfirmed, [
+    'cash',
+    'exchange',
+    'holdings',
+    'orders',
+    'lots',
+  ]);
+  data.source = 'live';
+  assert.deepEqual(reconcile(data), {
+    summary: { blockedReason: 'live_unverified' },
+    allocation: null,
+  });
 });

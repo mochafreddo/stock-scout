@@ -1,5 +1,11 @@
 import { isinPattern, usMarkets } from './toss-stock.ts';
-import { nonblankText, nonnegativeDecimal, symbolPattern, validTime } from './toss-values.ts';
+import {
+  laterThan,
+  nonblankText,
+  nonnegativeDecimal,
+  symbolPattern,
+  validTime,
+} from './toss-values.ts';
 import { allocatePortfolio, type BuySignal, type PortfolioAccount } from './trading-portfolio.ts';
 
 type Currency = 'KRW' | 'USD';
@@ -8,9 +14,24 @@ type Observation<T> = {
   asOf: string;
   status: 'success' | 'partial' | 'error';
   data: T;
+  proof?: {
+    field: AccountField;
+    accountId: string;
+    effectiveAt: string;
+    reference: string;
+    complete: boolean;
+  };
   omissions?: unknown[];
   page?: { hasNext: boolean };
-  source?: { endpoint: string; status?: string; symbol?: string; from?: string; to?: string };
+  source?: {
+    provider?: string;
+    currency?: string;
+    endpoint: string;
+    status?: string;
+    symbol?: string;
+    from?: string;
+    to?: string;
+  };
 };
 type Power = { currency: Currency; cashBuyingPower: string };
 type Stock = { symbol: string; market: string; currency?: Currency; isinCode?: string | null };
@@ -64,6 +85,14 @@ type Condition = {
 
 export type TradingAccountSnapshot = {
   source: 'synthetic' | 'live';
+  verificationApproval?: {
+    purpose: 'read_only_reconciliation';
+    accountId: string;
+    asOf: string;
+    approvedAt: string;
+    reference: string;
+    fields: readonly AccountField[];
+  };
   cash: Observation<Record<Currency, string>>;
   exchange: Observation<string>;
   krwPower: Observation<Power[]>;
@@ -77,7 +106,9 @@ export type TradingAccountSnapshot = {
   approvals: Observation<Approval[]>;
 };
 
-class AccountHold extends Error {}
+class AccountHold extends Error {
+  missing?: AccountField[];
+}
 
 function units(value: string, scale: number) {
   if (!nonnegativeDecimal(value)) throw new AccountHold('invalid_amount');
@@ -294,6 +325,46 @@ function sellAuthority(snapshot: TradingAccountSnapshot) {
   };
 }
 
+const accountFields = [
+  'cash',
+  'exchange',
+  'krwPower',
+  'usdPower',
+  'stocks',
+  'holdings',
+  'orders',
+  'conditions',
+  'lots',
+  'approvals',
+] as const;
+
+type AccountField = (typeof accountFields)[number];
+
+function verificationStatus({ accountId, asOf, snapshot }: AccountInput) {
+  const approval = snapshot.verificationApproval;
+  const approvalMatched =
+    approval?.purpose === 'read_only_reconciliation' &&
+    approval.accountId === accountId &&
+    approval.asOf === asOf &&
+    nonblankText(approval.reference) &&
+    validTime(approval.approvedAt) &&
+    !laterThan(approval.approvedAt, asOf) &&
+    Array.isArray(approval.fields) &&
+    approval.fields.length === accountFields.length &&
+    accountFields.every((field) => approval.fields.includes(field));
+  const unconfirmed = accountFields.filter((field) => {
+    const proof = snapshot[field].proof;
+    return (
+      proof?.field !== field ||
+      proof.accountId !== accountId ||
+      proof.effectiveAt !== asOf ||
+      proof.complete !== true ||
+      !nonblankText(proof.reference)
+    );
+  });
+  return { liveVerified: false, approvalMatched, unconfirmed } as const;
+}
+
 export function reconcileTradingAccount(
   input: AccountInput,
   signals: readonly BuySignal[],
@@ -303,70 +374,71 @@ export function reconcileTradingAccount(
     return reconcile(input, signals, feeBps);
   } catch (error) {
     if (!(error instanceof AccountHold)) throw error;
-    return { summary: { blockedReason: error.message }, allocation: null };
+    const summary = {
+      blockedReason: error.message,
+      ...(error.missing && { missing: error.missing }),
+    };
+    return { summary, allocation: null };
   }
 }
 
-function reconcile(
-  { accountId, asOf, snapshot }: AccountInput,
-  signals: readonly BuySignal[],
-  feeBps: bigint,
-) {
+function reconcile(input: AccountInput, signals: readonly BuySignal[], feeBps: bigint) {
+  const { accountId, asOf, snapshot } = input;
   if (snapshot.source !== 'synthetic') throw new AccountHold('live_unverified');
   if (!nonblankText(accountId)) throw new AccountHold('account_mismatch');
   if (!validTime(asOf)) throw new AccountHold('time_mismatch');
-  for (const key of [
-    'cash',
-    'exchange',
-    'krwPower',
-    'usdPower',
-    'stocks',
-    'holdings',
-    'orders',
-    'conditions',
-    'lots',
-    'approvals',
-  ] as const) {
+  const missing = accountFields.filter((key) => {
     const observation = snapshot[key];
-    if (
-      observation?.status !== 'success' ||
-      observation.data == null ||
-      observation.omissions?.length ||
-      observation.page?.hasNext ||
-      (key !== 'cash' && key !== 'exchange' && !Array.isArray(observation.data))
-    )
-      throw new AccountHold(`missing_${key}`);
+    if (!observation) return true;
     if (observation.accountId !== accountId) throw new AccountHold('account_mismatch');
     if (observation.asOf !== asOf) throw new AccountHold('time_mismatch');
-  }
-  for (const [key, currency] of [
-    ['krwPower', 'KRW'],
-    ['usdPower', 'USD'],
-  ] as const) {
-    const rows = snapshot[key].data;
-    if (rows.length !== 1 || rows[0]?.currency !== currency)
-      throw new AccountHold(`missing_${key}`);
-  }
-  const scope = snapshot.holdings.source;
-  if (scope && (scope.endpoint !== '/api/v1/holdings' || scope.symbol != null))
-    throw new AccountHold('missing_holdings');
-  for (const [key, endpoint] of [
-    ['orders', '/api/v1/orders'],
-    ['conditions', '/api/v1/conditional-orders'],
-  ] as const) {
-    const source = snapshot[key].source;
+    const { source, data } = observation;
     if (
-      source &&
-      (source.endpoint !== endpoint ||
-        source.status !== 'OPEN' ||
-        source.symbol != null ||
-        source.from != null ||
-        source.to != null)
+      observation.status !== 'success' ||
+      data == null ||
+      observation.omissions?.length ||
+      (observation.page && observation.page.hasNext !== false) ||
+      (key !== 'cash' && key !== 'exchange' && !Array.isArray(data)) ||
+      (source?.provider != null && source.provider !== 'tossinvest')
     )
-      throw new AccountHold(`missing_${key}`);
+      return true;
+    if (key === 'krwPower' || key === 'usdPower') {
+      const currency = key === 'krwPower' ? 'KRW' : 'USD';
+      const rows = snapshot[key].data;
+      return (
+        rows.length !== 1 ||
+        rows[0]?.currency !== currency ||
+        (!!source && (source.endpoint !== '/api/v1/buying-power' || source.currency !== currency))
+      );
+    }
+    if (key === 'holdings') {
+      const rows = snapshot.holdings.data;
+      return (
+        rows.length !== 1 ||
+        !Array.isArray(rows[0]?.items) ||
+        (!!source && (source.endpoint !== '/api/v1/holdings' || source.symbol != null))
+      );
+    }
+    if (key === 'orders' || key === 'conditions') {
+      const endpoint = key === 'orders' ? '/api/v1/orders' : '/api/v1/conditional-orders';
+      return (
+        !!source &&
+        (source.endpoint !== endpoint ||
+          (key === 'conditions' && observation.page?.hasNext !== false) ||
+          source.status !== 'OPEN' ||
+          source.symbol != null ||
+          source.from != null ||
+          source.to != null)
+      );
+    }
+    if (key === 'stocks') return !!source && source.endpoint !== '/api/v1/stocks';
+    return source != null;
+  });
+  if (missing.length) {
+    const error = new AccountHold(`missing_${missing[0]}`);
+    if (missing.length > 1) error.missing = missing;
+    throw error;
   }
-  if (snapshot.holdings.data.length !== 1 || !Array.isArray(snapshot.holdings.data[0]?.items))
-    throw new AccountHold('missing_holdings');
   const krw = units(snapshot.cash.data.KRW, 0);
   const usd = units(snapshot.cash.data.USD, 2);
   const rate = units(snapshot.exchange.data, 2);
@@ -446,6 +518,7 @@ function reconcile(
   return {
     summary: {
       asOf,
+      verification: verificationStatus(input),
       cash,
       positions,
       orders,

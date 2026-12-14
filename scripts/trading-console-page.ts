@@ -135,12 +135,23 @@ function accountSection(account: ConsoleStatus['account']) {
     unresolved_condition: '조건 주문 연결 미확인',
     reservation_shortfall: '매수 예약에 필요한 현금 부족',
   };
+  const missingLabels = (keys: string[]) =>
+    keys.map((key) => reasons[`missing_${key}`]).join(' · ');
+  const issues =
+    'missing' in account && account.missing
+      ? missingLabels(account.missing)
+      : reasons[account.blockedReason ?? ''];
   const warning = account.blockedReason
-    ? `<p class="warning">전체 매수 보류 · ${reasons[account.blockedReason] ?? '계좌 자료 미확인'}</p>`
+    ? `<p class="warning">전체 매수 보류 · ${issues ?? '계좌 자료 미확인'}</p>`
     : '';
   const heading = `<section><h2>계좌 대사</h2>${warning}`;
   if (!('positions' in account)) return `${heading}</section>`;
+  const { approvalMatched, unconfirmed } = account.verification;
   return `${heading}
+    <details><summary>실계좌 검증 전 · 합성 근거 점검</summary>
+    <p>${approvalMatched ? '조회 승인 근거 일치' : '조회 승인 근거 미확인'}</p>
+    <p>출처·기준 시각·완전성 확인 결과</p>
+    <p>${unconfirmed.length ? missingLabels(unconfirmed) : '모든 합성 근거 일치'}</p></details>
     <p class="note">합성 자료 · ${escapeText(account.asOf)}</p>
     <dl><div class="row"><dt>원화 순자산</dt><dd>${account.equityKrw}원</dd></div>
     ${account.cash
