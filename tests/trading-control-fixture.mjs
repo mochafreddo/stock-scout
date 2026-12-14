@@ -83,13 +83,7 @@ export async function setupControl(t) {
     const html = async () => (await get('/')).text();
     const read = async () => (await (await get('/status')).json()).control;
     const send = async (form, session = cookie) => (await post('/control', form, session)).status;
-    const form = async (action) => {
-      const page = await html();
-      const fields = Array.from(
-        page.matchAll(/<input type="hidden" name="(\w+)" value="([^"]+)"/g),
-      );
-      return { ...Object.fromEntries(fields.map(([, key, value]) => [key, value])), action };
-    };
+    const form = async (action) => controlForm(await html(), action);
     return { read, send, form, html, login, server, origin, passphrase };
   }
   return { open, owner, run, status, source, requests, port: receiver.address().port };
@@ -102,4 +96,9 @@ export function prepareCancellableBuy(source) {
   buy.buyHold.remainingPrincipal = '160';
   source.snapshot = () => snapshot;
   return { snapshot, buy };
+}
+
+export function controlForm(page, action) {
+  const fields = Array.from(page.matchAll(/<input type="hidden" name="(\w+)" value="([^"]+)"/g));
+  return { ...Object.fromEntries(fields.map(([, key, value]) => [key, value])), action };
 }

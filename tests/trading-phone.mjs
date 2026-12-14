@@ -94,12 +94,8 @@ export async function phoneBridge(t, local, address, peer) {
   return `http://${address}:${bridge.address().port}`;
 }
 
-async function main() {
-  const status = JSON.parse(
-    execFileSync('tailscale', ['status', '--json'], { encoding: 'utf8', timeout: 5000 }),
-  );
+export function phoneAddress(status, peer) {
   const address = status.Self.TailscaleIPs.find(isIPv4);
-  const peer = process.argv[2];
   if (
     status.BackendState !== 'Running' ||
     !address ||
@@ -110,6 +106,15 @@ async function main() {
   ) {
     throw new Error('Tailscale에서 연결된 iOS 기기 주소를 확인하세요.');
   }
+  return address;
+}
+
+async function main() {
+  const status = JSON.parse(
+    execFileSync('tailscale', ['status', '--json'], { encoding: 'utf8', timeout: 5000 }),
+  );
+  const peer = process.argv[2];
+  const address = phoneAddress(status, peer);
   const passphrase = readFileSync(3, 'utf8').replace(/\r?\n$/, '');
   await using resources = new AsyncDisposableStack();
   const t = { after: (fn) => resources.defer(fn) };

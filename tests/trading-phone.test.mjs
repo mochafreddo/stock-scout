@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { request } from 'node:http';
 import { test } from 'node:test';
-import { setupControl } from './trading-control-fixture.mjs';
-import { phoneBridge, phoneDrill } from './trading-phone.mjs';
+import { controlForm, setupControl } from './trading-control-fixture.mjs';
+import { phoneAddress, phoneBridge, phoneDrill } from './trading-phone.mjs';
 
 test('phone drill blocks orders and keeps the reservation across stale and approved resume', async (t) => {
   const fixture = await setupControl(t);
@@ -61,9 +61,7 @@ test('phone bridge restricts peer, Host and Origin before forwarding authenticat
   const cookie = response.headers.get('set-cookie').split(';')[0];
   const get = (path) => fetch(url + path, { headers: { cookie } });
   const page = await (await get('/')).text();
-  const form = new URLSearchParams({ action: 'stop' });
-  for (const [, key, value] of page.matchAll(/<input type="hidden" name="(\w+)" value="([^"]+)"/g))
-    form.set(key, value);
+  const form = new URLSearchParams(controlForm(page, 'stop'));
   const post = (path) =>
     fetch(url + path, {
       method: 'POST',
@@ -75,4 +73,21 @@ test('phone bridge restricts peer, Host and Origin before forwarding authenticat
   assert.deepEqual((await (await get('/status')).json()).control.reasons, ['emergency_stop']);
   assert.equal((await post('/logout')).status, 303);
   assert.equal((await get('/status')).status, 401);
+});
+
+test('only a connected Tailscale Mac and the selected online iOS peer can start the drill', async () => {
+  const phone = '100.64.0.2';
+  const peer = { Online: true, OS: 'iOS', TailscaleIPs: [phone] };
+  const status = {
+    BackendState: 'Running',
+    Self: { TailscaleIPs: ['100.64.0.1'] },
+    Peer: { peer },
+  };
+  assert.equal(phoneAddress(status, phone), '100.64.0.1');
+  assert.throws(() => phoneAddress(status, '100.64.0.3'));
+  assert.throws(() => phoneAddress({ ...status, BackendState: 'Stopped' }, phone));
+  assert.throws(() => phoneAddress({ ...status, Self: { TailscaleIPs: ['::1'] } }, phone));
+  for (const change of [{ Online: false }, { OS: 'macOS' }]) {
+    assert.throws(() => phoneAddress({ ...status, Peer: { peer: { ...peer, ...change } } }, phone));
+  }
 });
