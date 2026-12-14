@@ -688,6 +688,7 @@ for (const [rate, stage, stop] of [
       await monitorTradingNotifications(restarted, fresh.owner.refresh().risk.day);
       await monitorTradingNotifications(restarted, structuredClone(day));
       const saved = state();
+      assert.deepEqual(saved.notifications.immediate, confirmed.notifications.immediate, path);
       const risk = controlStatus(control.scope, saved);
       assert.equal(risk.stage, stage, path);
       assert.deepEqual(risk.reasons, [stop], path);
