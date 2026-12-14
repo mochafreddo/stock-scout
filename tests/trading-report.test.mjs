@@ -2,73 +2,18 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
-import { startTradingConsole } from '../scripts/trading-console.ts';
+
 import {
-  createTradingForward,
+  expireTradingForwardReports,
   readTradingForward,
   runTradingForwardDay,
 } from '../scripts/trading-forward.ts';
 import { readTradingReport } from '../scripts/trading-report.ts';
-import { freezeTradingStrategies } from '../scripts/trading-strategy.ts';
-
-const dates = ['2025-09-26', '2025-09-29', '2025-09-30', '2025-10-01'];
-const strategies = freezeTradingStrategies({
-  from: dates[0],
-  through: '2026-09-30',
-  decisionDates: ['2026-09-30'],
-  evaluation: 'return_improvement',
-  research: [],
-});
-
-function start(t, strategy = strategies[2], overrides = {}) {
-  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'trading-report-')));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const plan = {
-    source: 'synthetic',
-    strategy,
-    accountId: 'private-synthetic-account',
-    initialKrw: '1000000',
-    cashUsdCents: '100000',
-    dates,
-    ...overrides,
-  };
-  createTradingForward(directory, plan);
-  const config = { directory, retentionDays: 30 };
-  const scope = { accountId: plan.accountId, strategyVersion: plan.strategy.version };
-  return { directory, plan, config, scope };
-}
-
-function day(date, overrides = {}) {
-  const asOf = `${date}T13:45:00Z`;
-  return {
-    date,
-    observedAt: asOf,
-    frame: {
-      date,
-      asOf,
-      universe: 'point_in_time',
-      coverage: 'independent',
-      session: {
-        startTime: `${date}T13:30:00Z`,
-        endTime: `${date}T20:00:00Z`,
-        availableAt: asOf,
-        source: 'synthetic',
-      },
-      listings: [],
-      disclosures: [],
-      reasons: [],
-    },
-    valuation: { krwPerUsdHundredths: '100000', cashTransferUsdCents: '0', marksUsd: {} },
-    fillBps: {},
-    paused: false,
-    ...overrides,
-  };
-}
+import { dates, day, openReport, start, strategies } from './trading-report-fixture.mjs';
 
 test('daily reports distinguish normal no-signal, missing market or account data and separate AI failure', (t) => {
   const { directory, plan, config, scope } = start(t);
@@ -185,23 +130,7 @@ test('quarterly reports compare matching forward periods and keep unavailable ev
 test('the loopback console requires authentication and current account and version for reports', async (t) => {
   const { directory, plan, scope } = start(t);
   runTradingForwardDay(directory, plan, day(dates[0]));
-  const passphrase = randomBytes(24).toString('hex');
-  const state = {
-    ...scope,
-    accountLabel: '모의 계좌 A',
-    mode: 'paper',
-    approvedStrategyVersion: null,
-    supervision: 'not_required',
-    restrictions: [],
-  };
-  const server = await startTradingConsole({
-    passphrase,
-    approvedAccountId: scope.accountId,
-    readStatus: () => state,
-    forwardReport: { directory, retentionDays: 3000 },
-  });
-  t.after(() => server[Symbol.asyncDispose]());
-  const origin = `http://127.0.0.1:${server.address().port}`;
+  const { passphrase, state, origin } = await openReport(t, directory, scope);
   assert.equal((await fetch(`${origin}/reports.json`)).status, 401);
   const anonymous = await fetch(`${origin}/reports/${dates[0]}`);
   assert.doesNotMatch(await anonymous.text(), /no_signal|private-synthetic-account/);
@@ -525,4 +454,96 @@ test('quarter comparisons reject incomplete or ambiguous evidence, mismatched cu
   assert.equal(partial.benchmark.nasdaq100, 'unknown');
   assert.equal(partial.benchmark.sp500.returnBps, 250);
   assert.equal(partial.switchCosts, 'unknown');
+});
+
+test('a fixed source window caps report access and expires only old details on the next day', (t) => {
+  const { directory, plan, config, scope } = start(t, strategies[2], { reportRetentionDays: 1 });
+  runTradingForwardDay(directory, plan, day(dates[0]));
+  const read = (at) => readTradingReport(config, scope, at).days.map((d) => d.date);
+  assert.deepEqual(read('2025-09-27T13:45:00Z'), [dates[0]]);
+  assert.deepEqual(read('2025-09-27T13:45:00.000001Z'), []);
+  assert.equal(readTradingForward(directory).days[0].status, 'no_signal');
+  runTradingForwardDay(directory, plan, buyDay(dates[1]));
+  const saved = readTradingForward(directory);
+  assert.equal(saved.days[0].status, 'expired');
+  assert.equal(saved.days[1].status, 'traded');
+  assert.equal(saved.journal.entries.length, 2);
+  assert.deepEqual(read('2025-09-26T14:00:00Z'), []);
+});
+
+test('expiry is scoped, repeatable and carries only the balances needed for the next session', (t) => {
+  const run = start(t, strategies[2], { reportRetentionDays: 1 });
+  const control = start(t);
+  const { directory, plan } = run;
+  for (const item of [run, control]) {
+    runTradingForwardDay(item.directory, item.plan, day(dates[0]));
+    runTradingForwardDay(item.directory, item.plan, buyDay(dates[1]));
+  }
+  const expire = (at, expected = plan) => expireTradingForwardReports(directory, expected, at);
+  const before = readTradingForward(directory);
+  const at = '2025-09-30T13:45:00.001Z';
+  assert.throws(() => expire(at, { ...plan, accountId: 'other' }), /scope/);
+  assert.throws(() => expire(at, { ...plan, reportRetentionDays: 2 }), /scope/);
+  assert.throws(() => expire('bad'), /policy/);
+  assert.throws(() => expireTradingForwardReports(control.directory, control.plan, at), /policy/);
+  assert.deepEqual(readTradingForward(directory), before);
+  assert.equal(expire('2025-09-30T13:45:00Z'), 0);
+  assert.equal(expire(at), 1);
+  assert.equal(expire(at), 0);
+  const saved = readTradingForward(directory);
+  assert.deepEqual(saved.journal, before.journal);
+  assert.deepEqual(saved.observedDates, before.observedDates);
+  for (const key of [
+    'orders',
+    'positions',
+    'cashUsdCents',
+    'decisions',
+    'excluded',
+    'reasons',
+    'usd',
+  ])
+    assert.ok(!Object.hasOwn(saved.days[1], key));
+  const next = buyDay(dates[2]);
+  next.observedAt = next.frame.asOf = '2025-09-30T13:45:01Z';
+  next.valuation.marksUsd = { 'NYSE:A': '100' };
+  assert.deepEqual(
+    runTradingForwardDay(directory, plan, next),
+    runTradingForwardDay(control.directory, control.plan, next),
+  );
+  assert.equal(readTradingForward(directory).carry, undefined);
+});
+
+test('expired unresolved accounts remain blocked until reconciliation and never republish details', (t) => {
+  const { directory, plan, scope, config } = start(t, strategies[2], { reportRetentionDays: 1 });
+  runTradingForwardDay(directory, plan, day(dates[0], { valuation: null }));
+  assert.equal(expireTradingForwardReports(directory, plan, '2025-09-28T10:00:00Z'), 1);
+  assert.equal(readTradingForward(directory).journal.pendingDate, dates[0]);
+  assert.throws(() => runTradingForwardDay(directory, plan, day(dates[1])), /Unexpected/);
+  assert.throws(
+    () => runTradingForwardDay(directory, plan, day(dates[0], { frame: null })),
+    /chronology/,
+  );
+  runTradingForwardDay(
+    directory,
+    plan,
+    day(dates[0], { frame: null, observedAt: '2025-09-28T10:00:00Z' }),
+  );
+  const saved = readTradingForward(directory);
+  assert.equal(saved.journal.pendingDate, null);
+  assert.equal(saved.days[0].status, 'expired');
+  assert.deepEqual(readTradingReport(config, scope, '2025-09-26T15:00:00Z').days, []);
+});
+
+test('expiry never clears a loss stop or releases the same day for replay', (t) => {
+  for (const value of [0, -1, 1.1, '1', null])
+    assert.throws(() => start(t, strategies[2], { reportRetentionDays: value }), /scope/);
+  const { directory, plan } = start(t, strategies[2], { reportRetentionDays: 1 });
+  const loss = day(dates[0]);
+  loss.valuation.krwPerUsdHundredths = '70000';
+  assert.equal(runTradingForwardDay(directory, plan, loss).risk.stage, 30);
+  assert.equal(expireTradingForwardReports(directory, plan, '2025-09-28T10:00:00Z'), 1);
+  assert.throws(() => runTradingForwardDay(directory, plan, loss), /Unexpected/);
+  const rebound = runTradingForwardDay(directory, plan, buyDay(dates[1]));
+  assert.equal(rebound.risk.stage, 30);
+  assert.deepEqual(rebound.orders, []);
 });

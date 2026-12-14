@@ -29,6 +29,7 @@ export type TradingForwardPlan = {
   initialKrw: string;
   cashUsdCents: string;
   dates: readonly string[];
+  reportRetentionDays?: number;
 };
 export type TradingForwardInput = {
   date: string;
@@ -91,7 +92,47 @@ export type TradingForwardDay = {
   completedTrades: { listingId: string; enteredAt: string; exitedAt: string }[];
   excluded: { listingId: string; reason: string }[];
 };
-type State = { plan: TradingForwardPlan; days: TradingForwardDay[]; journal: RiskJournal };
+export function forwardReviewEvidence(day: TradingForwardDay | ExpiredDay): ExpiredDay {
+  if (day.status === 'expired') return day;
+  return {
+    status: 'expired',
+    date: day.date,
+    observedAt: day.observedAt,
+    reconciledAt: day.reconciledAt,
+    observed: day.observed,
+    completedTrades: day.completedTrades,
+    risk: { measuredStage: day.risk.measuredStage },
+    digest: createHash('sha256').update(JSON.stringify(day)).digest('hex'),
+    decisionsDigest: decisionDigest(day.decisions),
+    prices: day.orders.map(({ listingId, referencePriceUsd }) => ({
+      listingId,
+      referencePriceUsd,
+    })),
+  };
+}
+
+export function decisionDigest(decisions: TradingForwardDay['decisions']) {
+  return createHash('sha256').update(JSON.stringify(decisions)).digest('hex');
+}
+
+type Balances = Pick<TradingForwardDay, 'positions' | 'cashUsdCents'>;
+type ExpiredDay = Pick<
+  TradingForwardDay,
+  'date' | 'observedAt' | 'reconciledAt' | 'observed' | 'completedTrades'
+> & {
+  status: 'expired';
+  risk: Pick<TradingForwardDay['risk'], 'measuredStage'>;
+  digest: string;
+  decisionsDigest: string;
+  prices: Pick<Order, 'listingId' | 'referencePriceUsd'>[];
+};
+type State = {
+  plan: TradingForwardPlan;
+  days: (TradingForwardDay | ExpiredDay)[];
+  journal: RiskJournal;
+  expiredAsOf?: string;
+  carry?: Balances;
+};
 
 function open(directory: string, create: boolean) {
   if (!privateStateDirectory(directory)) throw new Error('Unsafe forward directory');
@@ -119,7 +160,9 @@ function open(directory: string, create: boolean) {
   const db = new DatabaseSync(path, { timeout: 2500 });
   try {
     // Exclusive mode would retain the shared lock taken by synchronous before BEGIN.
-    db.exec('PRAGMA synchronous=EXTRA; BEGIN EXCLUSIVE; PRAGMA locking_mode=EXCLUSIVE;');
+    db.exec(
+      'PRAGMA secure_delete=ON; PRAGMA synchronous=EXTRA; BEGIN EXCLUSIVE; PRAGMA locking_mode=EXCLUSIVE;',
+    );
     return db;
   } catch (error) {
     db.close();
@@ -139,6 +182,8 @@ export function createTradingForward(directory: string, plan: TradingForwardPlan
   const { strategy, dates } = plan;
   if (
     plan.source !== 'synthetic' ||
+    (plan.reportRetentionDays !== undefined &&
+      (!Number.isSafeInteger(plan.reportRetentionDays) || plan.reportRetentionDays <= 0)) ||
     !freezeTradingStrategies(strategy).some((candidate) =>
       isDeepStrictEqual(strategy, candidate),
     ) ||
@@ -176,6 +221,45 @@ function load(db: DatabaseSync): State {
   return JSON.parse(row.data);
 }
 
+function expireDetails(state: State, asOf: string) {
+  const limit = state.plan.reportRetentionDays;
+  if (limit === undefined) return 0;
+  let count = 0;
+  for (const [i, day] of state.days.entries()) {
+    if (day.status === 'expired' || !laterThan(asOf, day.observedAt, limit * 86400)) continue;
+    if (
+      i === state.days.length - 1 &&
+      (state.days.length < state.plan.dates.length || state.journal.pendingDate)
+    )
+      state.carry = { positions: day.positions, cashUsdCents: day.cashUsdCents };
+    state.days[i] = forwardReviewEvidence(day);
+    count++;
+  }
+  return count;
+}
+
+export function expireTradingForwardReports(
+  directory: string,
+  plan: TradingForwardPlan,
+  asOf: string,
+) {
+  if (plan.source !== 'synthetic' || !validTime(asOf) || plan.reportRetentionDays === undefined)
+    throw new RangeError('Invalid retention policy');
+  const db = open(directory, false);
+  try {
+    const state = load(db);
+    if (!isDeepStrictEqual(plan, state.plan)) throw new RangeError('Wrong simulation scope');
+    const count = expireDetails(state, asOf);
+    if (count) {
+      state.expiredAsOf = asOf;
+      save(db, state);
+    }
+    return count;
+  } finally {
+    db.close();
+  }
+}
+
 function save(db: DatabaseSync, state: State) {
   const data = JSON.stringify(state);
   const digest = createHash('sha256').update(data).digest('hex');
@@ -211,7 +295,7 @@ function usdCentsPerMicroshare(price: string, slippage: number) {
 function observation(
   input: TradingForwardInput,
   evaluation: TradingStrategyResult | null,
-  prior?: TradingForwardDay,
+  prior?: Pick<TradingForwardDay, 'date'>,
 ) {
   const { date, observedAt, frame } = input;
   const observedDate = usDate.format(new Date(observedAt));
@@ -305,9 +389,13 @@ export function runTradingForwardDay(
     const prior = state.days.at(-1);
     if (
       !validTime(observedAt) ||
+      (state.expiredAsOf && laterThan(state.expiredAsOf, observedAt)) ||
       (prior && laterThan(prior.reconciledAt ?? prior.observedAt, observedAt))
     )
       throw new RangeError('Invalid chronology');
+    const balances = prior?.status === 'expired' ? state.carry : prior;
+    if (prior && !balances) throw new Error('Missing simulation balances');
+    delete state.carry;
     const evaluation = frame ? evaluateTradingStrategy(plan.strategy, frame) : null;
     let hold: TradingForwardDay['status'] | null = observation(input, evaluation, prior);
     const decisions = evaluation?.decisions ?? [];
@@ -320,15 +408,15 @@ export function runTradingForwardDay(
     );
     if (
       !hold &&
-      prior?.positions.some(({ listingId }) => !positiveDecimal(prices.get(listingId)))
+      balances?.positions.some(({ listingId }) => !positiveDecimal(prices.get(listingId)))
     ) {
       reasons.push('HOLDING_UNCONFIRMED');
       hold = 'missing_data';
     }
-    const priorCash = BigInt(prior?.cashUsdCents ?? plan.cashUsdCents);
+    const priorCash = BigInt(balances?.cashUsdCents ?? plan.cashUsdCents);
     const marked = markAccount(
       valuation,
-      prior?.positions ?? [],
+      balances?.positions ?? [],
       priorCash,
       hold ? new Map() : prices,
     );
@@ -351,7 +439,7 @@ export function runTradingForwardDay(
       observed: false,
       orders: [],
       cashUsdCents: String(cash),
-      positions: prior?.positions ?? [],
+      positions: balances?.positions ?? [],
       completedTrades: [],
       excluded: [],
       risk: {
@@ -368,17 +456,20 @@ export function runTradingForwardDay(
     if (reconciling && prior) {
       if (!account) throw new RangeError('Incomplete reconciliation');
       const fixed: TradingForwardDay = {
-        ...prior,
+        ...(prior.status === 'expired' ? pending : prior),
+        observedAt: prior.observedAt,
         status: 'reconciled',
         risk: pending.risk,
         reconciledAt: observedAt,
         cashUsdCents: String(cash),
       };
       state.days[state.days.length - 1] = fixed;
+      expireDetails(state, observedAt);
       save(db, state);
       return fixed;
     }
     state.days.push(pending);
+    expireDetails(state, observedAt);
     if (hold || !evaluation || !account) {
       pending.status = account ? (hold ?? 'missing_data') : 'account_missing';
       save(db, state);

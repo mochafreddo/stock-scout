@@ -7,7 +7,12 @@ import { privateStateDirectory } from './candidate-telegram.ts';
 import { usDate, validDate } from './toss-sessions.ts';
 import type { TradingBacktestResult } from './trading-backtest.ts';
 import { runTradingBacktest, type TradingBacktestInput } from './trading-backtest.ts';
-import { readTradingForward, type TradingForwardPlan } from './trading-forward.ts';
+import {
+  decisionDigest,
+  forwardReviewEvidence,
+  readTradingForward,
+  type TradingForwardPlan,
+} from './trading-forward.ts';
 import { evaluateTradingStrategy, type TradingStrategy } from './trading-strategy.ts';
 
 const scenarios = ['base', 'slippage', 'buyMiss', 'buyHalf', 'sellMiss', 'sellHalf'] as const;
@@ -310,11 +315,14 @@ export function adjudicateTradingStrategy(
       return usDate.format(new Date(day.reconciledAt ?? day.observedAt));
     }
     function digest(through: string) {
+      const recorded = forward.days.filter((d) => d.date <= through);
       return checksum(
         JSON.stringify(
           [
             days.filter((d) => d.frame.date <= through),
-            forward.days.filter((d) => d.date <= through),
+            forward.plan.reportRetentionDays === undefined
+              ? recorded
+              : recorded.map(forwardReviewEvidence),
           ],
           (_, v) => (typeof v === 'bigint' ? String(v) : v),
         ),
@@ -379,8 +387,15 @@ function matchesForward(forward: Forward, date: string, days: TradingBacktestInp
     )
       return false;
     const { decisions } = evaluateTradingStrategy(forward.plan.strategy, frame);
-    if (!isDeepStrictEqual(day.decisions, decisions)) return false;
-    return day.orders.every((order) =>
+    const expired = day.status === 'expired';
+    if (
+      expired
+        ? day.decisionsDigest !== decisionDigest(decisions)
+        : !isDeepStrictEqual(day.decisions, decisions)
+    )
+      return false;
+    const orders = expired ? day.prices : day.orders;
+    return orders.every((order) =>
       frame.listings.some(
         (row) =>
           [row.market, row.symbol, row.isinCode].filter(Boolean).join(':') === order.listingId &&

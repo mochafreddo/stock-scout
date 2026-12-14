@@ -10,7 +10,11 @@ import { test } from 'node:test';
 import * as review from '../scripts/trading-adjudication.ts';
 import { syntheticBacktestInput } from '../scripts/trading-backtest-example.ts';
 import { startTradingConsole } from '../scripts/trading-console.ts';
-import { createTradingForward, runTradingForwardDay } from '../scripts/trading-forward.ts';
+import {
+  createTradingForward,
+  expireTradingForwardReports,
+  runTradingForwardDay,
+} from '../scripts/trading-forward.ts';
 import { freezeTradingStrategies } from '../scripts/trading-strategy.ts';
 
 const names = ['base', 'slippage', 'buyMiss', 'buyHalf', 'sellMiss', 'sellHalf'];
@@ -73,7 +77,7 @@ function book(t) {
 function candidate(
   t,
   dir,
-  { dates, forwardStart = 0, decisions = [end], settings = {}, replacement },
+  { dates, forwardStart = 0, decisions = [end], settings = {}, replacement, reportRetentionDays },
 ) {
   const strategy = freezeTradingStrategies({
     from: dates[0],
@@ -91,6 +95,7 @@ function candidate(
     initialKrw: '1300000',
     cashUsdCents: '100000',
     dates: dates.slice(forwardStart),
+    ...(reportRetentionDays === undefined ? {} : { reportRetentionDays }),
   };
   createTradingForward(forward, plan);
   const registration = {
@@ -630,4 +635,26 @@ test('a delayed observation or reconciliation can reject only on its US confirma
     assert.equal(result.reason, 'forward_loss');
     assert.equal(result.asOf, dates[1]);
   }
+});
+
+test('expiry preserves a reviewed quarter and the next decision counts expired round trips', (t) => {
+  const march = '2026-03-31';
+  const dates = [...year.slice(0, 38), ...year.slice(40), '2026-01-05', march];
+  const run = candidate(t, book(t), {
+    dates,
+    forwardStart: 38,
+    decisions: [end, march],
+    reportRetentionDays: 365,
+  });
+  const days = replay(dates);
+  for (const row of days.slice(38, 58)) run.observe(row);
+  assert.equal(run.judge(end, days.slice(0, 58)).reason, 'sample');
+  for (const row of days.slice(58)) run.observe(row);
+  assert.equal(expireTradingForwardReports(run.forward, run.plan, '2027-04-01T13:45:00Z'), 22);
+  const amended = structuredClone(days);
+  amended[0].krwPerUsdHundredths = 120000n;
+  assert.throws(() => run.judge(march, amended), /changed/);
+  const result = run.judge(march, days);
+  assert.equal(result.status, 'passed');
+  assert.equal(result.forwardTrades, 11);
 });

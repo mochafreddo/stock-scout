@@ -1,9 +1,15 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
+import {
+  expireTradingForwardReports,
+  readTradingForward,
+  runTradingForwardDay,
+} from '../scripts/trading-forward.ts';
 import { monitorTradingControl } from '../scripts/trading-order-owner.ts';
 import { openConsole } from './trading-console-fixture.mjs';
 import { prepareCancellableBuy, setupControl } from './trading-control-fixture.mjs';
+import { dates, day, openReport, start, strategies } from './trading-report-fixture.mjs';
 
 const { chromium } = createRequire(import.meta.url)('playwright-core');
 
@@ -143,5 +149,57 @@ for (const width of [320, 390]) {
     assert.deepEqual(requests.slice(2), [
       { accountId: source.scope.accountId, orderId: 'BUY', remainingPrincipal: '160' },
     ]);
+  });
+
+  test(`mobile reports at ${width}px show authenticated performance and daily evidence`, async (t) => {
+    const primary = start(t, strategies[2], { reportRetentionDays: 3000 });
+    const other = start(t, strategies[0]);
+    for (const date of dates) {
+      runTradingForwardDay(primary.directory, primary.plan, day(date));
+      const alternative = day(date);
+      alternative.valuation.krwPerUsdHundredths = '105000';
+      runTradingForwardDay(other.directory, other.plan, alternative);
+    }
+    const before = readTradingForward(primary.directory);
+    const app = await openReport(t, primary.directory, primary.scope, [
+      { directory: other.directory, strategyVersion: other.scope.strategyVersion },
+    ]);
+    const { page, tap, checkScreen } = await login(t, app, width);
+    await tap('link', '전진 모의 운용 보고서');
+    await checkScreen('운용 보고서', 200);
+    const response = await page.request.get(`${app.origin}/reports.json`);
+    assert.equal(response.status(), 200);
+    const report = await response.json();
+    assert.equal(report.months[0].performance.returnBps, 0);
+    assert.equal(report.quarters[0].alternatives[0].returnDifferenceBps, 500);
+    const period = (name) =>
+      page.locator('section').filter({ has: page.getByRole('heading', { name, exact: true }) });
+    assert.match(await period('2025-09').innerText(), /원화 수익률\s+0\.00%/);
+    assert.match(await period('2025-Q3').innerText(), /원화 수익률 차 5\.00%p/);
+    await tap('link', '2025-09-26 · 정상 무신호');
+    await checkScreen(dates[0], 200);
+    assert.ok(await page.getByText('1,000,000원', { exact: true }).isVisible());
+    assert.ok(await page.getByText('정상 무신호', { exact: true }).isVisible());
+    assert.deepEqual(readTradingForward(primary.directory), before);
+    assert.equal(
+      expireTradingForwardReports(primary.directory, primary.plan, '2035-01-01T00:00:00Z'),
+      4,
+    );
+    const expired = await page.reload();
+    assert.equal(expired.status(), 404);
+    await checkScreen('보고서 열람 불가', 200);
+    assert.ok(!(await page.locator('body').innerText()).includes('1,000,000원'));
+    await tap('link', '운용 현황');
+    await tap('link', '전진 모의 운용 보고서');
+    await checkScreen('운용 보고서', 200);
+    const empty = await page.request.get(`${app.origin}/reports.json`);
+    assert.equal(empty.status(), 200);
+    assert.deepEqual((await empty.json()).days, []);
+    assert.equal(await page.getByRole('link', { name: /정상 무신호/ }).count(), 0);
+    await tap('button', '로그아웃');
+    await checkScreen('운용 현황 로그인', 401);
+    assert.equal((await page.request.get(`${app.origin}/reports.json`)).status(), 401);
+    await page.goto(`${app.origin}/reports/${dates[0]}`);
+    await checkScreen('운용 현황 로그인', 401);
   });
 }

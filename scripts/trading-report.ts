@@ -97,15 +97,25 @@ type TradingReportDay = { date: string; ai: ReturnType<typeof aiStatus> } & (
 );
 
 function visibleSource(source: TradingReportSource, scope: Scope, cutoff: string, asOf: string) {
-  const startDate = usDate.format(new Date(cutoff));
   const endDate = usDate.format(new Date(asOf));
   const forward = readSource(source.directory, scope);
-  const saved = new Map(forward.days.map((day) => [day.date, day]));
+  if (
+    forward.plan.reportRetentionDays !== undefined &&
+    forward.plan.reportRetentionDays < source.retentionDays
+  )
+    cutoff = reportCutoff(forward.plan.reportRetentionDays, asOf);
+  const startDate = usDate.format(new Date(cutoff));
+  const saved = new Map<string, TradingForwardDay>();
+  const expired = new Set<string>();
+  for (const day of forward.days) {
+    if (day.status === 'expired') expired.add(day.date);
+    else saved.set(day.date, day);
+  }
   const marks = new Map(forward.journal.entries.map((mark) => [mark.date, mark]));
   const days = forward.plan.dates.flatMap<TradingReportDay>((date) => {
     if (!validDate(date) || date < startDate || date > endDate) return [];
     const day = saved.get(date);
-    if (day && laterThan(cutoff, day.observedAt)) return [];
+    if (expired.has(date) || (day && laterThan(cutoff, day.observedAt))) return [];
     const ai = aiStatus(source, scope, date, cutoff, asOf);
     if (!day || !withinWindow(day.observedAt, cutoff, asOf))
       return [{ date, ai, status: 'missing_record', account: 'unknown', evidence: null }];
@@ -319,20 +329,9 @@ export function readTradingReport(
   scope: Scope,
   asOf = new Date().toISOString(),
 ) {
-  const seconds = source.retentionDays * 86_400;
-  const cutoffTime = validTime(asOf) ? wholeSecondMillis(asOf) - seconds * 1000 : NaN;
-  if (
-    !Number.isSafeInteger(source.retentionDays) ||
-    seconds <= 0 ||
-    !Number.isFinite(cutoffTime) ||
-    cutoffTime < Date.UTC(100, 0, 1) ||
-    !nonblankText(scope.accountId) ||
-    !nonblankText(scope.strategyVersion)
-  )
+  if (!nonblankText(scope.accountId) || !nonblankText(scope.strategyVersion))
     throw new RangeError('REPORT_WINDOW_INVALID');
-  const cutoff = new Date(cutoffTime)
-    .toISOString()
-    .replace('.000Z', `${/\.\d+/.exec(asOf)?.[0] ?? ''}Z`);
+  const cutoff = reportCutoff(source.retentionDays, asOf);
   const primary = visibleSource(source, scope, cutoff, asOf);
   const versions = new Set([scope.strategyVersion]);
   const alternatives: ReturnType<typeof readAlternative>[] = [];
@@ -367,4 +366,16 @@ export function readTradingReport(
   return { strategyVersion: scope.strategyVersion, asOf, days: primary.days, months, quarters };
 }
 
+function reportCutoff(days: number, asOf: string) {
+  const seconds = days * 86_400;
+  const cutoffTime = validTime(asOf) ? wholeSecondMillis(asOf) - seconds * 1000 : NaN;
+  if (
+    !Number.isSafeInteger(days) ||
+    seconds <= 0 ||
+    !Number.isFinite(cutoffTime) ||
+    cutoffTime < Date.UTC(100, 0, 1)
+  )
+    throw new RangeError('REPORT_WINDOW_INVALID');
+  return new Date(cutoffTime).toISOString().replace('.000Z', `${/\.\d+/.exec(asOf)?.[0] ?? ''}Z`);
+}
 export type TradingReport = ReturnType<typeof readTradingReport>;
