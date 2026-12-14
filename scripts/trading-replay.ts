@@ -357,7 +357,11 @@ function replayFrame(
     const open =
       eligibility.eligible && !execution ? atCutoff(day?.dailyOpens, identity, asOf) : null;
     const dailyOpen =
-      open && open.currency === 'USD' && positiveDecimal(open.price)
+      open &&
+      usDate.format(new Date(open.availableAt)) === date &&
+      (!session || !laterThan(session.startTime, open.availableAt)) &&
+      open.currency === 'USD' &&
+      positiveDecimal(open.price)
         ? {
             source: open.source,
             availableAt: open.availableAt,
@@ -467,7 +471,12 @@ function auditCalendar(
     const frame = byDate.get(date);
     if (!frame) missingCutoffDates.push(date);
     if (frame?.universe !== 'point_in_time') unconfirmedUniverseDates.push(date);
-    if (!frame?.listings.some((listing) => listing.priceObserved || listing.dailyOpen)) {
+    if (
+      !frame?.listings.some(
+        ({ priceObserved, dailyOpen }) =>
+          priceObserved || (dailyOpen && !laterThan(regular.startTime, dailyOpen.availableAt)),
+      )
+    ) {
       missingMarketDataDates.push(date);
       active = undefined;
       continue;

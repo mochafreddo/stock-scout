@@ -7,7 +7,7 @@
 - `through`에 탐색 목표의 마지막 미국 거래일을, `cutoffs`에 검증할 각 미국 거래일 `date`와 타임존이 포함된 `asOf`를 지정하세요. 날짜마다 기준 시각을 하나씩 지정합니다.
 - `evidence`에는 이 호출에서 사용하는 전체 자료의 목적별 접근·가공·자료 범위 확인 결과를 전달하세요. 자료를 보관할 계획이면 `retentionDays`도 지정하세요. 하나라도 허용 근거가 부족하면 `held`와 근거별 사유를 반환하고 `load`를 호출하지 않습니다. 모듈은 자료를 메모리에서만 처리하며 파일 쓰기와 전송을 수행하지 않습니다. 호출자가 입력의 승인 범위와 기존 보관 기한을 확인합니다. [자료 이용 기준](trading-data-access.md#목적별-근거)
 - `load`는 승인된 자료에서 만든 `{ days, disclosures }`를 동기적으로 반환합니다. 각 날짜의 `listing.markets`, `calendar`, `candlePages`는 목록·일정·일봉 검사가 받는 구조를 사용합니다. `listing.basis`는 같은 거래일에 확보한 목록임을 입증할 때 `point_in_time`으로 표시하세요. 해당 날짜의 종목군, 상장 식별 및 120일 이력을 기존 검사 함수가 대조합니다. [종목군 모듈](../scripts/trading-universe.ts)
-- `prices`, `quotes`, `conditions`, `dailyOpens`는 `symbol`, `market`, `isinCode`가 일치하는 항목만 사용합니다. `source`로 근거를 식별하고 `availableAt`에 그 자료를 사용할 수 있게 된 시각을 넣으세요. 가격과 호가에는 별도의 원천 시각 `sourceTime`, 출처에서 확인한 `session`, `currency`가 필요합니다. 거래 조건에는 매수·매도 가능 여부와 실제 접수 마감 시각 `orderableUntil`이 필요합니다. 일정만으로 개별 시세의 원천 세션을 부여하지 마세요.
+- `prices`, `quotes`, `conditions`, `dailyOpens`는 `symbol`, `market`, `isinCode`가 일치하는 항목만 사용합니다. `source`로 근거를 식별하고 `availableAt`에 그 자료를 사용할 수 있게 된 시각을 넣으세요. 가격과 호가에는 별도의 원천 시각 `sourceTime`, 출처에서 확인한 `session`, `currency`가 필요합니다. 거래 조건에는 매수·매도 가능 여부와 실제 접수 마감 시각 `orderableUntil`이 필요합니다. 일정만으로 개별 시세의 원천 세션을 부여하지 마세요. 일봉 시가의 이용 가능 시각은 미국 동부 시간으로 해당 거래일이어야 하며, 정규장 개장 시각이 확인되면 그 시각부터 인정합니다.
 - `disclosures`에는 확인한 범위의 `filingId`, `revisionId`, `source`, `availableAt`을 전달하세요. 정정판은 공개 또는 이용 가능 시각 이후부터 선택합니다. 확인한 범위에 공시가 없으면 빈 배열을, 자료가 없으면 해당 필드를 생략하세요. `sampleUse`는 전략 후보 선정이나 수정에 쓴 날에 `exploration`을, 사용 이력에 근거가 있는 독립 표본에 `untouched`를 표시하세요.
 
 ## 결과 사용

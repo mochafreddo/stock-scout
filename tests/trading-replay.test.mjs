@@ -55,11 +55,12 @@ test('selects only the filing revision available at each cutoff, including fract
 
 const identity = { symbol: 'SYN', market: 'NYSE', isinCode: null };
 
-function historicalDay() {
+function historicalDay(tradingDate = date) {
+  const retrievedAt = `${tradingDate}T13:00:00Z`;
   const markets = ['NYSE', 'NASDAQ', 'AMEX', 'US_ETC'].map((market) => ({
     status: 'success',
     source: { provider: 'tossinvest', endpoint: '/api/v1/stocks/all', market, status: 'ACTIVE' },
-    retrievedAt: '2025-11-28T13:00:00Z',
+    retrievedAt,
     omissions: [],
     data:
       market === identity.market
@@ -77,14 +78,14 @@ function historicalDay() {
   const calendar = [];
   const closedDays = [];
   for (let i = 0; i < 180; i++) {
-    const day = new Date(Date.UTC(2025, 10, 28 - i));
+    const day = new Date(Date.parse(tradingDate) - i * 86400000);
     const dayText = day.toISOString().slice(0, 10);
     const isOpen = day.getUTCDay() % 6 !== 0 && dayText !== '2025-11-27';
     if (isOpen && i > 0) closedDays.push(dayText);
     calendar.push({
       status: 'success',
       source: { provider: 'tossinvest', endpoint: '/api/v1/market-calendar/US', date: dayText },
-      retrievedAt: '2025-11-28T13:00:00Z',
+      retrievedAt,
       omissions: [],
       data: [
         {
@@ -110,7 +111,6 @@ function historicalDay() {
       ...candleQuery(identity.symbol, ['1d', 'count=100', 'adjusted=true', `date=${through}`])
         .source,
     };
-    const retrievedAt = '2025-11-28T13:00:00Z';
     const data = dates.map((day) => ({
       timestamp: `${day}T${day > '2025-11-02' ? '05' : '04'}:00:00Z`,
       openPrice: '100',
@@ -141,9 +141,9 @@ function historicalDay() {
     };
   });
   return {
-    date,
+    date: tradingDate,
     sampleUse: 'untouched',
-    listing: { date, basis: 'point_in_time', markets },
+    listing: { date: tradingDate, basis: 'point_in_time', markets },
     calendar,
     candlePages,
   };
@@ -415,4 +415,47 @@ test('prior bars alone never establish a price on the replay date', () => {
   })).coverage.calendarAudit.fiveYears;
   assert.deepEqual(audit.observedRanges, []);
   assert.deepEqual(audit.missingMarketDataDates, [date]);
+});
+
+test('only a same-day opening price available at or after the open counts as observed', () => {
+  const day = historicalDay();
+  for (const [availableAt, observed] of [
+    ['2025-11-26T14:30:00Z', false],
+    ['2025-11-28T14:29:59.999999Z', false],
+    ['2025-11-28T14:30:00Z', true],
+  ]) {
+    const open = { ...identity, source: 'synthetic', price: '100', currency: 'USD', availableAt };
+    const result = replayTradingHistory(request, () => ({
+      days: [{ ...day, dailyOpens: [open] }],
+      coverageCalendar: [day.calendar[0]],
+    }));
+    const audit = result.coverage.calendarAudit.fiveYears;
+    assert.deepEqual(audit.missingMarketDataDates, observed ? [] : [date], availableAt);
+    assert.equal(result.frames[0].listings[0].dailyOpen?.price, observed ? '100' : undefined);
+    assert.deepEqual(audit.executionEvidenceDates, []);
+  }
+});
+
+test('confirmed holidays bridge observed sessions but unknown dates break the range', () => {
+  const earlier = '2025-11-26';
+  const first = historicalDay(earlier);
+  const last = executableDay();
+  const availableAt = '2025-11-26T14:30:00Z';
+  const open = { ...identity, source: 'synthetic', price: '100', currency: 'USD', availableAt };
+  const cutoffs = [{ date: earlier, asOf: availableAt }, ...request.cutoffs];
+  function audit(coverageCalendar) {
+    return replayTradingHistory({ ...request, cutoffs }, () => ({
+      days: [{ ...first, dailyOpens: [open] }, last],
+      coverageCalendar,
+    })).coverage.calendarAudit.recentThreeYears;
+  }
+  const [friday, holiday, wednesday] = last.calendar;
+  assert.deepEqual(audit([friday, holiday, wednesday]).observedRanges, [
+    { from: earlier, through: date },
+  ]);
+  assert.deepEqual(audit([friday, wednesday]).observedRanges, [
+    { from: earlier, through: earlier },
+    { from: date, through: date },
+  ]);
+  assert.deepEqual(audit([]).unconfirmedCalendarRanges, [{ from: '2022-11-29', through: date }]);
 });
