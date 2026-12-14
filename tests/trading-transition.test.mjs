@@ -635,9 +635,17 @@ test('handoff rejects missing final dates, overlapping or skipped slots and rebo
   const previous = { lastDate: '2025-09-29' };
   assert.deepEqual(
     check({
-      approval: { ...evidence.approval, ...previous, nextDate: '2025-09-30' },
+      approval: {
+        ...evidence.approval,
+        lastDates: { investmentReport: previous.lastDate, candidateAlert: previous.lastDate },
+        nextDate: '2025-09-30',
+      },
       runtime: {
         ...evidence.runtime,
+        calendar: [
+          { date: previous.lastDate, open: true },
+          { date, open: true },
+        ],
         timer: { ...evidence.runtime.timer, firstDate: '2025-09-30' },
       },
       candidateAlert: { ...evidence.candidateAlert, ...previous },
@@ -668,4 +676,58 @@ test('handoff rejects missing final dates, overlapping or skipped slots and rebo
         runtime: { ...evidence.runtime, timer: { ...evidence.runtime.timer, ...change } },
       }).includes('schedule'),
     );
+});
+
+test('an already retired candidate timer needs its own approved final date and current shutdown checks', async (t) => {
+  const { source, report, evidence } = await rehearsed(t);
+  const lastDate = '2025-09-24';
+  const facts = {
+    ...evidence,
+    approval: {
+      ...evidence.approval,
+      lastDates: { investmentReport: date, candidateAlert: lastDate },
+    },
+    candidateAlert: { ...evidence.candidateAlert, lastDate },
+  };
+  const inspect = () => assessTradingTransition(source, report, facts).blockers;
+  assert.deepEqual(inspect(), []);
+  facts.candidateAlert.manual = 'available';
+  assert.ok(inspect().includes('candidateAlert'));
+  facts.candidateAlert.manual = 'stopped';
+  facts.candidateAlert.lastDelivery = 'unknown';
+  assert.ok(inspect().includes('candidateAlert'));
+});
+
+test('matching approvals and timers cannot skip a session or rely on incomplete calendar evidence', async (t) => {
+  const { source, report, evidence } = await rehearsed(t);
+  const check = (lastDate, nextDate, calendar, zone = 'Asia/Seoul') => {
+    const facts = structuredClone(evidence);
+    facts.investmentReport.lastDate = facts.candidateAlert.lastDate = lastDate;
+    facts.approval.lastDates = { candidateAlert: lastDate, investmentReport: lastDate };
+    facts.approval.nextDate = facts.runtime.timer.firstDate = nextDate;
+    facts.runtime.timer.timezone = zone;
+    facts.runtime.calendar = calendar;
+    return assessTradingTransition(source, report, facts).blockers;
+  };
+  const today = { date, open: true };
+  const tomorrow = { date: '2025-10-01', open: true };
+  const previous = { date: '2025-09-29', open: true };
+  const expectHold = (...args) => assert.ok(check(...args).includes('schedule'));
+  expectHold(previous.date, tomorrow.date, [previous, today, tomorrow]);
+  expectHold(previous.date, tomorrow.date, [previous, tomorrow]);
+  expectHold(date, date, [today]);
+  expectHold(date, previous.date, [today, previous]);
+  expectHold(date, tomorrow.date, [today, tomorrow], 'America/New_York');
+  expectHold(date, tomorrow.date, undefined);
+  expectHold(date, tomorrow.date, [today, { ...tomorrow, open: false }]);
+  const friday = { date: '2025-09-26', open: true };
+  const weekend = [
+    { date: '2025-09-27', open: false },
+    { date: '2025-09-28', open: false },
+  ];
+  expectHold(friday.date, previous.date, [friday, ...weekend, previous]);
+  assert.deepEqual(
+    check(friday.date, date, [friday, ...weekend, { ...previous, open: false }, today]),
+    [],
+  );
 });

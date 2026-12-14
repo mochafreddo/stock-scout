@@ -1,12 +1,16 @@
 export function handoff(date) {
+  const nextDate = { '2025-09-30': '2025-10-01', '2025-09-02': '2025-09-03' }[date];
+  if (!nextDate) throw new Error('Missing synthetic handoff date');
   return {
-    lastDate: date,
-    nextDate: date === '2025-09-30' ? '2025-10-01' : '2025-09-03',
+    lastDates: { investmentReport: date, candidateAlert: date },
+    nextDate,
     timezone: 'Asia/Seoul',
   };
 }
 
 export function runtime(scope, version, observedAt) {
+  const date = observedAt.slice(0, 10);
+  const { nextDate, timezone } = handoff(date);
   const route = {
     host: 'oci',
     instance: 'primary',
@@ -20,9 +24,13 @@ export function runtime(scope, version, observedAt) {
     accountId: scope.accountId,
     strategyVersion: scope.strategyVersion,
     observedAt,
+    calendar: [
+      { date, open: true },
+      { date: nextDate, open: true },
+    ],
     timer: {
-      firstDate: handoff(observedAt.slice(0, 10)).nextDate,
-      timezone: 'Asia/Seoul',
+      firstDate: nextDate,
+      timezone,
       active: true,
       enabled: true,
       persistent: false,

@@ -114,6 +114,7 @@ export type TradingTransitionEvidence = Partial<
       accountId: string;
       strategyVersion: string;
       observedAt: string;
+      calendar: { date: string; open: boolean }[];
       timer: {
         firstDate: string;
         timezone: string;
@@ -137,7 +138,7 @@ export type TradingTransitionEvidence = Partial<
       recipient: string;
       version: string;
       approvedAt: string;
-      lastDate: string;
+      lastDates: { investmentReport: string; candidateAlert: string };
       nextDate: string;
       timezone: string;
     };
@@ -162,6 +163,22 @@ function validTimeZone(zone: string) {
 
 function follows(time: unknown, previous: unknown) {
   return validTime(time) && validTime(previous) && laterThan(time, previous);
+}
+
+function consecutiveSessions(
+  calendar: { date: string; open: boolean }[],
+  last: string,
+  next: string,
+) {
+  if (!Array.isArray(calendar) || calendar.length < 2 || last >= next) return false;
+  if (calendar[0]?.date !== last || calendar.at(-1)?.date !== next) return false;
+  for (const [index, day] of calendar.entries()) {
+    if (!validDate(day?.date) || day.open !== (index === 0 || index === calendar.length - 1))
+      return false;
+    if (index && Date.parse(day.date) - Date.parse(calendar[index - 1].date) !== 86_400_000)
+      return false;
+  }
+  return true;
 }
 
 function runtimeBlockers(
@@ -207,10 +224,17 @@ function runtimeBlockers(
   )
     blockers.push('runtime');
   const timer = runtime.timer;
+  const investment = approval?.lastDates?.investmentReport;
+  const candidate = approval?.lastDates?.candidateAlert;
   if (
-    !validDate(approval?.lastDate) ||
+    !validDate(investment) ||
+    !validDate(candidate) ||
     !validDate(approval?.nextDate) ||
-    approval.nextDate <= approval.lastDate ||
+    !consecutiveSessions(
+      runtime.calendar,
+      investment > candidate ? investment : candidate,
+      approval.nextDate,
+    ) ||
     !validTime(approval.approvedAt) ||
     approval.nextDate < usDate.format(new Date(approval.approvedAt)) ||
     timer?.firstDate !== approval.nextDate ||
@@ -273,7 +297,7 @@ export function assessTradingTransition(
       job.direct !== 'stopped' ||
       job.bootEnabled !== false ||
       !validDate(job.lastDate) ||
-      job.lastDate !== approval?.lastDate ||
+      job.lastDate !== approval?.lastDates?.[key] ||
       job.inFlight !== 0 ||
       !['accepted', 'rejected', 'not_sent'].includes(job.lastDelivery) ||
       !follows(job.checkedAt, approval?.approvedAt) ||
