@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { request } from 'node:http';
 import { test } from 'node:test';
+import { connect } from 'node:tls';
 import { controlForm, setupControl } from './trading-control-fixture.mjs';
 import { phoneAddress, phoneBridge, phoneDrill } from './trading-phone.mjs';
 
@@ -35,9 +36,12 @@ test('phone drill blocks orders and keeps the reservation across stale and appro
 test('phone bridge restricts peer, Host and Origin before forwarding authenticated requests', async (t) => {
   const fixture = await setupControl(t);
   const app = await fixture.open();
-  const denied = await phoneBridge(t, app.server, '127.0.0.1', '127.0.0.2');
+  const events = [];
+  const report = (message) => events.push(message);
+  const denied = await phoneBridge(t, app.server, '127.0.0.1', '127.0.0.2', report);
   assert.equal((await fetch(denied)).status, 403);
-  const url = await phoneBridge(t, app.server, '127.0.0.1', '127.0.0.1');
+  assert.deepEqual(events, ['허용 기기 주소 불일치']);
+  const url = await phoneBridge(t, app.server, '127.0.0.1', '127.0.0.1', report);
   const wrongHost = await new Promise((resolve, reject) => {
     request(url, { headers: { host: 'example.invalid' } }, (res) => {
       res.resume();
@@ -47,6 +51,7 @@ test('phone bridge restricts peer, Host and Origin before forwarding authenticat
       .end();
   });
   assert.equal(wrongHost, 403);
+  assert.ok(events.includes('접속 주소 또는 포트 불일치'));
   const login = (origin) =>
     fetch(`${url}/session`, {
       method: 'POST',
@@ -90,4 +95,31 @@ test('only a connected Tailscale Mac and the selected online iOS peer can start 
   for (const change of [{ Online: false }, { OS: 'macOS' }]) {
     assert.throws(() => phoneAddress({ ...status, Peer: { peer: { ...peer, ...change } } }, phone));
   }
+});
+
+test('phone diagnostics distinguish TLS from HTTP without exposing request data', {
+  timeout: 5000,
+}, async (t) => {
+  const app = await (await setupControl(t)).open();
+  const events = [];
+  const url = await phoneBridge(t, app.server, '127.0.0.1', '127.0.0.1', (message) =>
+    events.push(message),
+  );
+  await new Promise((resolve, reject) => {
+    const client = connect({ host: '127.0.0.1', port: Number(new URL(url).port) });
+    client.once('secureConnect', () => reject(new Error('Unexpected TLS session')));
+    client.once('error', resolve);
+  });
+  assert.deepEqual(events, ['TCP 연결 도착', 'TLS 연결 시도 감지 (HTTPS 가능성)']);
+  events.length = 0;
+  const reply = await fetch(url, { headers: { cookie: 'test=private-marker' } });
+  await reply.text();
+  assert.deepEqual(events, ['TCP 연결 도착', 'HTTP 요청 도착', 'HTTP 응답 200']);
+  const denied = await fetch(`${url}/session`, {
+    method: 'POST',
+    headers: { origin: 'http://example.invalid' },
+    body: 'private-marker',
+  });
+  assert.equal(denied.status, 403);
+  assert.deepEqual(events.slice(-3), ['HTTP 요청 도착', '요청 출처 불일치', 'HTTP 응답 403']);
 });

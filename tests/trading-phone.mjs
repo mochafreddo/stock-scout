@@ -51,15 +51,23 @@ export async function* phoneDrill({ run, source, requests }) {
   yield '새로고침 후 취소 확정, 누적 체결 0주, 예약 0센트, 제한 해제와 중지·해제 승인 이력을 확인하세요. 로그아웃 후 Enter로 종료하세요.';
 }
 
-export async function phoneBridge(t, local, address, peer) {
+export async function phoneBridge(t, local, address, peer, report) {
   const port = local.address().port;
   const bridge = createServer((req, res) => {
     const host = `${address}:${req.socket.localPort}`;
-    if (
-      req.socket.remoteAddress !== peer ||
-      req.headers.host !== host ||
-      (req.method === 'POST' && req.headers.origin !== `http://${host}`)
-    ) {
+    if (req.socket.remoteAddress !== peer) {
+      res.writeHead(403).end();
+      return;
+    }
+    report('HTTP 요청 도착');
+    res.once('finish', () => report(`HTTP 응답 ${res.statusCode}`));
+    if (req.headers.host !== host) {
+      report('접속 주소 또는 포트 불일치');
+      res.writeHead(403).end();
+      return;
+    }
+    if (req.method === 'POST' && req.headers.origin !== `http://${host}`) {
+      report('요청 출처 불일치');
       res.writeHead(403).end();
       return;
     }
@@ -81,9 +89,26 @@ export async function phoneBridge(t, local, address, peer) {
         reply.pipe(res);
       },
     );
-    upstream.on('error', () => res.destroy());
+    upstream.on('error', () => {
+      if (!res.destroyed) report('내부 콘솔 연결 실패');
+      res.destroy();
+    });
     res.on('close', () => upstream.destroy());
     req.pipe(upstream);
+  });
+  bridge.on('connection', (socket) => {
+    report(socket.remoteAddress === peer ? 'TCP 연결 도착' : '허용 기기 주소 불일치');
+  });
+  bridge.on('clientError', (error, socket) => {
+    if (socket.remoteAddress === peer && !socket.destroyed) {
+      const header = error.rawPacket;
+      if (header?.[0] === 0x16 && header[1] === 0x03 && header[5] === 0x01) {
+        report('TLS 연결 시도 감지 (HTTPS 가능성)');
+      } else {
+        report('HTTP 요청 해석 실패 또는 연결 중단');
+      }
+    }
+    socket.destroy();
   });
   bridge.listen(0, address);
   await once(bridge, 'listening');
@@ -136,7 +161,11 @@ async function main() {
   terminal.once('close', () => abort.abort());
   const timer = setTimeout(() => abort.abort(), 15 * 60 * 1000);
   t.after(() => clearTimeout(timer));
-  console.log('아이폰 Safari에서 열고 로그인하세요.', await phoneBridge(t, local, address, peer));
+  const url = await phoneBridge(t, local, address, peer, (message) =>
+    console.log(`\n[접속] ${message}`),
+  );
+  console.log('아이폰 Safari에서 열고 로그인하세요.', url);
+  console.log('[접속] 연결 대기 중');
   const pause = (text) => terminal.question(`${text} `, { signal: abort.signal });
   await pause(first.value);
   for await (const step of drill) await pause(step);
