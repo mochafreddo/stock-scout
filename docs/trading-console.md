@@ -19,6 +19,17 @@
 
 기본 실행 예시는 고정된 모의 상태를 보여 줍니다. [합성 검사](../tests/trading-console.test.mjs)에서 제한적 실전과 무인 실전도 재현합니다. 이 화면에서는 전략 승인, 감독 시작, 주문 제출과 재개를 할 수 없습니다.
 
+## 모바일 화면과 서버 응답 비교하기
+
+이미 설치된 `playwright-core`와 Chromium이 있는 환경에서 [모바일 검사](../tests/trading-console.mobile.mjs)를 별도로 실행하세요. `NODE_PATH`에는 `playwright-core`를 포함하는 `node_modules` 디렉터리를 지정하세요. Playwright의 기본 Chromium을 사용하면 `CHROMIUM_PATH`는 생략하세요.
+
+```sh
+node scripts/test-preflight.ts &&
+  NODE_PATH=/path/to/node_modules CHROMIUM_PATH=/path/to/chromium node --test tests/trading-console.mobile.mjs
+```
+
+검사는 격리된 브라우저에서 화면 너비를 320px와 390px로 설정합니다. 합성 계좌로 로그인한 뒤 세 운용 단계와 계좌 미승인·상태 미확인 화면을 터치로 전환하고 같은 세션의 `/status` 응답과 비교합니다. 로그아웃 후에는 조회가 차단되는지 확인합니다. 기본 `pnpm test`에는 이 검사가 포함되지 않습니다. 실제 휴대전화 접속과 조작은 따로 확인하세요.
+
 ## 계좌 대사와 자동매도 가능 수량
 
 로그인 후 **계좌 대사**에서 합성 자료의 기준 시각, 원화 순자산, 통화별 총현금과 매수 가능 금액의 차이를 확인하세요. 총현금에서 매수 가능 금액을 뺀 차이는 예약액으로 단정할 수 없습니다. 원화로 환산한 평가는 자동 환전을 의미하지 않습니다.
