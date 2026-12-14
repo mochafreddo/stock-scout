@@ -249,11 +249,10 @@ export function expireTradingForwardReports(
   try {
     const state = load(db);
     if (!isDeepStrictEqual(plan, state.plan)) throw new RangeError('Wrong simulation scope');
+    if (state.expiredAsOf && !laterThan(asOf, state.expiredAsOf)) return 0;
     const count = expireDetails(state, asOf);
-    if (count) {
-      state.expiredAsOf = asOf;
-      save(db, state);
-    }
+    state.expiredAsOf = asOf;
+    save(db, state);
     return count;
   } finally {
     db.close();
@@ -463,8 +462,15 @@ export function runTradingForwardDay(
         reconciledAt: observedAt,
         cashUsdCents: String(cash),
       };
-      state.days[state.days.length - 1] = fixed;
-      expireDetails(state, observedAt);
+      if (prior.status === 'expired') {
+        prior.reconciledAt = observedAt;
+        prior.risk.measuredStage = fixed.risk.measuredStage;
+        if (state.days.length < plan.dates.length)
+          state.carry = { positions: fixed.positions, cashUsdCents: fixed.cashUsdCents };
+      } else {
+        state.days[state.days.length - 1] = fixed;
+        expireDetails(state, observedAt);
+      }
       save(db, state);
       return fixed;
     }

@@ -515,8 +515,10 @@ test('expiry is scoped, repeatable and carries only the balances needed for the 
 
 test('expired unresolved accounts remain blocked until reconciliation and never republish details', (t) => {
   const { directory, plan, scope, config } = start(t, strategies[2], { reportRetentionDays: 1 });
-  runTradingForwardDay(directory, plan, day(dates[0], { valuation: null }));
+  const original = runTradingForwardDay(directory, plan, { ...buyDay(dates[0]), valuation: null });
+  assert.ok(original.decisions.length > 0);
   assert.equal(expireTradingForwardReports(directory, plan, '2025-09-28T10:00:00Z'), 1);
+  const expired = readTradingForward(directory).days[0];
   assert.equal(readTradingForward(directory).journal.pendingDate, dates[0]);
   assert.throws(() => runTradingForwardDay(directory, plan, day(dates[1])), /Unexpected/);
   assert.throws(
@@ -531,6 +533,9 @@ test('expired unresolved accounts remain blocked until reconciliation and never 
   const saved = readTradingForward(directory);
   assert.equal(saved.journal.pendingDate, null);
   assert.equal(saved.days[0].status, 'expired');
+  assert.equal(saved.days[0].decisionsDigest, expired.decisionsDigest);
+  assert.equal(saved.days[0].digest, expired.digest);
+  assert.equal(saved.days[0].reconciledAt, '2025-09-28T10:00:00Z');
   assert.deepEqual(readTradingReport(config, scope, '2025-09-26T15:00:00Z').days, []);
 });
 
@@ -546,4 +551,12 @@ test('expiry never clears a loss stop or releases the same day for replay', (t) 
   const rebound = runTradingForwardDay(directory, plan, buyDay(dates[1]));
   assert.equal(rebound.risk.stage, 30);
   assert.deepEqual(rebound.orders, []);
+});
+
+test('an empty expiry run prevents backdating even after an earlier cleanup request', (t) => {
+  const { directory, plan } = start(t, strategies[2], { reportRetentionDays: 1 });
+  assert.equal(expireTradingForwardReports(directory, plan, '2025-09-28T10:00:00Z'), 0);
+  assert.equal(expireTradingForwardReports(directory, plan, '2025-09-25T10:00:00Z'), 0);
+  assert.throws(() => runTradingForwardDay(directory, plan, day(dates[0])), /chronology/);
+  assert.deepEqual(readTradingForward(directory).days, []);
 });
