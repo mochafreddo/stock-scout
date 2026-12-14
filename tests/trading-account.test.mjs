@@ -582,6 +582,7 @@ test('checks separate read approval and source evidence without granting trading
     { asOf: '2026-11-06T15:00:00Z' },
     { approvedAt: '2026-11-06T15:01:00.000001Z' },
     { fields: fields.slice(1) },
+    { fields: ['exchange', ...fields.slice(1)] },
     { reference: ' ' },
   ]) {
     const attempt = { ...data, verificationApproval: { ...data.verificationApproval, ...change } };
@@ -604,4 +605,29 @@ test('checks separate read approval and source evidence without granting trading
     summary: { blockedReason: 'live_unverified' },
     allocation: null,
   });
+});
+
+test('lists missing currency amounts together with incomplete observations', () => {
+  const data = snapshot();
+  delete data.cash.data.USD;
+  delete data.usdPower.data[0].cashBuyingPower;
+  delete data.exchange;
+  const result = reconcile(data);
+  assert.equal(result.allocation, null);
+  assert.deepEqual(result.summary.missing, ['cash', 'exchange', 'usdPower']);
+  const other = snapshot();
+  delete other.cash.data.KRW;
+  delete other.krwPower.data[0].cashBuyingPower;
+  assert.deepEqual(reconcile(other).summary.missing, ['cash', 'krwPower']);
+});
+
+test('a present page must explicitly confirm that collection is complete', () => {
+  const data = snapshot();
+  data.orders.page = {};
+  assert.deepEqual(reconcile(data), {
+    summary: { blockedReason: 'missing_orders' },
+    allocation: null,
+  });
+  data.orders.page.hasNext = false;
+  assert.equal(reconcile(data).summary.equityKrw, '1000000');
 });

@@ -387,6 +387,7 @@ function reconcile(input: AccountInput, signals: readonly BuySignal[], feeBps: b
   if (snapshot.source !== 'synthetic') throw new AccountHold('live_unverified');
   if (!nonblankText(accountId)) throw new AccountHold('account_mismatch');
   if (!validTime(asOf)) throw new AccountHold('time_mismatch');
+  let missingAmount = false;
   const missing = accountFields.filter((key) => {
     const observation = snapshot[key];
     if (!observation) return true;
@@ -405,11 +406,17 @@ function reconcile(input: AccountInput, signals: readonly BuySignal[], feeBps: b
     if (key === 'krwPower' || key === 'usdPower') {
       const currency = key === 'krwPower' ? 'KRW' : 'USD';
       const rows = snapshot[key].data;
-      return (
+      if (
         rows.length !== 1 ||
         rows[0]?.currency !== currency ||
-        (!!source && (source.endpoint !== '/api/v1/buying-power' || source.currency !== currency))
-      );
+        (source && (source.endpoint !== '/api/v1/buying-power' || source.currency !== currency))
+      )
+        return true;
+      if (rows[0].cashBuyingPower == null) {
+        missingAmount = true;
+        return true;
+      }
+      return false;
     }
     if (key === 'holdings') {
       const rows = snapshot.holdings.data;
@@ -424,7 +431,7 @@ function reconcile(input: AccountInput, signals: readonly BuySignal[], feeBps: b
       return (
         !!source &&
         (source.endpoint !== endpoint ||
-          (key === 'conditions' && observation.page?.hasNext !== false) ||
+          (key === 'conditions' && !observation.page) ||
           source.status !== 'OPEN' ||
           source.symbol != null ||
           source.from != null ||
@@ -432,9 +439,14 @@ function reconcile(input: AccountInput, signals: readonly BuySignal[], feeBps: b
       );
     }
     if (key === 'stocks') return !!source && source.endpoint !== '/api/v1/stocks';
+    if (key === 'cash' && (snapshot.cash.data.KRW == null || snapshot.cash.data.USD == null)) {
+      missingAmount = true;
+      return true;
+    }
     return source != null;
   });
   if (missing.length) {
+    if (missing.length === 1 && missingAmount) throw new AccountHold('invalid_amount');
     const error = new AccountHold(`missing_${missing[0]}`);
     if (missing.length > 1) error.missing = missing;
     throw error;
