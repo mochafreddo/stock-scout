@@ -1,0 +1,159 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { measureTradingSample } from '../scripts/trading-sample.ts';
+import { assessTradingScan } from '../scripts/trading-scan.ts';
+
+const dates = Array.from({ length: 120 }, (_, i) =>
+  new Date(Date.UTC(2026, 11, 14 - i)).toISOString().slice(0, 10),
+);
+function fixture() {
+  const rows = Array.from({ length: 100 }, (_, i) => ({
+    symbol: `S${i}`,
+    eligible: true,
+    bars: dates.map((date, j) => ({
+      date,
+      closePrice: j === 0 && i === 1 ? '11' : '10',
+      volume: '100000',
+    })),
+  }));
+  return {
+    dates: [...dates],
+    rows,
+    population: 1000,
+    fixedMs: 130000,
+    batchesMs: Array(10).fill(21000),
+    requests: 324,
+    elapsedMs: 340000,
+  };
+}
+test('a complete sample ranks liquid shares by 60-session return without changing input order', () => {
+  const input = fixture();
+  const result = measureTradingSample(input);
+  assert.equal(result.ranking.length, 100);
+  assert.deepEqual(result.ranking.slice(0, 2), ['S1', 'S0']);
+  assert.equal(input.rows[0].symbol, 'S0');
+  assert.equal(result.missing120, 0);
+});
+test('missing, duplicate and ineligible peers block publication but preserve gap counts', () => {
+  const input = fixture();
+  input.rows[2].bars.pop();
+  input.rows[3].bars.shift();
+  input.rows[4].bars[0] = input.rows[4].bars[1];
+  input.rows[5].eligible = false;
+  const result = measureTradingSample(input);
+  assert.equal(result.missing120, 3);
+  assert.equal(result.missing20, 2);
+  assert.equal(result.ranking, null);
+  assert.equal(result.unconfirmed, 1);
+  for (const change of [
+    (x) => x.rows.pop(),
+    (x) => x.dates.reverse(),
+    (x) => x.dates.pop(),
+    (x) => {
+      x.rows[0].symbol = 'S1';
+    },
+  ]) {
+    const x = fixture();
+    change(x);
+    assert.throws(() => measureTradingSample(x));
+  }
+});
+test('measured batches scale separately from calendar work and never qualify as a full day', () => {
+  const x = fixture();
+  x.batchesMs[0] = 22000;
+  x.elapsedMs = 341010;
+  const sample = measureTradingSample(x);
+  assert.deepEqual(sample.projection, { minMs: 2230100, maxMs: 2330100, sample500Ms: 1230050 });
+  const calendar = ['2026-12-14', '2026-12-15'].map((date) => ({
+    date,
+    regularMarket: { startTime: `${date}T14:30:00Z`, endTime: `${date}T21:00:00Z` },
+  }));
+  const row = {
+    date: '2026-12-15',
+    completedAt: '2026-12-14T21:06:00Z',
+    configuration: 'test',
+    reservedMs: 0,
+    markets: ['NYSE', 'NASDAQ', 'AMEX', 'US_ETC'],
+    stage: 100,
+    ...sample,
+  };
+  const assess = () => assessTradingScan(calendar, [row], row.date, 'test');
+  assert.equal(assess().next, 'full');
+  assert.equal(assess().qualified, false);
+  x.rows[0].eligible = false;
+  Object.assign(row, measureTradingSample(x));
+  assert.equal(assess().next, 'hold');
+});
+test('rejects over-budget or inconsistent observations before projecting', () => {
+  const x = fixture();
+  assert.deepEqual(measureTradingSample({ ...x, requests: 400, elapsedMs: 600000 }).missing, []);
+  for (const change of [
+    { requests: 401, elapsedMs: 400000 },
+    { elapsedMs: 600001 },
+    { requests: -1 },
+    { population: 99 },
+    { batchesMs: [1] },
+    { fixedMs: 131000 },
+    { requests: NaN },
+    { elapsedMs: NaN },
+  ]) {
+    assert.throws(() => measureTradingSample({ ...x, ...change }));
+  }
+});
+
+test('a gap alone or an unverified ETF alone withholds the entire sample ranking', () => {
+  for (const change of [
+    (row) => {
+      row.eligible = false;
+    },
+    (row) => {
+      row.bars[20].date = row.bars[21].date;
+    },
+    (row) => {
+      row.bars[119].closePrice = '0';
+    },
+    (row) => {
+      row.bars[0].volume = '-1';
+    },
+    (row) => {
+      row.bars[19].closePrice = '';
+    },
+  ]) {
+    const input = fixture();
+    change(input.rows[99]);
+    const result = measureTradingSample(input);
+    assert.equal(result.ranking, null);
+    assert.equal(result.missing.length, 1);
+  }
+});
+
+test('cannot extrapolate from skipped requests or impossible batch timing', () => {
+  const sample = fixture();
+  for (const observation of [
+    { requests: 323 },
+    { fixedMs: 1000 },
+    { batchesMs: [18000, ...sample.batchesMs.slice(1)] },
+    { population: Number.MAX_SAFE_INTEGER },
+  ]) {
+    assert.throws(() => measureTradingSample({ ...sample, ...observation }));
+  }
+});
+
+test('uses the close 60 sessions ago and exactly the most recent 20 turnover days', () => {
+  const x = fixture();
+  x.rows[0].bars[60].closePrice = '5';
+  x.rows[2].bars[19].volume = '99999';
+  x.rows[3].bars[20].volume = '0';
+  const ranking = measureTradingSample(x).ranking;
+  assert.deepEqual(ranking.slice(0, 3), ['S0', 'S1', 'S3']);
+  assert.equal(ranking.includes('S2'), false);
+});
+
+test('the 20th missing session counts as recent, the 21st only as history', () => {
+  const input = fixture();
+  input.rows[0].bars.splice(19, 1);
+  input.rows[1].bars.splice(20, 1);
+  const result = measureTradingSample(input);
+  assert.equal(result.missing20, 1);
+  assert.equal(result.missing120, 2);
+});

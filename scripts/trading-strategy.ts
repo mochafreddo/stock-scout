@@ -39,6 +39,9 @@ function nextQuarterEnd(date: string) {
   return new Date(Date.UTC(year, endMonth + 3, 0)).toISOString().slice(0, 10);
 }
 
+const defaultMomentumDays = 60;
+const defaultMinimumTurnoverUsd = 1000000;
+
 export function freezeTradingStrategies(plan: TradingStrategyPlan) {
   const {
     from,
@@ -47,8 +50,8 @@ export function freezeTradingStrategies(plan: TradingStrategyPlan) {
     trendDays = 60,
     breakoutDays = 55,
     exitDays = 10,
-    momentumDays = 60,
-    minimumTurnoverUsd = 1000000,
+    momentumDays = defaultMomentumDays,
+    minimumTurnoverUsd = defaultMinimumTurnoverUsd,
     maxSpreadBps = 30,
     maxPriceMoveBps = 300,
     maxAgeSeconds = 30,
@@ -151,21 +154,38 @@ function scaled(value: string) {
   return BigInt(whole + fraction.padEnd(30, '0'));
 }
 
-function features(strategy: TradingStrategy, listing: Listing) {
-  const closes = listing.bars.map((bar) => scaled(bar.closePrice));
+export function momentumInputs(
+  bars: readonly { closePrice: string; volume: string }[],
+  {
+    momentumDays = defaultMomentumDays,
+    minimumTurnoverUsd = defaultMinimumTurnoverUsd,
+  }: Pick<TradingStrategyPlan, 'momentumDays' | 'minimumTurnoverUsd'> = {},
+) {
+  const closes = bars.map((bar) => scaled(bar.closePrice));
   const latest = closes[closes.length - 1];
+  const base = closes[closes.length - 1 - momentumDays];
+  let turnover = 0n;
+  for (let i = closes.length - 20; i < closes.length; i++) {
+    turnover += closes[i] * scaled(bars[i].volume);
+  }
+  const liquid = turnover >= BigInt(minimumTurnoverUsd) * 20n * scale * scale;
+  return { closes, latest, base, liquid };
+}
+
+type Momentum = { latest: bigint; base: bigint };
+export function compareMomentum(a: Momentum, b: Momentum) {
+  const difference = b.latest * a.base - a.latest * b.base;
+  return difference > 0n ? 1 : difference < 0n ? -1 : 0;
+}
+
+function features(strategy: TradingStrategy, listing: Listing) {
+  const { closes, latest, base, liquid } = momentumInputs(listing.bars, strategy);
   const previous = closes[closes.length - 2];
-  const base = closes[closes.length - 1 - strategy.momentumDays];
   const floor = closes.slice(-strategy.exitDays - 1, -1).reduce((a, b) => (a < b ? a : b));
   const high = closes.slice(-strategy.breakoutDays - 1, -1).reduce((a, b) => (a > b ? a : b));
   const trendStart = closes[closes.length - 1 - strategy.trendDays];
   const pullback =
     previous > trendStart && previous < closes[closes.length - 3] && latest > previous;
-  let turnover = 0n;
-  for (let i = closes.length - 20; i < closes.length; i++) {
-    turnover += closes[i] * scaled(listing.bars[i].volume);
-  }
-  const liquid = turnover >= BigInt(strategy.minimumTurnoverUsd) * 20n * scale * scale;
   return {
     listing,
     listingId: listingIdOf(listing),
@@ -320,12 +340,7 @@ function prepare(strategy: TradingStrategy, frame: TradingReplayFrame) {
     if (hold === 'EXECUTION_UNCONFIRMED') reasons.add(hold);
     rows.push({ ...row, hold });
   }
-  const ranked = rows
-    .filter((row) => row.liquid)
-    .sort((a, b) => {
-      const difference = b.latest * a.base - a.latest * b.base;
-      return difference > 0n ? 1 : difference < 0n ? -1 : 0;
-    });
+  const ranked = rows.filter((row) => row.liquid).sort(compareMomentum);
   const slots = Math.ceil((ranked.length + missingPeers) / 2);
   const bestCase = ranked[slots - 1];
   const worstCase = ranked[slots - missingPeers - 1];
