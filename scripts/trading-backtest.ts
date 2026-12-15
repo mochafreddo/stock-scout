@@ -340,11 +340,12 @@ function simulate(
     } else {
       for (const signal of result.buySignals) {
         if (stage >= 20 || availableUsdCents <= reserve) break;
-        const { allocations } = allocatePortfolio(
+        const { allocations, excluded } = allocatePortfolio(
           { ...account(), availableUsdCents: availableUsdCents - reserve },
           [signal],
           buyRate,
         );
+        if (excluded[0]?.reason === 'allocation_unconfirmed') break;
         const [order] = allocations;
         if (!order) continue;
         buy(order.listingId, order.amountUsdCents);

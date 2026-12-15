@@ -1,7 +1,7 @@
 import { validDate } from './toss-sessions.ts';
 import { nonnegativeDecimal, positiveDecimal, symbolPattern } from './toss-values.ts';
-
 import { compareMomentum, momentumInputs } from './trading-strategy.ts';
+import { hasShortListingHistory } from './trading-universe.ts';
 
 type Bar = { date: string; closePrice: string; volume: string };
 type Sample = {
@@ -82,10 +82,10 @@ export function measureTradingSample(input: Sample) {
       input.universe === 'us_common_120' &&
       row.eligible &&
       firstTradingDay &&
-      input.dates.slice(0, -1).includes(firstTradingDay) &&
-      row.bars.every((bar) => bar.date >= firstTradingDay)
+      hasShortListingHistory(firstTradingDay, input.dates)
     ) {
-      shortHistory++;
+      if (row.bars.some((bar) => bar.date < firstTradingDay)) unconfirmed++;
+      else shortHistory++;
       continue;
     }
     if (!row.eligible) unconfirmed++;

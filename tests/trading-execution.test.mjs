@@ -689,14 +689,18 @@ test('an unresolved common share competing for cash holds a buy without suppress
   }
 });
 
+function useCommonMomentum(plan, owner) {
+  const strategy = freezeTradingStrategies({ ...plan.strategy, universe: 'us_common_120' })[3];
+  plan.strategy = strategy;
+  plan.scope.strategyVersion = strategy.version;
+  const refresh = owner.refresh;
+  owner.refresh = () => ({ ...refresh(), strategyVersion: strategy.version });
+}
+
 test('a newly listed peer needs matching evidence available before the scan cutoff', async () => {
   for (const when of ['12:00:00', '13:00:00']) {
     const { requests } = await run(({ plan, owner }) => {
-      const strategy = freezeTradingStrategies({ ...plan.strategy, universe: 'us_common_120' })[3];
-      plan.strategy = strategy;
-      plan.scope.strategyVersion = strategy.version;
-      const refresh = owner.refresh;
-      owner.refresh = () => ({ ...refresh(), strategyVersion: strategy.version });
+      useCommonMomentum(plan, owner);
       for (const page of plan.day.candlePages) page.batch.data.pop();
       plan.day.firstTradingDays = [
         {
@@ -714,4 +718,75 @@ test('a newly listed peer needs matching evidence available before the scan cuto
       when === '12:00:00' ? ['A'] : [],
     );
   }
+});
+
+test('a disputed higher priority buy cannot finance a lower priority top-up', async () => {
+  const { requests, result } = await run(({ plan, owner }) => {
+    const market = plan.day.listing.markets[0];
+    market.data.push({ ...market.data[0], symbol: 'X' });
+    const bar = plan.day.candlePages[0].batch.data[1].data[0];
+    Object.assign(bar, { openPrice: '102', highPrice: '102', lowPrice: '102', closePrice: '102' });
+    function reprice(day) {
+      day.prices[1].price = '102';
+      Object.assign(day.quotes[1], { bid: '102', ask: '102' });
+    }
+    reprice(plan.day);
+    const refresh = owner.refresh;
+    owner.refresh = () => {
+      const check = refresh();
+      reprice(check);
+      check.snapshot.usdPower.data[0].cashBuyingPower = '250';
+      return check;
+    };
+  });
+  assert.deepEqual(requests, []);
+  assert.deepEqual(
+    result.filter((row) => row.reason === 'allocation_unconfirmed').map((row) => row.listingId),
+    ['NYSE:A', 'NYSE:E:US1234567890'],
+  );
+});
+
+test('a verified bar preceding a claimed first session contradicts short history even with another gap', async () => {
+  const { requests, result } = await run(({ plan, owner }) => {
+    useCommonMomentum(plan, owner);
+    const page = plan.day.candlePages[1].batch.data[1].data;
+    page.splice(5, 1);
+    plan.day.firstTradingDays = [
+      {
+        symbol: 'E',
+        market: 'NYSE',
+        isinCode: 'US1234567890',
+        source: 'synthetic',
+        availableAt: '2025-09-30T12:00:00Z',
+        date: page.at(-2).timestamp.slice(0, 10),
+      },
+    ];
+  });
+  assert.deepEqual(requests, []);
+  assert.ok(result.some((row) => row.reason === 'MOMENTUM_UNCONFIRMED'));
+});
+
+test('late ETF classification does not delay a common-only buy', async () => {
+  const { requests } = await run(({ plan, owner }) => {
+    useCommonMomentum(plan, owner);
+    plan.day.listing.markets[0].data[1].securityType = 'ETF';
+    plan.day.etfEvidence = [
+      {
+        symbol: 'E',
+        market: 'NYSE',
+        isinCode: 'US1234567890',
+        source: 'synthetic',
+        observedAt: '2025-09-30T13:00:00Z',
+        validFrom: plan.day.date,
+        validThrough: plan.day.date,
+        leveraged: false,
+        inverse: false,
+        category: 'ordinary_equity',
+      },
+    ];
+  });
+  assert.deepEqual(
+    requests.map((r) => r.body.symbol),
+    ['A'],
+  );
 });

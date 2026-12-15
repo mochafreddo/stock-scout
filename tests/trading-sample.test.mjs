@@ -249,3 +249,11 @@ test('confirmed recent listings are excluded and only unresolved gaps get one bo
   incomplete.bars = fixture().rows[2].bars;
   assert.equal(measureTradingSample(input).ranking.length, 99);
 });
+
+test('a full sample with a conflicting first session cannot be promoted', () => {
+  const input = commonSample();
+  input.rows[0].firstTradingDay = dates[118];
+  const sample = measureTradingSample(input);
+  assert.deepEqual(sample.missing, ['eligibility']);
+  assert.equal(sample.ranking, null);
+});

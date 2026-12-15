@@ -312,20 +312,21 @@ export async function executeTradingSession(
     plan.day.candlePages?.every(
       ({ batch }) => validTime(batch.retrievedAt) && !laterThan(batch.retrievedAt, scanCompletedAt),
     ) === true &&
-    !(plan.day.etfEvidence ?? []).some(
-      (row) =>
-        validTime(row.observedAt) &&
-        laterThan(row.observedAt, scanCompletedAt) &&
-        !laterThan(row.observedAt, plan.asOf) &&
-        initial.listings.some(
-          (item) =>
-            (item.eligibility.eligible ||
-              (strategy.relativeMomentum && item.eligibility.reason === 'INELIGIBLE_ETF')) &&
-            item.symbol === row.symbol &&
-            item.market === row.market &&
-            item.isinCode === row.isinCode,
-        ),
-    ) &&
+    (strategy.universe === 'us_common_120' ||
+      !(plan.day.etfEvidence ?? []).some(
+        (row) =>
+          validTime(row.observedAt) &&
+          laterThan(row.observedAt, scanCompletedAt) &&
+          !laterThan(row.observedAt, plan.asOf) &&
+          initial.listings.some(
+            (item) =>
+              (item.eligibility.eligible ||
+                (strategy.relativeMomentum && item.eligibility.reason === 'INELIGIBLE_ETF')) &&
+              item.symbol === row.symbol &&
+              item.market === row.market &&
+              item.isinCode === row.isinCode,
+          ),
+      )) &&
     initial.listings.every((listing) =>
       listing.bars.every(
         (bar) => validTime(bar.availableAt) && !laterThan(bar.availableAt, scanCompletedAt),
@@ -348,6 +349,7 @@ export async function executeTradingSession(
   const results: ExecutionResult[] = [];
   const accepted = new Map<string, Order>();
   const active: SessionRisk = { stage: 0 };
+  let allocationDisputed = false;
   let unresolved = false;
   let lastTime = now;
   let sentAt: string | undefined;
@@ -363,6 +365,10 @@ export async function executeTradingSession(
     ...initial.sellListingIds,
     ...initial.buySignals.map((row) => row.listingId),
   ]) {
+    if (allocationDisputed) {
+      results.push({ listingId, status: 'held', reason: 'allocation_unconfirmed' });
+      continue;
+    }
     if (!scanReady && initial.buySignals.some((row) => row.listingId === listingId)) {
       results.push({ listingId, status: 'held', reason: 'scan_unconfirmed' });
       continue;
@@ -434,6 +440,8 @@ export async function executeTradingSession(
     const position = account.summary.positions.find((row) => row.listingId === listingId);
     const sell = signal === 'exit';
     const quantity = position?.sellable;
+    if (!sell && account.allocation.excluded[0]?.reason === 'allocation_unconfirmed')
+      allocationDisputed = true;
     if (sell ? !quantity || quantity === '0' : !allocation) {
       results.push({
         listingId,

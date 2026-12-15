@@ -94,6 +94,14 @@ export function selectTradingUniverse(results: Result[]) {
   return { listings, coverage };
 }
 
+export function hasShortListingHistory(firstDay: string, completedDates: readonly string[]) {
+  return (
+    completedDates.length === 120 &&
+    completedDates.includes(firstDay) &&
+    completedDates.some((date) => date < firstDay)
+  );
+}
+
 export function assessTradingHistory(
   listing: { symbol: string; market: string; isinCode: string | null },
   pages: { through: string; batch: Parameters<typeof dailyBarEvidence>[1] }[],

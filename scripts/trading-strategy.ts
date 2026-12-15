@@ -12,6 +12,7 @@ import {
 } from './toss-values.ts';
 import type { BuySignal } from './trading-portfolio.ts';
 import { insideOrderWindow, type TradingReplayFrame } from './trading-replay.ts';
+import { hasShortListingHistory } from './trading-universe.ts';
 
 type ResearchPeriod = Readonly<{ experimentId: string; from: string; through: string }>;
 export type TradingStrategyPlan = {
@@ -271,8 +272,8 @@ function historyIssue(
     if (frame.completedDates?.length !== 120) return 'CALENDAR_UNCONFIRMED';
     if (
       firstTradingDay &&
-      firstTradingDay > frame.completedDates[0] &&
-      (firstTradingDay === frame.date || frame.completedDates.includes(firstTradingDay))
+      (firstTradingDay === frame.date ||
+        hasShortListingHistory(firstTradingDay, frame.completedDates))
     ) {
       if (bars.some((bar) => bar.date < firstTradingDay)) return 'HISTORY_UNCONFIRMED';
       return 'SHORT_LISTING_HISTORY';

@@ -201,8 +201,16 @@ function replayUniverse({ date, asOf }: Cutoff, day: ReplayDay | undefined, cale
       bars.sort((left, right) => left.date.localeCompare(right.date));
     }
     const first = atCutoff(day.firstTradingDays, identity, asOf);
-    const firstTradingDay =
-      first && validDate(first.date) && first.date <= date ? first.date : null;
+    let firstTradingDay = null;
+    if (first && validDate(first.date) && first.date <= date && !pageTimeUnconfirmed) {
+      const conflictingPartialHistory =
+        !evaluation.eligible &&
+        'missingDates' in evaluation &&
+        completed.dates.some(
+          (session) => session < first.date && !evaluation.missingDates.includes(session),
+        );
+      if (!conflictingPartialHistory) firstTradingDay = first.date;
+    }
     return { ...identity, securityType: item.securityType, firstTradingDay, eligibility, bars };
   });
   return { universe, listings: candidates, completedDates: completed.dates } as const;
