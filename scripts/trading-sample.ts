@@ -14,6 +14,10 @@ type Sample = {
   elapsedMs: number;
 };
 
+const fixedRequests = 4 + 120;
+const requestsPerSymbol = 2;
+const minimumMs = (requests: number) => (requests - 1) * 1000;
+
 export function measureTradingSample(input: Sample) {
   if (
     input.rows.length !== 100 ||
@@ -31,13 +35,13 @@ export function measureTradingSample(input: Sample) {
       (v) => Number.isSafeInteger(v) && v > 0,
     ) ||
     population < 100 ||
-    fixedMs < 123000 ||
-    batchesMs.some((ms) => ms < 19000) ||
-    input.requests < 324 ||
+    fixedMs < minimumMs(fixedRequests) ||
+    batchesMs.some((ms) => ms < minimumMs(10 * requestsPerSymbol)) ||
+    input.requests < fixedRequests + 100 * requestsPerSymbol ||
     processing < 0 ||
     input.requests > 400 ||
     elapsedMs > 600000 ||
-    elapsedMs < (input.requests - 1) * 1000
+    elapsedMs < minimumMs(input.requests)
   )
     throw new Error('invalid measurement');
   let missing20 = 0;
@@ -63,7 +67,10 @@ export function measureTradingSample(input: Sample) {
   }
   ranked.sort(compareMomentum);
   const estimate = (size: number, batch: number) =>
-    fixedMs + Math.ceil(size / 10) * batch + Math.ceil((processing * size) / 100);
+    Math.max(
+      minimumMs(fixedRequests + size * requestsPerSymbol),
+      fixedMs + Math.ceil(size / 10) * batch + Math.ceil((processing * size) / 100),
+    );
   const slow = Math.max(...batchesMs);
   const projection = {
     minMs: estimate(population, Math.min(...batchesMs)),

@@ -46,23 +46,23 @@ test('missing, duplicate and ineligible peers block publication but preserve gap
   assert.equal(result.ranking, null);
   assert.equal(result.unconfirmed, 1);
   for (const change of [
-    (x) => x.rows.pop(),
-    (x) => x.dates.reverse(),
-    (x) => x.dates.pop(),
-    (x) => {
-      x.rows[0].symbol = 'S1';
+    (input) => input.rows.pop(),
+    (input) => input.dates.reverse(),
+    (input) => input.dates.pop(),
+    (input) => {
+      input.rows[0].symbol = 'S1';
     },
   ]) {
-    const x = fixture();
-    change(x);
-    assert.throws(() => measureTradingSample(x));
+    const input = fixture();
+    change(input);
+    assert.throws(() => measureTradingSample(input));
   }
 });
 test('measured batches scale separately from calendar work and never qualify as a full day', () => {
-  const x = fixture();
-  x.batchesMs[0] = 22000;
-  x.elapsedMs = 341010;
-  const sample = measureTradingSample(x);
+  const input = fixture();
+  input.batchesMs[0] = 22000;
+  input.elapsedMs = 341010;
+  const sample = measureTradingSample(input);
   assert.deepEqual(sample.projection, { minMs: 2230100, maxMs: 2330100, sample500Ms: 1230050 });
   const calendar = ['2026-12-14', '2026-12-15'].map((date) => ({
     date,
@@ -80,13 +80,16 @@ test('measured batches scale separately from calendar work and never qualify as 
   const assess = () => assessTradingScan(calendar, [row], row.date, 'test');
   assert.equal(assess().next, 'full');
   assert.equal(assess().qualified, false);
-  x.rows[0].eligible = false;
-  Object.assign(row, measureTradingSample(x));
+  input.rows[0].eligible = false;
+  Object.assign(row, measureTradingSample(input));
   assert.equal(assess().next, 'hold');
 });
 test('rejects over-budget or inconsistent observations before projecting', () => {
-  const x = fixture();
-  assert.deepEqual(measureTradingSample({ ...x, requests: 400, elapsedMs: 600000 }).missing, []);
+  const input = fixture();
+  assert.deepEqual(
+    measureTradingSample({ ...input, requests: 400, elapsedMs: 600000 }).missing,
+    [],
+  );
   for (const change of [
     { requests: 401, elapsedMs: 400000 },
     { elapsedMs: 600001 },
@@ -97,7 +100,7 @@ test('rejects over-budget or inconsistent observations before projecting', () =>
     { requests: NaN },
     { elapsedMs: NaN },
   ]) {
-    assert.throws(() => measureTradingSample({ ...x, ...change }));
+    assert.throws(() => measureTradingSample({ ...input, ...change }));
   }
 });
 
@@ -140,11 +143,11 @@ test('cannot extrapolate from skipped requests or impossible batch timing', () =
 });
 
 test('uses the close 60 sessions ago and exactly the most recent 20 turnover days', () => {
-  const x = fixture();
-  x.rows[0].bars[60].closePrice = '5';
-  x.rows[2].bars[19].volume = '99999';
-  x.rows[3].bars[20].volume = '0';
-  const ranking = measureTradingSample(x).ranking;
+  const input = fixture();
+  input.rows[0].bars[60].closePrice = '5';
+  input.rows[2].bars[19].volume = '99999';
+  input.rows[3].bars[20].volume = '0';
+  const ranking = measureTradingSample(input).ranking;
   assert.deepEqual(ranking.slice(0, 3), ['S0', 'S1', 'S3']);
   assert.equal(ranking.includes('S2'), false);
 });
@@ -156,4 +159,25 @@ test('the 20th missing session counts as recent, the 21st only as history', () =
   const result = measureTradingSample(input);
   assert.equal(result.missing20, 1);
   assert.equal(result.missing120, 2);
+});
+
+test('the projected range includes the spacing between adjacent batches', () => {
+  const input = fixture();
+  input.batchesMs[0] = 19000;
+  input.elapsedMs = 338000;
+  assert.equal(measureTradingSample(input).projection.minMs, 2123000);
+  input.batchesMs.fill(19000);
+  input.fixedMs = 133000;
+  input.elapsedMs = 323000;
+  assert.deepEqual(measureTradingSample(input).projection, {
+    minMs: 2123000,
+    maxMs: 2123000,
+    sample500Ms: 1123000,
+  });
+});
+
+test('400 transmissions require at least 399 one-second intervals', () => {
+  const input = { ...fixture(), requests: 400, elapsedMs: 399000 };
+  assert.deepEqual(measureTradingSample(input).missing, []);
+  assert.throws(() => measureTradingSample({ ...input, elapsedMs: 398999 }));
 });
