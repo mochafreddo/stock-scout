@@ -16,6 +16,7 @@ import { hasShortListingHistory, isStockType } from './trading-universe.ts';
 
 type ResearchPeriod = Readonly<{ experimentId: string; from: string; through: string }>;
 export type TradingStrategyPlan = {
+  study?: Readonly<{ policy: 'retain_uncertainty' | 'complete_only'; scope: 'sample' | 'full' }>;
   universe?:
     | 'us_three_market_common_120'
     | 'us_common_120'
@@ -114,7 +115,17 @@ export function freezeTradingStrategies(plan: TradingStrategyPlan) {
     minimumTurnoverUsd < 0
   )
     throw new RangeError('Invalid strategy parameters');
+  const { study } = plan;
+  if (
+    study !== undefined &&
+    (plan.universe !== 'us_three_market_common_120' ||
+      evaluation !== 'return_improvement' ||
+      !['retain_uncertainty', 'complete_only'].includes(study.policy) ||
+      !['sample', 'full'].includes(study.scope))
+  )
+    throw new RangeError('Invalid comparison plan');
   const common = {
+    ...(study && { study: Object.freeze({ policy: study.policy, scope: study.scope }) }),
     revision: 1,
     universe: plan.universe ?? 'point_in_time_us_common_and_equity_etf_120',
     allocation: 'portfolio_5_target16_cap20_cash20',
@@ -321,18 +332,28 @@ function historyIssue(
   return null;
 }
 
-export function evaluateTradingStrategy(saved: TradingStrategy, frame: TradingReplayFrame) {
+export function evaluateTradingStrategy(
+  saved: TradingStrategy,
+  frame: TradingReplayFrame,
+  basis?: 'next_open',
+) {
   const strategy = freezeTradingStrategies(saved).find((item) => item.version === saved.version);
   if (!strategy || !isDeepStrictEqual(strategy, saved))
     throw new RangeError('Invalid strategy version');
-  return evaluate(strategy, frame, prepare(strategy, frame));
+  if (basis && !strategy.study) throw new RangeError('Exploration requires a comparison strategy');
+  return evaluate(strategy, frame, prepare(strategy, frame, basis));
 }
 
-function prepare(strategy: TradingStrategy, frame: TradingReplayFrame) {
+function prepare(strategy: TradingStrategy, frame: TradingReplayFrame, basis?: 'next_open') {
   const reasons = new Set(frame.reasons);
+  if (basis) reasons.add('NEXT_OPEN_APPROXIMATION');
   if (frame.date < strategy.from || frame.date > strategy.through)
     reasons.add('OUTSIDE_VALIDATION');
   if (
+    (strategy.study &&
+      frame.completedDates.some((date) =>
+        strategy.research.some((p) => date >= p.from && date <= p.through),
+      )) ||
     frame.listings.some(({ bars }) =>
       bars.some(({ date }) =>
         strategy.research.some((period) => date >= period.from && date <= period.through),
@@ -342,7 +363,8 @@ function prepare(strategy: TradingStrategy, frame: TradingReplayFrame) {
     reasons.add('RESEARCH_BAR_REUSED');
   const symbols = frame.listings.map((row) => row.symbol.toUpperCase());
   const invalid =
-    frame.universe !== 'point_in_time' ||
+    (frame.universe !== 'point_in_time' &&
+      !(strategy.study && frame.universe === 'current_only')) ||
     frame.coverage === 'missing' ||
     !validTime(frame.asOf) ||
     usDate.format(new Date(frame.asOf)) !== frame.date ||
@@ -353,23 +375,39 @@ function prepare(strategy: TradingStrategy, frame: TradingReplayFrame) {
   const threeMarkets = strategy.universe === 'us_three_market_common_120';
   const commonOnly = isCommonShareUniverse(strategy.universe);
   let missingPeers = 0;
+  let gaps = 0;
   for (const listing of frame.listings) {
     let issue = invalid ? 'FRAME_UNCONFIRMED' : historyIssue(frame, listing, commonOnly);
     const outside = threeMarkets && listing.market === 'US_ETC';
+    if (
+      strategy.study &&
+      listing.pageFailure &&
+      !outside &&
+      isStockType(listing.securityType) &&
+      issue !== 'INELIGIBLE_TYPE'
+    )
+      issue = 'CANDLE_PAGE_ERROR';
 
     if (outside && !invalid && issue && issue !== 'OUTSIDE_COMMON_UNIVERSE')
       issue = 'OUTSIDE_BUY_MARKETS';
     if (issue) {
-      const excluded = [
-        'INELIGIBLE_TYPE',
-        'OUTSIDE_BUY_MARKETS',
-        'INELIGIBLE_ETF',
-        'OUTSIDE_COMMON_UNIVERSE',
-        'SHORT_LISTING_HISTORY',
-      ].includes(issue);
+      const gap =
+        strategy.study &&
+        listing.repeatedGap &&
+        ['RECENT_BAR_MISSING', 'INSUFFICIENT_HISTORY'].includes(issue);
+      if (gap) gaps++;
+      const excluded =
+        (gap && strategy.study?.policy === 'complete_only') ||
+        [
+          'INELIGIBLE_TYPE',
+          'OUTSIDE_BUY_MARKETS',
+          'INELIGIBLE_ETF',
+          'OUTSIDE_COMMON_UNIVERSE',
+          'SHORT_LISTING_HISTORY',
+        ].includes(issue);
       if (!excluded) {
         missingPeers++;
-        reasons.add(issue);
+        if (!gap) reasons.add(issue);
       }
       decisions.push({
         listingId: listingIdOf(listing),
@@ -387,19 +425,23 @@ function prepare(strategy: TradingStrategy, frame: TradingReplayFrame) {
       });
       continue;
     }
-    const hold = executionHold(strategy, frame, listing.execution, row.latest);
+    const hold =
+      basis && listing.dailyOpen
+        ? null
+        : executionHold(strategy, frame, listing.execution, row.latest);
     if (hold === 'EXECUTION_UNCONFIRMED') reasons.add(hold);
     rows.push({ ...row, listing, hold, outside });
   }
   const excludedOnly =
     commonOnly &&
-    !missingPeers &&
-    decisions.some(
-      (d) =>
-        d.reason === 'OUTSIDE_BUY_MARKETS' ||
-        d.reason === 'OUTSIDE_COMMON_UNIVERSE' ||
-        d.reason === 'SHORT_LISTING_HISTORY',
-    ) &&
+    missingPeers === (strategy.study?.policy === 'retain_uncertainty' ? gaps : 0) &&
+    (gaps > 0 ||
+      decisions.some(
+        (d) =>
+          d.reason === 'OUTSIDE_BUY_MARKETS' ||
+          d.reason === 'OUTSIDE_COMMON_UNIVERSE' ||
+          d.reason === 'SHORT_LISTING_HISTORY',
+      )) &&
     reasons.has('LISTING_ELIGIBILITY_UNCONFIRMED');
   if (excludedOnly) reasons.delete('LISTING_ELIGIBILITY_UNCONFIRMED');
   const { bestCase, worstCase } = momentumBounds(rows, missingPeers);
@@ -481,7 +523,10 @@ function evaluate(
     decisions,
     buySignals,
     sellListingIds,
-    independent: (frame.coverage === 'independent' || prepared.excludedOnly) && reasons.size === 0,
+    independent:
+      strategy.study?.scope !== 'sample' &&
+      (frame.coverage === 'independent' || prepared.excludedOnly) &&
+      reasons.size === 0,
     reasons: [...reasons].sort(),
   };
 }

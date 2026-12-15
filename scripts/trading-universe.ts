@@ -231,6 +231,7 @@ export function evaluateTradingListing(
   pages: { through: string; batch: Parameters<typeof dailyBarEvidence>[1] }[],
   etfEvidence: Row[],
   calendarDays = 120,
+  exploratoryCurrentList = false,
 ) {
   let eligibility = listing.reason;
   if (eligibility === 'ETF_ELIGIBILITY_UNCONFIRMED')
@@ -241,7 +242,9 @@ export function evaluateTradingListing(
   if (
     !validTime(asOf) ||
     listing.coverageTimes.length !== usMarkets.size ||
-    listing.coverageTimes.some((time) => !validTime(time) || laterThan(time, asOf))
+    listing.coverageTimes.some(
+      (time) => !validTime(time) || (!exploratoryCurrentList && laterThan(time, asOf)),
+    )
   )
     return { eligible: false, reason: 'LISTING_TIME_UNCONFIRMED' };
   const coverage = completedTradingDays(calendar, asOf, calendarDays);

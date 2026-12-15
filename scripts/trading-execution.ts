@@ -116,6 +116,7 @@ function accountedFor(
 
 function signals(plan: ExecutionPlan) {
   const { day, asOf, evidence, strategy } = plan;
+  if (strategy.study) return null;
   const { date } = day;
   const replay = replayTradingHistory(
     { through: date, cutoffs: [{ date, asOf }], evidence },

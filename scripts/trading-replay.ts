@@ -52,6 +52,7 @@ type ReplayDay = {
   listing?: { date: string; basis: 'point_in_time' | 'current_only'; markets: ListingResults };
   calendar?: Calendar;
   candlePages?: CandlePages;
+  retryCandlePages?: CandlePages;
   firstTradingDays?: readonly (Sourced<Identity> & { date: string })[];
   etfEvidence?: Parameters<typeof evaluateTradingListing>[4];
   prices?: readonly Price[];
@@ -136,24 +137,86 @@ function calendarAt(calendar: Calendar, asOf: string) {
   });
 }
 
+function validHistoryPass(
+  item: Identity,
+  completed: ReturnType<typeof completedTradingDays>,
+  asOf: string,
+  pages: CandlePages,
+  previous: CandlePages = [],
+) {
+  const windows = [completed.dates[119], completed.dates[19]];
+  const seen = new Set<string>();
+  return (
+    pages.length === windows.length &&
+    windows.every((through) => {
+      const matches = pages.filter((page) => page.through === through);
+      if (matches.length !== 1) return false;
+      const { batch } = matches[0];
+      const proof = dailyBarEvidence(
+        item,
+        batch,
+        through,
+        completed.dates,
+        completed.sessions,
+        'MISSING',
+      );
+      const { retrievedAt } = proof;
+      if (
+        batch.error ||
+        !validTime(batch.retrievedAt) ||
+        laterThan(batch.retrievedAt, asOf) ||
+        proof.reason ||
+        !retrievedAt ||
+        previous.some(
+          (p) => !p.batch.retrievedAt || !laterThan(retrievedAt, p.batch.retrievedAt),
+        ) ||
+        proof.excluded.size ||
+        proof.omissions.some((o) => o.reason !== 'next_page') ||
+        proof.providerFinality.some(
+          (o) => o.completion === 'incomplete' || o.inProgress === true,
+        ) ||
+        (proof.olderPages !== 'no' &&
+          !proof.bars.has(through === windows[0] ? completed.dates[20] : completed.dates[0]))
+      )
+        return false;
+      for (const [d, bar] of proof.bars) {
+        if (
+          seen.has(d) ||
+          d > through ||
+          bar.currency !== 'USD' ||
+          !positiveDecimal(bar.closePrice)
+        )
+          return false;
+        seen.add(d);
+      }
+      return true;
+    })
+  );
+}
+
 function replayUniverse({ date, asOf }: Cutoff, day: ReplayDay | undefined, calendar: Calendar) {
   const listing = day?.listing;
+  const current = listing?.basis === 'current_only' && day?.sampleUse === 'exploration';
   if (
     !day ||
-    listing?.basis !== 'point_in_time' ||
-    listing.date !== date ||
+    !listing ||
+    (!current && listing.basis !== 'point_in_time') ||
+    !validDate(listing.date) ||
+    (current ? listing.date < date : listing.date !== date) ||
     listing.markets.some(
       ({ retrievedAt }) =>
         !validTime(retrievedAt) ||
-        laterThan(retrievedAt, asOf) ||
-        usDate.format(new Date(retrievedAt)) !== date,
+        (!current && laterThan(retrievedAt, asOf)) ||
+        usDate.format(new Date(retrievedAt)) !== listing.date,
     )
   )
     return { universe: 'unconfirmed', listings: [], completedDates: [] } as const;
 
   const { listings, coverage } = selectTradingUniverse(listing.markets);
   const universe = coverage.every(({ status }) => status === 'complete')
-    ? 'point_in_time'
+    ? current
+      ? 'current_only'
+      : 'point_in_time'
     : 'unconfirmed';
   const completed = completedTradingDays(calendar, asOf);
   const candidates = listings.map((item) => {
@@ -164,24 +227,40 @@ function replayUniverse({ date, asOf }: Cutoff, day: ReplayDay | undefined, cale
         (!validTime(batch.retrievedAt) || !laterThan(batch.retrievedAt, asOf)) &&
         batch.data.some((row) => row.symbol === symbol),
     );
-    const candlePages: CandlePages = [];
+    let candlePages: CandlePages = [];
     let pageTimeUnconfirmed = false;
     for (const group of Map.groupBy(knownPages, ({ through }) => through).values()) {
       const page = latestAt(group, asOf, ({ batch }) => batch.retrievedAt);
       if (page) candlePages.push(page);
       else pageTimeUnconfirmed = true;
     }
-    const evaluation = evaluateTradingListing(
-      item,
-      calendar,
-      asOf,
-      candlePages,
-      day.etfEvidence ?? [],
-    );
+    const assess = (pages: CandlePages) =>
+      evaluateTradingListing(item, calendar, asOf, pages, day.etfEvidence ?? [], 120, current);
+    const original = assess(candlePages);
+    let evaluation = original;
+    let repeatedGap = false;
+    const retry =
+      day.retryCandlePages?.filter(({ batch }) =>
+        batch.data.some((row) => row.symbol === symbol),
+      ) ?? [];
+    if (
+      retry.length &&
+      !pageTimeUnconfirmed &&
+      'missingDates' in evaluation &&
+      !evaluation.eligible &&
+      completed.dates.length === 120 &&
+      validHistoryPass(item, completed, asOf, candlePages) &&
+      validHistoryPass(item, completed, asOf, retry, candlePages)
+    ) {
+      candlePages = retry;
+      evaluation = assess(candlePages);
+      repeatedGap = ['RECENT_BAR_MISSING', 'INSUFFICIENT_HISTORY'].includes(evaluation.reason);
+    }
     const eligibility =
       evaluation.eligible && pageTimeUnconfirmed
         ? { ...evaluation, eligible: false, reason: 'CANDLE_TIME_UNCONFIRMED' }
         : evaluation;
+    let pageFailure = candlePages.some((p) => p.batch.error !== null);
     const bars = [];
     if (evaluation.eligible && !pageTimeUnconfirmed && 'missingDates' in evaluation) {
       const missing = new Set(evaluation.missingDates);
@@ -194,6 +273,8 @@ function replayUniverse({ date, asOf }: Cutoff, day: ReplayDay | undefined, cale
           completed.sessions,
           'CANDLE_RESULT_UNAVAILABLE',
         );
+        if (history.omissions.some((o) => o.reason !== 'next_page') || history.excluded.size)
+          pageFailure = true;
         for (const [date, bar] of history.bars) {
           if (!missing.has(date)) bars.push({ date, ...bar, availableAt: history.retrievedAt });
         }
@@ -203,15 +284,30 @@ function replayUniverse({ date, asOf }: Cutoff, day: ReplayDay | undefined, cale
     const first = atCutoff(day.firstTradingDays, identity, asOf);
     let firstTradingDay = null;
     if (first && validDate(first.date) && first.date <= date && !pageTimeUnconfirmed) {
-      const conflictingPartialHistory =
-        !evaluation.eligible &&
-        'missingDates' in evaluation &&
-        completed.dates.some(
-          (session) => session < first.date && !evaluation.missingDates.includes(session),
-        );
+      const conflictingPartialHistory = [original, evaluation].some(
+        (pass: ReturnType<typeof evaluateTradingListing>) =>
+          !pass.eligible &&
+          'missingDates' in pass &&
+          completed.dates.some(
+            (session) => session < first.date && !pass.missingDates.includes(session),
+          ),
+      );
+      if (conflictingPartialHistory) repeatedGap = false;
       if (!conflictingPartialHistory) firstTradingDay = first.date;
     }
-    return { ...identity, securityType: item.securityType, firstTradingDay, eligibility, bars };
+    return {
+      ...identity,
+      historyAvailableAt: [...candlePages.map((p) => p.batch.retrievedAt), first?.availableAt]
+        .filter(validTime)
+        .sort(compareTime)
+        .at(-1),
+      ...(repeatedGap && { repeatedGap }),
+      ...(pageFailure && { pageFailure }),
+      securityType: item.securityType,
+      firstTradingDay,
+      eligibility,
+      bars,
+    };
   });
   return { universe, listings: candidates, completedDates: completed.dates } as const;
 }
@@ -347,7 +443,8 @@ function replayFrame(
   const executionSession = session && insideOrderWindow(asOf, session) ? session : null;
   const reasons = new Set<string>();
   if (!day) reasons.add('DAY_EVIDENCE_MISSING');
-  if (universe.universe !== 'point_in_time') reasons.add('POINT_IN_TIME_UNIVERSE_UNCONFIRMED');
+  if (universe.universe === 'current_only') reasons.add('SURVIVORSHIP_BIAS');
+  else if (universe.universe !== 'point_in_time') reasons.add('POINT_IN_TIME_UNIVERSE_UNCONFIRMED');
   if (!filings.complete) reasons.add('DISCLOSURE_PROVENANCE_UNCONFIRMED');
   if (!session) reasons.add('SESSION_PROVENANCE_UNCONFIRMED');
   else if (!executionSession) reasons.add('ORDER_WINDOW_UNCONFIRMED');
@@ -357,17 +454,19 @@ function replayFrame(
       execution,
       priceObserved,
       reasons: executionReasons,
-    } = eligibility.eligible && day
+    } = (eligibility.eligible || identity.repeatedGap) && day
       ? replayExecution(day, identity, asOf, executionSession)
       : { execution: null, priceObserved: false, reasons: [] };
-    for (const reason of executionReasons) reasons.add(reason);
+    if (eligibility.eligible) for (const reason of executionReasons) reasons.add(reason);
     if (
       !eligibility.eligible &&
       !['INELIGIBLE_TYPE', 'INELIGIBLE_ETF'].includes(eligibility.reason)
     )
       reasons.add('LISTING_ELIGIBILITY_UNCONFIRMED');
     const open =
-      eligibility.eligible && !execution ? atCutoff(day?.dailyOpens, identity, asOf) : null;
+      eligibility.eligible || identity.repeatedGap
+        ? atCutoff(day?.dailyOpens, identity, asOf)
+        : null;
     const dailyOpen =
       open &&
       usDate.format(new Date(open.availableAt)) === date &&
@@ -381,7 +480,7 @@ function replayFrame(
             currency: open.currency,
           }
         : null;
-    if (dailyOpen) reasons.add('DAILY_OPEN_ONLY');
+    if (dailyOpen && !execution) reasons.add('DAILY_OPEN_ONLY');
     return {
       ...identity,
       eligibility,
@@ -399,6 +498,12 @@ function replayFrame(
     date,
     asOf,
     coverage,
+    ...(session &&
+      (calendar.some((c) => laterThan(c.retrievedAt, session.startTime)) ||
+        (universe.universe === 'point_in_time' &&
+          day?.listing?.markets.some(
+            (m) => m.retrievedAt && laterThan(m.retrievedAt, session.startTime),
+          ))) && { lateOpeningInputs: true }),
     universe: universe.universe,
     completedDates: universe.completedDates,
     session,

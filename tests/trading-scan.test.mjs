@@ -152,3 +152,13 @@ test('a gap seen only on a rerun counts once without replacing the first scan ve
   assert.equal(result.qualified, true);
   assert.deepEqual(result.gapReviews, [{ listingId, days: 3, review: true }]);
 });
+
+test('an observed comparison gap still prevents sample expansion', () => {
+  const row = run(11, '09:00:00', {
+    stage: 100,
+    histories: [{ listingId: 'NYSE:B', status: 'gap' }],
+    projection: { minMs: 100, maxMs: 200 },
+  });
+  assert.equal(assess([row]).next, 'hold');
+  assert.equal(assess([row]).qualified, false);
+});

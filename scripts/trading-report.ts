@@ -6,6 +6,7 @@ import {
   measureTradingPeriod,
   measureUsdPeriod,
 } from './trading-report-performance.ts';
+import { forwardBook, studyPerformance } from './trading-study-performance.ts';
 
 type Scope = { accountId: string; strategyVersion: string };
 type AiObservation = Scope & {
@@ -363,7 +364,23 @@ export function readTradingReport(
       switchCosts: costs.length ? costs : ('unknown' as const),
     };
   });
-  return { strategyVersion: scope.strategyVersion, asOf, days: primary.days, months, quarters };
+  const { plan } = primary.forward;
+  const visible = primary.days.flatMap(({ date }) => primary.saved.get(date) ?? []);
+  const study =
+    plan.strategy.study &&
+    visible.length === plan.dates.length &&
+    primary.days.every((d) => d.evidence?.observed) &&
+    visible.every((d) => d.usd?.transferCents === '0')
+      ? studyPerformance(forwardBook(visible), BigInt(plan.cashUsdCents))
+      : null;
+  return {
+    strategyVersion: scope.strategyVersion,
+    asOf,
+    days: primary.days,
+    months,
+    quarters,
+    ...(plan.strategy.study && { study }),
+  };
 }
 
 function reportCutoff(days: number, asOf: string) {

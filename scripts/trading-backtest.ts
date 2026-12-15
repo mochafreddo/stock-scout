@@ -25,6 +25,7 @@ type Day = {
   }[];
 };
 export type TradingBacktestInput = {
+  executionBasis?: 'next_open';
   strategy: TradingStrategy;
   replacement?: { incumbent: TradingStrategy; costUsdCents: bigint };
   initialUsdCents: bigint;
@@ -69,7 +70,28 @@ function priceUnits(text: string) {
   return BigInt(whole + fraction.padEnd(30, '0'));
 }
 
-function prepare({ strategy, days, benchmark, costs, initialUsdCents }: TradingBacktestInput) {
+export class MissingBacktestPrice extends RangeError {}
+export function adjustPosition(shares: bigint, action: Day['actions'][number]) {
+  const { listingId, dividendUsd, splitFrom, splitTo } = action;
+  if (!nonnegativeDecimal(dividendUsd) || splitFrom <= 0n || splitTo <= 0n)
+    throw new RangeError('Invalid corporate action');
+  const numerator = shares * splitTo;
+  if (numerator % splitFrom !== 0n) throw new RangeError('Split needs a fractional settlement');
+  return {
+    listingId,
+    quantityMicros: String(numerator / splitFrom),
+    dividendCents: String((shares * priceUnits(dividendUsd)) / (10000n * scale)),
+  };
+}
+
+function prepare({
+  executionBasis,
+  strategy,
+  days,
+  benchmark,
+  costs,
+  initialUsdCents,
+}: TradingBacktestInput) {
   if (
     days.length < 2 ||
     typeof initialUsdCents !== 'bigint' ||
@@ -86,7 +108,7 @@ function prepare({ strategy, days, benchmark, costs, initialUsdCents }: TradingB
   )
     throw new RangeError('Unknown benchmark');
   const events = new Set<string>();
-  return days.map(({ frame, krwPerUsdHundredths, availableAt, priceBasis, actions }, index) => {
+  days.forEach(({ frame, krwPerUsdHundredths, availableAt, priceBasis, actions }, index) => {
     if (
       typeof krwPerUsdHundredths !== 'bigint' ||
       krwPerUsdHundredths <= 0n ||
@@ -100,7 +122,43 @@ function prepare({ strategy, days, benchmark, costs, initialUsdCents }: TradingB
       laterThan(availableAt, frame.asOf)
     )
       throw new RangeError('Unconfirmed corporate actions or prices');
-    const result = evaluateTradingStrategy(strategy, frame);
+    const start = frame.session?.startTime;
+    if (
+      executionBasis &&
+      (!start ||
+        laterThan(availableAt, start) ||
+        laterThan(benchmark.availableAt, start) ||
+        frame.lateOpeningInputs ||
+        frame.listings.some(
+          (row) =>
+            (row.historyAvailableAt && laterThan(row.historyAvailableAt, start)) ||
+            row.bars.some((bar) => !bar.availableAt || laterThan(bar.availableAt, start)),
+        ))
+    )
+      throw new RangeError('Evidence available after open');
+    const adjusted = new Set<string>();
+    for (const action of actions) {
+      if (
+        !nonblankText(action.id) ||
+        events.has(action.id) ||
+        adjusted.has(action.listingId) ||
+        !frame.listings.some(
+          (row) =>
+            [row.market, row.symbol, row.isinCode].filter(Boolean).join(':') === action.listingId,
+        ) ||
+        typeof action.splitFrom !== 'bigint' ||
+        typeof action.splitTo !== 'bigint' ||
+        !nonnegativeDecimal(action.dividendUsd) ||
+        action.splitFrom <= 0n ||
+        action.splitTo <= 0n
+      )
+        throw new RangeError('Invalid corporate action');
+      events.add(action.id);
+      adjusted.add(action.listingId);
+    }
+  });
+  return days.map(({ frame, krwPerUsdHundredths, actions }, index) => {
+    const result = evaluateTradingStrategy(strategy, frame, executionBasis);
     const unavailable = new Set(
       result.decisions
         .filter(
@@ -116,13 +174,26 @@ function prepare({ strategy, days, benchmark, costs, initialUsdCents }: TradingB
       { units: bigint; referencePriceUsd: string; sourceTime: string }
     >();
     for (const row of frame.listings) {
-      if (!row.execution) continue;
       const id = [row.market, row.symbol, row.isinCode].filter(Boolean).join(':');
-      const { price, quote } = row.execution;
+      const open = executionBasis ? row.dailyOpen : null;
       if (
-        unavailable.has(id) ||
+        executionBasis &&
+        (row.eligibility.eligible || row.repeatedGap) &&
+        !open &&
+        !unavailable.has(id)
+      )
+        throw new MissingBacktestPrice('Missing daily open');
+      const price = open
+        ? { price: open.price, sourceTime: open.availableAt }
+        : row.execution?.price;
+      if (!price || (executionBasis && !open)) continue;
+      const quote = row.execution?.quote;
+      if (
+        (unavailable.has(id) && !strategy.study) ||
         !positiveDecimal(price.price) ||
-        laterThan(frame.asOf, price.sourceTime, strategy.maxAgeSeconds)
+        !validTime(price.sourceTime) ||
+        laterThan(price.sourceTime, frame.asOf) ||
+        (!open && laterThan(frame.asOf, price.sourceTime, strategy.maxAgeSeconds))
       )
         continue;
       const units = priceUnits(price.price);
@@ -136,39 +207,29 @@ function prepare({ strategy, days, benchmark, costs, initialUsdCents }: TradingB
         if (!prior || (index > 0 && prior.date !== days[index - 1].frame.date))
           throw new RangeError('Missing trading date');
         const close = priceUnits(prior.closePrice);
-        const bid = priceUnits(quote.bid);
-        if (
-          index === 0 &&
-          (laterThan(frame.asOf, quote.sourceTime, strategy.maxAgeSeconds) ||
-            (priceUnits(quote.ask) - bid) * 10000n > bid * BigInt(strategy.maxSpreadBps) ||
-            (units > close ? units - close : close - units) * 10000n >
-              close * BigInt(strategy.maxPriceMoveBps))
-        )
-          throw new RangeError('Benchmark entry held');
+        if (!open && quote) {
+          const bid = priceUnits(quote.bid);
+          if (
+            index === 0 &&
+            (laterThan(frame.asOf, quote.sourceTime, strategy.maxAgeSeconds) ||
+              (priceUnits(quote.ask) - bid) * 10000n > bid * BigInt(strategy.maxSpreadBps) ||
+              (units > close ? units - close : close - units) * 10000n >
+                close * BigInt(strategy.maxPriceMoveBps))
+          )
+            throw new RangeError('Benchmark entry held');
+        }
       }
       prices.set(id, { units, referencePriceUsd: price.price, sourceTime: price.sourceTime });
     }
-    if (!prices.has(benchmark.listingId)) throw new RangeError('Unconfirmed benchmark price');
+    if (!prices.has(benchmark.listingId))
+      throw new MissingBacktestPrice('Unconfirmed benchmark price');
     function price(id: string) {
       const value = prices.get(id);
-      if (!value) throw new RangeError('Missing execution price');
+      if (!value) throw new MissingBacktestPrice('Missing execution price');
       return value;
     }
-    const adjusted = new Set<string>();
-    for (const action of actions) {
-      if (
-        !nonblankText(action.id) ||
-        events.has(action.id) ||
-        adjusted.has(action.listingId) ||
-        !prices.has(action.listingId) ||
-        !nonnegativeDecimal(action.dividendUsd) ||
-        action.splitFrom <= 0n ||
-        action.splitTo <= 0n
-      )
-        throw new RangeError('Invalid corporate action');
-      events.add(action.id);
-      adjusted.add(action.listingId);
-    }
+    if (!strategy.study && actions.some((a) => !prices.has(a.listingId)))
+      throw new RangeError('Invalid corporate action');
     return { result, price, krwPerUsdHundredths, actions };
   });
 }
@@ -227,13 +288,17 @@ function simulate(
     let entries = 0;
     let exits = 0;
     let dividendsUsdCents = 0n;
-    for (const { listingId, dividendUsd, splitFrom, splitTo } of actions) {
-      const previous = positions.get(listingId);
+    const adjustments = [];
+    for (const action of actions) {
+      const previous = positions.get(action.listingId);
       if (!previous) continue;
-      dividendsUsdCents += (previous.quantityMicros * priceUnits(dividendUsd)) / (10000n * scale);
-      const numerator = previous.quantityMicros * splitTo;
-      if (numerator % splitFrom !== 0n) throw new RangeError('Split needs a fractional settlement');
-      positions.set(listingId, { ...previous, quantityMicros: numerator / splitFrom });
+      const adjustment = adjustPosition(previous.quantityMicros, action);
+      adjustments.push(adjustment);
+      dividendsUsdCents += BigInt(adjustment.dividendCents);
+      positions.set(action.listingId, {
+        ...previous,
+        quantityMicros: BigInt(adjustment.quantityMicros),
+      });
     }
     cash += dividendsUsdCents;
     let availableUsdCents = cash;
@@ -366,6 +431,7 @@ function simulate(
     );
     return {
       date,
+      ...(strategy.study && !benchmark && { studyDecisions: result.decisions, adjustments }),
       entries,
       exits,
       krwPerUsdHundredths,

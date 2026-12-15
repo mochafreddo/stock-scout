@@ -248,6 +248,7 @@ export function registerTradingCandidate(
         throw new RangeError('Incomparable incumbent');
     }
     if (
+      strategy.study?.scope === 'sample' ||
       forwardPlan.accountId !== accountId ||
       days.length ||
       forwardPlan.source !== 'synthetic' ||

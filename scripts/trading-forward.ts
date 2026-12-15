@@ -12,6 +12,7 @@ import {
   record,
   validTime,
 } from './toss-values.ts';
+import { adjustPosition, type TradingBacktestInput } from './trading-backtest.ts';
 import { allocatePortfolio, type PortfolioAccount } from './trading-portfolio.ts';
 import type { TradingReplayFrame } from './trading-replay.ts';
 import { type RiskJournal, type RiskReview, simulateTradingRisk } from './trading-risk.ts';
@@ -42,6 +43,7 @@ export type TradingForwardInput = {
   } | null;
   fillBps: Record<string, number>;
   paused: boolean;
+  actions?: TradingBacktestInput['days'][number]['actions'];
   review?: RiskReview;
 };
 type Order = {
@@ -72,6 +74,7 @@ export type TradingForwardDay = {
     | 'account_missing'
     | 'reconciled';
   reconciledAt?: string;
+  adjustments?: ReturnType<typeof adjustPosition>[];
   usd?: { equityCents: string; transferCents: string; beforeTransferCents: string };
   risk: {
     stage: number;
@@ -315,7 +318,12 @@ function observation(
   if (laterThan(session.startTime, observedAt, -900)) throw new RangeError('Observation too early');
   if (
     frame.asOf !== observedAt ||
-    !evaluation.independent ||
+    (!evaluation.independent &&
+      !(
+        evaluation.strategy.study?.scope === 'sample' &&
+        frame.universe === 'point_in_time' &&
+        evaluation.reasons.every((r) => r === 'SAMPLE_NOT_INDEPENDENT')
+      )) ||
     evaluation.decisions.some(
       (d) => d.hold === 'STALE_MARKET' || (d.signalDate && prior && d.signalDate !== prior.date),
     )
@@ -405,6 +413,19 @@ export function runTradingForwardDay(
         row.execution?.price.price,
       ]),
     );
+    if (plan.strategy.study && valuation) {
+      for (const { listingId } of balances?.positions ?? []) {
+        if (
+          !prices.get(listingId) &&
+          decisions.some(
+            (d) =>
+              d.listingId === listingId &&
+              ['RECENT_BAR_MISSING', 'INSUFFICIENT_HISTORY'].includes(d.reason),
+          )
+        )
+          prices.set(listingId, valuation.marksUsd[listingId]);
+      }
+    }
     if (
       !hold &&
       balances?.positions.some(({ listingId }) => !positiveDecimal(prices.get(listingId)))
@@ -412,13 +433,22 @@ export function runTradingForwardDay(
       reasons.push('HOLDING_UNCONFIRMED');
       hold = 'missing_data';
     }
-    const priorCash = BigInt(balances?.cashUsdCents ?? plan.cashUsdCents);
-    const marked = markAccount(
-      valuation,
-      balances?.positions ?? [],
-      priorCash,
-      hold ? new Map() : prices,
-    );
+    let priorCash = BigInt(balances?.cashUsdCents ?? plan.cashUsdCents);
+    const positions = structuredClone(balances?.positions ?? []);
+    const adjustments: ReturnType<typeof adjustPosition>[] = [];
+    if (input.actions?.length && (!plan.strategy.study || reconciling))
+      throw new RangeError('Unexpected corporate actions');
+    for (const action of input.actions ?? []) {
+      const position = positions.find((p) => p.listingId === action.listingId);
+      if (!position) continue;
+      if (adjustments.some((a) => a.listingId === position.listingId))
+        throw new RangeError('Duplicate action');
+      const adjustment = adjustPosition(BigInt(position.quantityMicros), action);
+      adjustments.push(adjustment);
+      priorCash += BigInt(adjustment.dividendCents);
+      position.quantityMicros = adjustment.quantityMicros;
+    }
+    const marked = markAccount(valuation, positions, priorCash, hold ? new Map() : prices);
     const account = marked?.account ?? null;
     const cash = account?.cashUsdCents ?? priorCash;
     const flows = marked?.flows ?? null;
@@ -438,7 +468,8 @@ export function runTradingForwardDay(
       observed: false,
       orders: [],
       cashUsdCents: String(cash),
-      positions: balances?.positions ?? [],
+      positions,
+      ...(adjustments.length && { adjustments }),
       completedTrades: [],
       excluded: [],
       risk: {
@@ -562,7 +593,12 @@ function settle(
   if (orders.length) status = orders.every((o) => o.status === 'unfilled') ? 'unfilled' : 'traded';
   else if (excluded.some((row) => row.reason === 'buy_stop' || row.reason === 'strategy_stop'))
     status = 'risk_restricted';
-  else if (decisions.some((d) => d.signal === 'entry' || d.signal === 'exit')) status = 'held';
+  else if (
+    decisions.some(
+      (d) => d.signal === 'entry' || d.signal === 'exit' || d.reason === 'MOMENTUM_UNCONFIRMED',
+    )
+  )
+    status = 'held';
   const before = account.holdings.reduce((sum, row) => sum + row.value, account.cashUsdCents);
   const equity = [...positions.values()].reduce((sum, { listingId, quantityMicros }) => {
     const price = prices.get(listingId);
