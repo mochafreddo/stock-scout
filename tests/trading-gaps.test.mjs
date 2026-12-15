@@ -113,3 +113,16 @@ test('reports conflicting bars even when verified trading starts after the sampl
   ]);
   assert.deepEqual(NYSE.first, { conflict: 1, complete: 2 });
 });
+
+test('post-listing gaps count separately for confirmed short histories only', () => {
+  const { NYSE } = diagnoseTradingGaps(dates, [
+    { ...sample('A', [119, 2]), firstTradingDay: dates[118] },
+    { ...sample('B'), firstTradingDay: dates[118], first: { bars: [] } },
+    { ...sample('C', [2]), firstTradingDay: dates[119] },
+    { ...sample('D'), firstTradingDay: dates[118] },
+    { ...sample('E', [119]), firstTradingDay: dates[118] },
+  ]);
+  assert.equal(NYSE.shortWithGaps, 2);
+  assert.equal(NYSE.recent20, 3);
+  assert.equal(NYSE.first.conflict, 1);
+});

@@ -113,3 +113,30 @@ test('the optional 500 listing step requires its own cost bound', () => {
     );
   }
 });
+
+test('short histories count as surveyed, gaps trigger review once per listing and session', () => {
+  const id = 'NYSE:X:US1234567890';
+  const rows = [11, 14, 15, 16, 17].map((day, i) =>
+    run(day, '09:00:00', {
+      histories: [{ listingId: id, status: i < 3 ? 'short_gap' : 'short' }],
+    }),
+  );
+  rows[1].completedAt = '2026-12-13T18:00:00Z';
+  assert.equal(assess(rows).qualified, true);
+  assert.deepEqual(assess(rows).gapReviews, [{ listingId: id, days: 3, review: true }]);
+  assert.equal(assess([...rows.slice(1), rows[4]]).gapReviews[0].review, null);
+  rows[0].histories[0].listingId = 'NYSE:X:US9876543210';
+  assert.equal(
+    assess([rows[0], rows[1], ...rows.slice(1)]).gapReviews.find((r) => r.listingId === id).review,
+    null,
+  );
+  rows[0].histories.push({ listingId: id, status: 'complete' });
+  assert.equal(
+    assess([rows[0], rows[1], ...rows.slice(1)]).gapReviews.find((r) => r.listingId === id).review,
+    false,
+  );
+  rows[3].histories[0].status = 'gap';
+  assert.equal(assess(rows).qualified, false);
+  assert.equal(assess(rows.slice(0, 4)).status, 'incomplete');
+  assert.equal(assess(rows).gapReviews.find((r) => r.listingId === id).review, true);
+});

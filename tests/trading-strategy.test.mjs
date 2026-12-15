@@ -510,3 +510,15 @@ test('three-market version excludes US_ETC entries and gaps before ranking but k
   assert.deepEqual(missing.buySignals, result.buySignals);
   assert.ok(missing.buySignals.length > 0);
 });
+
+test('three-market momentum preserves tied entries and identifies the missing competitor', () => {
+  const version = freezeTradingStrategies({ ...plan(), universe: 'us_three_market_common_120' })[3];
+  const frame = replay();
+  frame.listings.find((row) => row.symbol === 'G').bars = [];
+  const result = evaluateTradingStrategy(version, frame);
+  assert.deepEqual(
+    result.buySignals.map((s) => s.listingId),
+    ['NYSE:C', 'NYSE:A', 'NYSE:B', 'NYSE:H'],
+  );
+  for (const signal of result.buySignals) assert.deepEqual(signal.uncertainListingIds, ['NYSE:G']);
+});

@@ -456,8 +456,12 @@ function evaluate(
       if (!hold) buySignals.push({ listingId, score });
     }
   }
-  const uncertainPeers = decisions.filter((d) => d.signal === 'unavailable').length;
-  if (uncertainPeers) for (const signal of buySignals) signal.uncertainPeers = uncertainPeers;
+  const uncertainListingIds = decisions
+    .filter((d) => d.signal === 'unavailable')
+    .map((d) => d.listingId)
+    .sort();
+  if (uncertainListingIds.length)
+    for (const signal of buySignals) signal.uncertainListingIds = uncertainListingIds;
   decisions.sort((a, b) => (a.listingId < b.listingId ? -1 : a.listingId > b.listingId ? 1 : 0));
   sellListingIds.sort();
   buySignals.sort((a, b) => b.score - a.score || (a.listingId < b.listingId ? -1 : 1));

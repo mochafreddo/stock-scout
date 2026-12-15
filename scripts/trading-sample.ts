@@ -72,6 +72,7 @@ export function measureTradingSample(input: Sample) {
   )
     throw new Error('invalid measurement');
   let shortHistory = 0;
+  let shortWithGaps = 0;
   const recheck: { symbol: string; through: string }[] = [];
   let missing20 = 0;
   let missing120 = 0;
@@ -91,7 +92,10 @@ export function measureTradingSample(input: Sample) {
       hasShortListingHistory(firstTradingDay, input.dates)
     ) {
       if (row.bars.some((bar) => bar.date < firstTradingDay)) unconfirmed++;
-      else shortHistory++;
+      else {
+        shortHistory++;
+        if (input.dates.some((date) => date >= firstTradingDay && !bars.has(date))) shortWithGaps++;
+      }
       continue;
     }
     if (!row.eligible) unconfirmed++;
@@ -132,6 +136,7 @@ export function measureTradingSample(input: Sample) {
   if (unconfirmed) missing.push('eligibility');
   return {
     shortHistory,
+    shortWithGaps,
     recheck,
     projection,
     missing,

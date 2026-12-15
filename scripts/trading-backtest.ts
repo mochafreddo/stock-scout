@@ -5,7 +5,7 @@ import {
   positiveDecimal,
   validTime,
 } from './toss-values.ts';
-import { allocatePortfolio, type PortfolioAccount } from './trading-portfolio.ts';
+import { allocatePortfolio, type PortfolioAccount, withDisputedBuys } from './trading-portfolio.ts';
 import type { TradingReplayFrame } from './trading-replay.ts';
 import { type RiskDay, simulateTradingRisk } from './trading-risk.ts';
 import { evaluateTradingStrategy, type TradingStrategy } from './trading-strategy.ts';
@@ -338,14 +338,15 @@ function simulate(
     if (benchmark) {
       if (index === 0) buy(input.benchmark.listingId, (cash * 10000n) / (10000n + buyRate));
     } else {
+      const disputed: string[] = [];
       for (const signal of result.buySignals) {
         if (stage >= 20 || availableUsdCents <= reserve) break;
         const { allocations, excluded } = allocatePortfolio(
           { ...account(), availableUsdCents: availableUsdCents - reserve },
-          [signal],
+          [withDisputedBuys(signal, disputed)],
           buyRate,
         );
-        if (excluded[0]?.reason === 'allocation_unconfirmed') break;
+        if (excluded[0]?.reason === 'allocation_unconfirmed') disputed.push(signal.listingId);
         const [order] = allocations;
         if (!order) continue;
         buy(order.listingId, order.amountUsdCents);

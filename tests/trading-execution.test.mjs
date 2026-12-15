@@ -879,3 +879,56 @@ test('a late batch containing both a buy market and US_ETC still holds buys', as
   assert.equal(requests.filter((r) => r.body.side === 'BUY').length, 0);
   assert.ok(result.some((r) => r.reason === 'scan_unconfirmed'));
 });
+
+test('only a timely proven lower top-up is sent when unknown shares contest the last slots', async () => {
+  for (const [cutoff, feeBps] of [
+    ['12:30:00', 5],
+    ['12:30:00', 0],
+    ['12:30:00.001', 0],
+    [null, 0],
+  ]) {
+    const { requests, result } = await run(
+      (fixture) => {
+        fixture.plan.strategy = { ...fixture.plan.strategy, feeBps };
+        threeMarketSession(fixture);
+        const { day } = fixture.plan;
+        fixture.plan.scanCompletedAt = cutoff && `2025-09-30T${cutoff}Z`;
+        const market = day.listing.markets[0];
+        for (const symbol of ['W', 'X', 'Y', 'Z']) market.data.push({ ...market.data[0], symbol });
+      },
+      undefined,
+      undefined,
+      { heldPrice: '102' },
+    );
+    if (cutoff === '12:30:00' && feeBps === 0) {
+      assert.ok(
+        result.some((r) => r.listingId === 'NYSE:A' && r.reason === 'allocation_unconfirmed'),
+      );
+      assert.deepEqual(
+        requests.map((r) => [r.body.symbol, r.body.orderAmount]),
+        [['E', '60.00']],
+      );
+    } else assert.deepEqual(requests, []);
+  }
+});
+
+test('a failed higher-priority refresh cannot release its budget to a later buy', async () => {
+  const { requests, result } = await run(
+    (fixture) => {
+      threeMarketSession(fixture);
+      const { owner } = fixture;
+      const refresh = owner.refresh;
+      owner.refresh = (id) => {
+        if (id === 'NYSE:A') throw new Error('snapshot unavailable');
+        const check = refresh();
+        check.snapshot.usdPower.data[0].cashBuyingPower = '200';
+        return check;
+      };
+    },
+    undefined,
+    undefined,
+    { heldPrice: '102' },
+  );
+  assert.equal(result[0].reason, 'refresh_failed');
+  assert.deepEqual(requests, []);
+});

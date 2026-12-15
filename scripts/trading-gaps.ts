@@ -69,6 +69,7 @@ export function diagnoseTradingGaps(dates: readonly string[], rows: readonly Gap
   const markets: Record<
     string,
     {
+      shortWithGaps: number;
       total: number;
       startNearListDate: number;
       recent20: number;
@@ -81,6 +82,7 @@ export function diagnoseTradingGaps(dates: readonly string[], rows: readonly Gap
   for (const row of rows) {
     markets[row.market] ??= {
       startNearListDate: 0,
+      shortWithGaps: 0,
       total: 0,
       recent20: 0,
       latestMissing: 0,
@@ -91,6 +93,8 @@ export function diagnoseTradingGaps(dates: readonly string[], rows: readonly Gap
     const group = markets[row.market];
     group.total++;
     const { reason, missing, earliest } = inspect(dates, row.first, row.firstTradingDay);
+    if (missing.length && row.firstTradingDay && hasShortListingHistory(row.firstTradingDay, dates))
+      group.shortWithGaps++;
     if (reason === 'start' && earliest && validDate(row.listDateKst)) {
       const days = (Date.parse(row.listDateKst) - Date.parse(earliest)) / 86400000;
       if (days === 0 || days === 1) group.startNearListDate++;

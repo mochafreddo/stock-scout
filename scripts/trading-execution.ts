@@ -9,6 +9,7 @@ import {
 } from './toss-values.ts';
 import { reconcileTradingAccount, type TradingAccountSnapshot } from './trading-account.ts';
 import { assessTradingRequestBudget } from './trading-data-access.ts';
+import { withDisputedBuys } from './trading-portfolio.ts';
 import {
   insideOrderWindow,
   replayTradingHistory,
@@ -365,7 +366,7 @@ export async function executeTradingSession(
   const results: ExecutionResult[] = [];
   const accepted = new Map<string, Order>();
   const active: SessionRisk = { stage: 0 };
-  let allocationDisputed = false;
+  const disputed: string[] = [];
   let unresolved = false;
   let lastTime = now;
   let sentAt: string | undefined;
@@ -381,14 +382,13 @@ export async function executeTradingSession(
     ...initial.sellListingIds,
     ...initial.buySignals.map((row) => row.listingId),
   ]) {
-    if (allocationDisputed) {
-      results.push({ listingId, status: 'held', reason: 'allocation_unconfirmed' });
-      continue;
-    }
-    if (!scanReady && initial.buySignals.some((row) => row.listingId === listingId)) {
+    const buy = initial.buySignals.find((row) => row.listingId === listingId);
+    if (!scanReady && buy) {
       results.push({ listingId, status: 'held', reason: 'scan_unconfirmed' });
       continue;
     }
+    const candidates = buy ? [withDisputedBuys(buy, disputed)] : [];
+    if (buy) disputed.push(listingId);
     let check: ExecutionCheck;
     try {
       const current = await owner.refresh(listingId);
@@ -423,7 +423,7 @@ export async function executeTradingSession(
     const { execution, symbol, signal, signalDate, referenceClose } = current;
     const account = reconcileTradingAccount(
       { accountId: scope.accountId, asOf: check.asOf, snapshot: check.snapshot },
-      initial.buySignals.filter((row) => row.listingId === listingId),
+      candidates,
       BigInt(strategy.feeBps),
     );
     if (!account.allocation || account.summary.blockedReason) {
@@ -456,8 +456,6 @@ export async function executeTradingSession(
     const position = account.summary.positions.find((row) => row.listingId === listingId);
     const sell = signal === 'exit';
     const quantity = position?.sellable;
-    if (!sell && account.allocation.excluded[0]?.reason === 'allocation_unconfirmed')
-      allocationDisputed = true;
     if (sell ? !quantity || quantity === '0' : !allocation) {
       results.push({
         listingId,
@@ -521,7 +519,10 @@ export async function executeTradingSession(
     } catch {
       receipt = { status: 'acceptance_unknown' };
     }
-    if (receipt.status === 'accepted') accepted.set(receipt.orderId, order);
+    if (receipt.status === 'accepted') {
+      accepted.set(receipt.orderId, order);
+      if (buy) disputed.pop();
+    }
     if (receipt.status === 'acceptance_unknown') unresolved = true;
     results.push({ listingId, ...receipt });
   }

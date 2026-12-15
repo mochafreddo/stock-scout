@@ -28,7 +28,17 @@ export type PortfolioAccount = {
   }[];
 };
 
-export type BuySignal = { listingId: string; score: number; uncertainPeers?: number };
+export type BuySignal = {
+  listingId: string;
+  score: number;
+  uncertainPeers?: number;
+  uncertainListingIds?: readonly string[];
+};
+
+export function withDisputedBuys(signal: BuySignal, disputed: readonly string[]): BuySignal {
+  if (!disputed.length) return signal;
+  return { ...signal, uncertainListingIds: [...(signal.uncertainListingIds ?? []), ...disputed] };
+}
 
 function rankedListings(signals: readonly BuySignal[]) {
   for (const signal of signals) {
@@ -90,7 +100,13 @@ export function allocatePortfolio(
     throw new RangeError('Invalid portfolio cash, exchange rate or fee');
   const listingIds = rankedListings(signals);
   let peers = 0;
-  for (const { uncertainPeers = 0 } of signals) {
+  const competitors = new Set<string>();
+  const seenGroups = new Set<readonly string[]>();
+  for (const { uncertainPeers = 0, uncertainListingIds } of signals) {
+    if (uncertainListingIds && !seenGroups.has(uncertainListingIds)) {
+      seenGroups.add(uncertainListingIds);
+      for (const id of uncertainListingIds) competitors.add(id);
+    }
     if (!Number.isSafeInteger(uncertainPeers) || uncertainPeers < 0)
       throw new RangeError('Invalid peer count');
     peers = Math.max(peers, uncertainPeers);
@@ -143,16 +159,27 @@ export function allocatePortfolio(
 
   const cashKrwE4 = remainingKrw * 10000n + remainingUsdCents * centKrwE4;
   let cashBudget = (cashKrwE4 * 100n - equityKrwE4 * 20n) / (100n * centKrwE4);
-  const maxTarget = (equityKrwE4 * 16n) / (100n * centKrwE4);
-  const peerCost = BigInt(peers) * (maxTarget + (maxTarget * feeBps + 9999n) / 10000n);
-  let disputed = false;
+  const fee = (amount: bigint) => (amount * feeBps + 9999n) / 10000n;
+  const targetFor = (current: bigint) => (equityKrwE4 * 16n - current * 100n) / (100n * centKrwE4);
+  const maxTarget = targetFor(0n);
+  const newCost = maxTarget + fee(maxTarget);
+  let newPeers = 0;
+  let topUpCost = BigInt(peers) * newCost;
+  for (const id of competitors) {
+    if (!id.trim() || listingIds.has(id)) return block('allocation_unconfirmed');
+    const target = targetFor(exposure.get(id) ?? 0n);
+    if (target <= 0n) continue;
+    if (!exposure.has(id)) newPeers++;
+    else topUpCost += target + fee(target);
+  }
+
   for (const listingId of listingIds) {
     const current = exposure.get(listingId) ?? 0n;
     if (!current && exposure.size >= 5) {
       excluded.push({ listingId, reason: 'listing_limit' });
       continue;
     }
-    const target = (equityKrwE4 * 16n - current * 100n) / (100n * centKrwE4);
+    const target = targetFor(current);
     if (target <= 0n) {
       excluded.push({
         listingId,
@@ -170,10 +197,13 @@ export function allocatePortfolio(
       continue;
     }
     const amountUsdCents = affordable < target ? affordable : target;
-    const feeUsdCents = (amountUsdCents * feeBps + 9999n) / 10000n;
+    const feeUsdCents = fee(amountUsdCents);
     const cost = amountUsdCents + feeUsdCents;
-    disputed ||= (!current && exposure.size + peers >= 5) || cost + peerCost > budget;
-    if (disputed) {
+    const slots = Math.max(0, 5 - exposure.size);
+    const peerCost = topUpCost + BigInt(Math.min(slots, newPeers)) * newCost;
+    if ((!current && newPeers + peers >= slots) || cost + peerCost > budget) {
+      if (current) topUpCost += cost;
+      else newPeers++;
       excluded.push({ listingId, reason: 'allocation_unconfirmed' });
       continue;
     }

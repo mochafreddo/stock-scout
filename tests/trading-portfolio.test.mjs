@@ -323,3 +323,44 @@ test('US_ETC holdings still consume the five listing slots', () => {
   assert.deepEqual(result.excluded, [{ listingId: 'NYSE:F', reason: 'listing_limit' }]);
   assert.deepEqual(result.allocations, []);
 });
+
+test('a reserved peer competes only for its remaining cent and fee, without another slot', () => {
+  const holdings = [usd('X', 14999n), usd('B', 1n), usd('C', 1n), usd('D', 1n)];
+  const reservation = {
+    ...usd('X', 1000n),
+    kind: 'order',
+    id: 'x',
+    fee: 1n,
+    deductedFromAvailable: true,
+  };
+  const allocate = (availableUsdCents) =>
+    allocatePortfolio(
+      {
+        ...account,
+        holdings,
+        cashUsdCents: 84998n,
+        availableUsdCents,
+        reservations: [reservation, reservation],
+      },
+      [{ ...signal('A'), uncertainListingIds: ['X', 'X'] }],
+      5n,
+    );
+  assert.equal(allocate(16009n).excluded[0].reason, 'allocation_unconfirmed');
+  assert.equal(allocate(16010n).allocations[0].amountUsdCents, 16000n);
+  reservation.value++;
+  assert.equal(allocate(16008n).allocations[0].amountUsdCents, 16000n);
+});
+
+test('the last slot can change hands while a lower top-up stays identical at the cash floor', () => {
+  const holdings = [usd('B', 10000n), usd('C', 20000n), usd('D', 20000n), usd('E', 8000n)];
+  const signals = [{ ...signal('A', 2), uncertainListingIds: ['X', 'Y'] }, signal('B')];
+  const allocate = () =>
+    allocatePortfolio({ ...account, holdings, cashUsdCents: 42000n }, signals, 0n);
+  assert.deepEqual(allocate().allocations, [
+    { listingId: 'B', amountUsdCents: 6000n, feeUsdCents: 0n },
+  ]);
+  assert.deepEqual(allocate().excluded, [{ listingId: 'A', reason: 'allocation_unconfirmed' }]);
+  assert.equal(allocate().remainingUsdCents, 36000n);
+  holdings[3].value += 10n;
+  assert.deepEqual(allocate().allocations, []);
+});

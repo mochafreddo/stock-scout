@@ -282,3 +282,24 @@ test('a three-market measurement cannot substitute a single market for the other
   for (const row of input.rows) row.market = 'NYSE';
   assert.equal(measureTradingSample(input).ranking, null);
 });
+
+test('119 sessions with a gap count toward the sample, 120 require complete bars', () => {
+  const input = commonSample();
+  input.universe = 'us_three_market_common_120';
+  for (const [i, row] of input.rows.entries()) row.market = ['AMEX', 'NYSE', 'NASDAQ'][i % 3];
+  const row = input.rows[0];
+  row.firstTradingDay = dates[118];
+  row.bars = [];
+  row.pagesComplete = true;
+  const result = measureTradingSample(input);
+  assert.equal(result.shortWithGaps, 1);
+  assert.equal(result.shortHistory, 1);
+  assert.equal(result.ranking.length, 99);
+  assert.deepEqual(result.recheck, []);
+  row.firstTradingDay = dates[119];
+  row.rechecked = true;
+  const unresolved = measureTradingSample(input);
+  assert.equal(unresolved.ranking, null);
+  assert.equal(unresolved.missing120, 1);
+  assert.deepEqual(unresolved.recheck, []);
+});

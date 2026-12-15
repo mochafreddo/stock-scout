@@ -12,6 +12,10 @@ export type TradingScan = {
   completedAt: string | null;
   markets: readonly string[];
   missing: readonly string[];
+  histories?: readonly {
+    listingId: string;
+    status: 'short' | 'short_gap' | 'complete' | 'gap' | 'unconfirmed';
+  }[];
 };
 
 function evaluate(row: TradingScan, close: number, open: number) {
@@ -33,6 +37,7 @@ function evaluate(row: TradingScan, close: number, open: number) {
   );
   if (
     row.missing.length ||
+    row.histories?.some(({ status }) => status === 'gap' || status === 'unconfirmed') ||
     row.markets.length !== usMarkets.size ||
     [...usMarkets].some((m) => !row.markets.includes(m))
   )
@@ -69,12 +74,7 @@ function evaluate(row: TradingScan, close: number, open: number) {
   } as const;
 }
 
-function assessDay(
-  calendar: readonly CalendarDay[],
-  rows: readonly TradingScan[],
-  date: string,
-  configuration: string,
-) {
+function assessDay(calendar: readonly CalendarDay[], row: TradingScan | undefined, date: string) {
   const unknown = { status: 'calendar_unconfirmed', previous: null } as const;
   if (!validDate(date)) return unknown;
   let current = date;
@@ -87,7 +87,6 @@ function assessDay(
       const session = parseSessionInterval(day.regularMarket, current, 'regularMarket');
       if (typeof session === 'string') return unknown;
       if (open !== undefined) {
-        const row = rows.find((r) => r.date === date && r.configuration === configuration);
         const result = row
           ? evaluate(row, Date.parse(session.endTime), open)
           : { status: 'incomplete' as const };
@@ -100,21 +99,48 @@ function assessDay(
   return unknown;
 }
 
+function gapReviews(rows: readonly TradingScan[]) {
+  const observations = new Map<string, Map<string, boolean>>();
+  for (const row of rows) {
+    for (const { listingId, status } of row.histories ?? []) {
+      const history = observations.get(listingId) ?? new Map<string, boolean>();
+      observations.set(listingId, history);
+      if (status !== 'unconfirmed')
+        history.set(
+          row.date,
+          history.get(row.date) === true || status === 'gap' || status === 'short_gap',
+        );
+    }
+  }
+  return Array.from(observations, ([listingId, history]) => {
+    const days = [...history.values()].filter(Boolean).length;
+    return { listingId, days, review: history.size === 5 ? days >= 3 : null };
+  });
+}
+
 export function assessTradingScan(
   calendar: readonly CalendarDay[],
   rows: readonly TradingScan[],
   date: string,
   configuration: string,
 ) {
-  const today = assessDay(calendar, rows, date, configuration);
+  const window: TradingScan[] = [];
+  function assess(day: string) {
+    const row = rows.find((r) => r.date === day && r.configuration === configuration);
+    const result = assessDay(calendar, row, day);
+    if (row && result.status !== 'calendar_unconfirmed') window.push(row);
+    return result;
+  }
+  const today = assess(date);
   const days = [today];
   while (days.length < 5) {
     const previous = days.at(-1)?.previous;
     if (!previous) break;
-    days.push(assessDay(calendar, rows, previous, configuration));
+    days.push(assess(previous));
   }
   return {
     ...today,
+    gapReviews: gapReviews(window),
     next: 'next' in today ? today.next : 'hold',
     reviewReduction:
       (today.status === 'sample' && today.impossible) ||
