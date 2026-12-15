@@ -187,12 +187,15 @@ export function momentumInputs(
   const closes = bars.map((bar) => scaled(bar.closePrice));
   const latest = closes[closes.length - 1];
   const base = closes[closes.length - 1 - momentumDays];
-  let turnover = 0n;
-  for (let i = closes.length - 20; i < closes.length; i++) {
-    turnover += closes[i] * scaled(bars[i].volume);
-  }
+  const turnover = turnover20(bars);
   const liquid = turnover >= BigInt(minimumTurnoverUsd) * 20n * scale * scale;
   return { closes, latest, base, liquid };
+}
+
+export function turnover20(bars: readonly { closePrice: string; volume: string }[]) {
+  let turnover = 0n;
+  for (const bar of bars.slice(-20)) turnover += scaled(bar.closePrice) * scaled(bar.volume);
+  return turnover;
 }
 
 type Momentum = { latest: bigint; base: bigint };
@@ -271,9 +274,7 @@ function executionHold(
       return 'EXECUTION_UNCONFIRMED';
     if (laterThan(asOf, observation.sourceTime, strategy.maxAgeSeconds)) return 'STALE_MARKET';
   }
-  const move = scaled(price.price) - close;
-  if ((move < 0n ? -move : move) * 10000n > close * BigInt(strategy.maxPriceMoveBps))
-    return 'PRICE_MOVE';
+  if (exceedsPriceMove(price.price, close, strategy.maxPriceMoveBps)) return 'PRICE_MOVE';
   const bid = scaled(quote.bid);
   const spread = scaled(quote.ask) - bid;
   if (spread < 0n) return 'EXECUTION_UNCONFIRMED';
@@ -538,3 +539,8 @@ export function compareTradingStrategies(plan: TradingStrategyPlan, frame: Tradi
 }
 
 export type TradingStrategyResult = ReturnType<typeof evaluateTradingStrategy>;
+
+export function exceedsPriceMove(price: string, close: bigint, maxBps: number) {
+  const move = scaled(price) - close;
+  return (move < 0n ? -move : move) * 10000n > close * BigInt(maxBps);
+}

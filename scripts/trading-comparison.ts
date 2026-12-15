@@ -10,12 +10,12 @@ import {
 } from './trading-strategy.ts';
 import { isStockType } from './trading-universe.ts';
 
-type StudyRow = GapRow & {
+export type StudyRow = GapRow & {
   identityConfirmed: boolean;
   securityType: string;
   isCommonShare: boolean;
 };
-function studyAccount(ids: string[], held: number): PortfolioAccount {
+export function studyAccount(ids: string[], held: number): PortfolioAccount {
   const cash = 80000n - BigInt(held) * 10000n;
   return {
     cashKrw: 0n,
@@ -82,15 +82,18 @@ function inspectStudyRow(dates: string[], row: StudyRow) {
   };
 }
 
-export function compareTradingSample({
-  dates,
-  markets,
-  rows,
-}: {
-  dates: string[];
-  markets: string[];
-  rows: StudyRow[];
-}) {
+export function prepareTradingSample(
+  {
+    dates,
+    markets,
+    rows,
+  }: {
+    dates: string[];
+    markets: string[];
+    rows: StudyRow[];
+  },
+  inactive: ReadonlySet<string> = new Set(),
+) {
   const inconclusive = { status: 'inconclusive' as const, total: rows.length, scenarios: [] };
   if (
     markets.length !== 4 ||
@@ -101,7 +104,6 @@ export function compareTradingSample({
   )
     return inconclusive;
   const ids = rows.map((row) => [row.market, row.symbol].join(':'));
-  const accounts = [0, 3, 4].map((held) => studyAccount(ids, held));
   const strategies = freezeTradingStrategies({
     from: dates[0],
     through: dates[0],
@@ -115,6 +117,12 @@ export function compareTradingSample({
   const groups: Record<string, { total: number; short: number; gaps: number }> = {};
   let short = 0;
   for (const [i, row] of rows.entries()) {
+    if (inactive.has(row.symbol)) {
+      if (row.identityConfirmed !== true) return inconclusive;
+      groups[row.market] ??= { total: 0, short: 0, gaps: 0 };
+      groups[row.market].total++;
+      continue;
+    }
     const check = inspectStudyRow(dates, row);
     if (!check) return inconclusive;
     for (const key of [row.market, check.recent ? 'recent20' : 'recent20Complete']) {
@@ -145,7 +153,6 @@ export function compareTradingSample({
   if (!features.length && unresolved.length) return { ...inconclusive, ...coverage };
   const scenarios = [];
   for (const strategy of strategies) {
-    const baseline: Map<string, bigint>[] = [];
     for (const policy of ['current', 'complete'] as const) {
       const uncertain = policy === 'current' ? [...unresolved] : [];
       const bounds = momentumBounds(features, uncertain.length);
@@ -160,25 +167,43 @@ export function compareTradingSample({
         if (typeof signal === 'number') signals.push({ listingId: row.listingId, score: signal });
       }
       if (uncertain.length) for (const signal of signals) signal.uncertainListingIds = uncertain;
-      for (const [index, account] of accounts.entries()) {
-        const held = account.holdings.length;
-        const result = allocatePortfolio(account, signals, BigInt(strategy.feeBps));
-        const amounts = new Map(result.allocations.map((a) => [a.listingId, a.amountUsdCents]));
-        if (policy === 'current') baseline.push(amounts);
-        scenarios.push({
-          policy,
-          rule: strategy.rule,
-          momentum: strategy.relativeMomentum,
-          held,
-          signals: signals.length,
-          rankHeld,
-          allocationHeld: result.excluded.filter((x) => x.reason === 'allocation_unconfirmed')
-            .length,
-          noSignal: !signals.length && !uncertain.length,
-          allocations: amounts.size,
-          change: allocationChanges(baseline[index], amounts),
-        });
-      }
+      scenarios.push({
+        strategy,
+        policy,
+        signals,
+        rankHeld,
+        noSignal: !signals.length && !uncertain.length,
+      });
+    }
+  }
+  return { status: 'ready' as const, coverage, ids, scenarios, features };
+}
+
+export function compareTradingSample(input: Parameters<typeof prepareTradingSample>[0]) {
+  const prepared = prepareTradingSample(input);
+  if (prepared.status !== 'ready') return prepared;
+  const { ids, coverage } = prepared;
+  const accounts = [0, 3, 4].map((held) => studyAccount(ids, held));
+  const scenarios = [];
+  const baseline: Map<string, bigint>[] = [];
+  for (const { strategy, policy, signals, rankHeld, noSignal } of prepared.scenarios) {
+    for (const [index, account] of accounts.entries()) {
+      const held = account.holdings.length;
+      const result = allocatePortfolio(account, signals, BigInt(strategy.feeBps));
+      const amounts = new Map(result.allocations.map((a) => [a.listingId, a.amountUsdCents]));
+      if (policy === 'current') baseline[index] = amounts;
+      scenarios.push({
+        policy,
+        rule: strategy.rule,
+        momentum: strategy.relativeMomentum,
+        held,
+        signals: signals.length,
+        rankHeld,
+        allocationHeld: result.excluded.filter((x) => x.reason === 'allocation_unconfirmed').length,
+        noSignal,
+        allocations: amounts.size,
+        change: allocationChanges(baseline[index], amounts),
+      });
     }
   }
   return { status: 'compared' as const, ...coverage, scenarios };

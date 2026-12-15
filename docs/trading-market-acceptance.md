@@ -1,6 +1,6 @@
 # 미국 주식·ETF 시장 자료 인수 기록
 
-[시장 자료 인수 #533](https://github.com/mochafreddo/stock-scout/issues/533) · [개인 연구 결정](adr/0028-personal-market-data-research.md) · [자료 이용과 호출 한도](trading-data-access.md)
+[시장 자료 인수 #533](https://github.com/mochafreddo/stock-scout/issues/533) · [개인 연구 결정](adr/0028-personal-market-data-research.md) · [자료 이용과 호출 한도](trading-data-access.md) · [당일 무저장 모의 시험](trading-pilot.md)
 
 ## 판정 기준
 

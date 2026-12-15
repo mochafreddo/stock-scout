@@ -13,7 +13,12 @@ import {
   validTime,
 } from './toss-values.ts';
 import { adjustPosition, type TradingBacktestInput } from './trading-backtest.ts';
-import { allocatePortfolio, type PortfolioAccount } from './trading-portfolio.ts';
+import {
+  allocatePortfolio,
+  type PortfolioAccount,
+  tradingFeeCents,
+  usdCentsPerMicroshare,
+} from './trading-portfolio.ts';
 import type { TradingReplayFrame } from './trading-replay.ts';
 import { type RiskJournal, type RiskReview, simulateTradingRisk } from './trading-risk.ts';
 import {
@@ -285,15 +290,6 @@ export function readTradingForward(directory: string) {
   }
 }
 
-function usdCentsPerMicroshare(price: string, slippage: number) {
-  if (!positiveDecimal(price)) throw new RangeError('Invalid price');
-  const [whole, fraction = ''] = price.split('.');
-  return {
-    numerator: BigInt(whole + fraction) * BigInt(10000 + slippage),
-    denominator: 10n ** BigInt(fraction.length) * 10000n * 10000n,
-  };
-}
-
 function observation(
   input: TradingForwardInput,
   evaluation: TradingStrategyResult | null,
@@ -560,7 +556,7 @@ function settle(
     const quantity = buy ? (filled * denominator) / numerator : filled;
     const amount = buy ? filled : (filled * numerator) / denominator;
     const executed = amount > 0n && quantity > 0n;
-    const fee = (amount * BigInt(strategy.feeBps) + 9999n) / 10000n;
+    const fee = tradingFeeCents(amount, BigInt(strategy.feeBps));
     orders.push({
       listingId,
       side,

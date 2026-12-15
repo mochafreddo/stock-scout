@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { positiveDecimal } from './toss-values.ts';
 
 type Position = { listingId: string; currency: 'KRW' | 'USD'; value: bigint };
 type BuyReservation = Position & {
@@ -154,7 +155,7 @@ export function allocatePortfolio(
 
   const cashKrwE4 = remainingKrw * 10000n + remainingUsdCents * centKrwE4;
   let cashBudget = (cashKrwE4 * 100n - equityKrwE4 * 20n) / (100n * centKrwE4);
-  const fee = (amount: bigint) => (amount * feeBps + 9999n) / 10000n;
+  const fee = (amount: bigint) => tradingFeeCents(amount, feeBps);
   const targetFor = (current: bigint) => (equityKrwE4 * 16n - current * 100n) / (100n * centKrwE4);
   const maxTarget = targetFor(0n);
   const newCost = maxTarget + fee(maxTarget);
@@ -217,4 +218,17 @@ export function allocatePortfolio(
     remainingUsdCents,
     availableUsdCents,
   };
+}
+
+export function usdCentsPerMicroshare(price: string, slippage: number) {
+  if (!positiveDecimal(price)) throw new RangeError('Invalid price');
+  const [whole, fraction = ''] = price.split('.');
+  return {
+    numerator: BigInt(whole + fraction) * BigInt(10000 + slippage),
+    denominator: 10n ** BigInt(fraction.length) * 10000n * 10000n,
+  };
+}
+
+export function tradingFeeCents(amount: bigint, feeBps: bigint) {
+  return (amount * feeBps + 9999n) / 10000n;
 }
