@@ -8,6 +8,7 @@ import {
   freezeTradingStrategies,
   momentumBounds,
 } from './trading-strategy.ts';
+import { isStockType } from './trading-universe.ts';
 
 type StudyRow = GapRow & {
   identityConfirmed: boolean;
@@ -56,7 +57,7 @@ function inspectStudyRow(dates: string[], row: StudyRow) {
   if (
     row.identityConfirmed !== true ||
     row.isCommonShare !== true ||
-    !['STOCK', 'FOREIGN_STOCK'].includes(row.securityType) ||
+    !isStockType(row.securityType) ||
     row.market === 'US_ETC' ||
     (row.firstTradingDay !== undefined &&
       (!validDate(row.firstTradingDay) ||
@@ -141,7 +142,7 @@ export function compareTradingSample({
     gaps: unresolved.length,
     groups,
   };
-  if (!features.length) return { ...inconclusive, ...coverage };
+  if (!features.length && unresolved.length) return { ...inconclusive, ...coverage };
   const scenarios = [];
   for (const strategy of strategies) {
     const baseline: Map<string, bigint>[] = [];

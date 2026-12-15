@@ -49,8 +49,7 @@ export function selectTradingUniverse(results: Result[]) {
         continue;
       }
       let reason = 'INELIGIBLE_TYPE';
-      if (['STOCK', 'FOREIGN_STOCK'].includes(row.securityType) && row.isCommonShare)
-        reason = 'COMMON_SHARE';
+      if (isStockType(row.securityType) && row.isCommonShare) reason = 'COMMON_SHARE';
       else if (['ETF', 'FOREIGN_ETF'].includes(row.securityType))
         reason = 'ETF_ELIGIBILITY_UNCONFIRMED';
       else if (
@@ -92,6 +91,10 @@ export function selectTradingUniverse(results: Result[]) {
     row.coverageTimes = results.map((result) => result.retrievedAt);
   }
   return { listings, coverage };
+}
+
+export function isStockType(securityType: string) {
+  return securityType === 'STOCK' || securityType === 'FOREIGN_STOCK';
 }
 
 export function hasShortListingHistory(firstDay: string, completedDates: readonly string[]) {

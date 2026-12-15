@@ -82,6 +82,15 @@ test('missing peers change rank only at the uncertain boundary', () => {
 });
 for (const [reason, mutate] of Object.entries({
   market: (d) => d.markets.pop(),
+  outside: (d) => {
+    for (const row of d.rows) if (row.market === 'AMEX') row.market = 'US_ETC';
+  },
+  preferred: (d) => {
+    d.rows[0].isCommonShare = false;
+  },
+  etf: (d) => {
+    d.rows[0].securityType = 'ETF';
+  },
   identity: (d) => {
     d.rows[0].identityConfirmed = false;
   },
@@ -157,4 +166,18 @@ test('a failed first page cannot be corrected by supplying a clean second result
   row.retry = row.first;
   row.first = { error: 'page' };
   assert.equal(compareTradingSample(data).status, 'inconclusive');
+});
+
+test('an entire sample of confirmed 119-session listings has no unresolved signal', () => {
+  const data = sample();
+  for (const row of data.rows) {
+    row.firstTradingDay = dates[118];
+    row.first.bars.pop();
+  }
+  const result = compareTradingSample(data);
+  assert.equal(result.status, 'compared');
+  assert.equal(result.short, 100);
+  assert.equal(result.gaps, 0);
+  assert.equal(result.scenarios.length, 24);
+  assert.ok(result.scenarios.every((r) => r.noSignal && r.allocations === 0));
 });

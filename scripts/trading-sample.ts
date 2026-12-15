@@ -1,7 +1,7 @@
 import { validDate } from './toss-sessions.ts';
 import { nonnegativeDecimal, positiveDecimal, symbolPattern } from './toss-values.ts';
 import { compareMomentum, isCommonShareUniverse, momentumInputs } from './trading-strategy.ts';
-import { hasShortListingHistory } from './trading-universe.ts';
+import { hasShortListingHistory, isStockType } from './trading-universe.ts';
 
 type Bar = { date: string; closePrice: string; volume: string };
 type Sample = {
@@ -41,7 +41,7 @@ export function measureTradingSample(input: Sample) {
         (row) =>
           (threeMarkets && !buyMarkets.has(row.market ?? '')) ||
           row.isCommonShare !== true ||
-          !['STOCK', 'FOREIGN_STOCK'].includes(row.securityType ?? ''),
+          !isStockType(row.securityType ?? ''),
       ))
   ) {
     return { missing: ['sample_size'], ranking: null, projection: undefined };

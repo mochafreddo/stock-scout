@@ -12,7 +12,7 @@ import {
 } from './toss-values.ts';
 import type { BuySignal } from './trading-portfolio.ts';
 import { insideOrderWindow, type TradingReplayFrame } from './trading-replay.ts';
-import { hasShortListingHistory } from './trading-universe.ts';
+import { hasShortListingHistory, isStockType } from './trading-universe.ts';
 
 type ResearchPeriod = Readonly<{ experimentId: string; from: string; through: string }>;
 export type TradingStrategyPlan = {
@@ -278,7 +278,7 @@ function historyIssue(
   if (commonOnly) {
     if (securityType === 'ETF' || securityType === 'FOREIGN_ETF') return 'OUTSIDE_COMMON_UNIVERSE';
     if (eligibility.reason === 'INELIGIBLE_TYPE') return eligibility.reason;
-    if (!['STOCK', 'FOREIGN_STOCK'].includes(securityType)) return 'TYPE_UNCONFIRMED';
+    if (!isStockType(securityType)) return 'TYPE_UNCONFIRMED';
     if (frame.completedDates?.length !== 120) return 'CALENDAR_UNCONFIRMED';
     if (
       firstTradingDay &&
