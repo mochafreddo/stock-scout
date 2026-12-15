@@ -63,4 +63,4 @@ node scripts/test-preflight.ts && node --test tests/trading-order-cancellation.t
 
 ## 일일 조사 마감
 
-실행 계획의 scanCompletedAt에는 해당 회차의 일봉 검증과 순위 산출을 마친 시각을 넣는다. 표본만 있거나 완료 여부가 불명확하면 null을 전달한다. 개장 1시간 전을 넘기거나 시장 목록·일봉의 근거가 완료 시각보다 늦으면 매수를 보류한다. 기존 매도 권한과 주문 직전 시세·계좌 검사는 유지한다. [조사 처리량 검증](trading-market-acceptance.md#일일-조사-판정)은 별도로 수행한다.
+실행 계획의 scanCompletedAt에는 해당 회차의 일봉 검증과 순위 산출을 마친 시각을 넣는다. 표본만 있거나 완료 여부가 불명확하면 null을 전달한다. 개장 1시간 전을 넘기거나 시장 목록·일봉·ETF 적격성 근거가 완료 시각보다 늦으면 매수를 보류한다. 매수 직전 다시 확인한 개장 시각으로도 마감을 검사한다. 기존 매도 권한과 주문 직전 시세·계좌 검사는 유지한다. [조사 처리량 검증](trading-market-acceptance.md#일일-조사-판정)은 별도로 수행한다.

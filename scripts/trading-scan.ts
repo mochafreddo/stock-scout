@@ -8,7 +8,7 @@ export type TradingScan = {
   configuration: string;
   stage: 'full' | 100 | 500;
   reservedMs: number;
-  projection?: { minMs: number; maxMs: number };
+  projection?: { minMs: number; maxMs: number; sample500Ms?: number };
   completedAt: string | null;
   markets: readonly string[];
   missing: readonly string[];
@@ -51,7 +51,15 @@ function evaluate(row: TradingScan, close: number, open: number) {
     const impossible = range.minMs > budgetMs;
     let next: 'hold' | 'full' | 500 = 'hold';
     if (range.maxMs <= budgetMs) next = 'full';
-    else if (!impossible && row.stage === 100) next = 500;
+    else if (
+      !impossible &&
+      row.stage === 100 &&
+      range.sample500Ms !== undefined &&
+      Number.isSafeInteger(range.sample500Ms) &&
+      range.sample500Ms > 0 &&
+      range.sample500Ms <= budgetMs
+    )
+      next = 500;
     return { status: 'sample', next, impossible, budgetMs } as const;
   }
   return {

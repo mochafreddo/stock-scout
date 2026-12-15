@@ -244,6 +244,12 @@ function refreshedSignal(
     check.strategyVersion !== plan.strategy.version
   )
     return signal?.hold ?? 'execution_unconfirmed';
+  if (
+    signal.signal === 'entry' &&
+    (!validTime(plan.scanCompletedAt) ||
+      laterThan(plan.scanCompletedAt, current.session.startTime, -3600))
+  )
+    return 'scan_unconfirmed';
   return {
     symbol,
     execution,
@@ -293,6 +299,20 @@ export async function executeTradingSession(
     plan.day.candlePages?.every(
       ({ batch }) => validTime(batch.retrievedAt) && !laterThan(batch.retrievedAt, scanCompletedAt),
     ) === true &&
+    !(plan.day.etfEvidence ?? []).some(
+      (row) =>
+        validTime(row.observedAt) &&
+        laterThan(row.observedAt, scanCompletedAt) &&
+        !laterThan(row.observedAt, plan.asOf) &&
+        initial.listings.some(
+          (item) =>
+            (item.eligibility.eligible ||
+              (strategy.relativeMomentum && item.eligibility.reason === 'INELIGIBLE_ETF')) &&
+            item.symbol === row.symbol &&
+            item.market === row.market &&
+            item.isinCode === row.isinCode,
+        ),
+    ) &&
     initial.listings.every((listing) =>
       listing.bars.every(
         (bar) => validTime(bar.availableAt) && !laterThan(bar.availableAt, scanCompletedAt),

@@ -76,7 +76,7 @@ test('late and warning count toward the rolling five, a rerun does not erase an 
 
 test('projected lower and upper durations include retries and remaining pages; sample never qualifies', () => {
   const next = (minMs, maxMs, stage = 100) =>
-    assess([run(11, '09:00:00', { stage, projection: { minMs, maxMs } })]);
+    assess([run(11, '09:00:00', { stage, projection: { minMs, maxMs, sample500Ms: 1500000 } })]);
   assert.equal(next(40000000, 43200000).next, 'full');
   assert.equal(next(40000000, 43200001).next, 500);
   assert.equal(next(40000000, 43200001, 500).next, 'hold');
@@ -93,4 +93,22 @@ test('a short session changes the budget and an incomplete late run still record
   const r = assess([run(11, '13:01:00', { missing: ['page'] }), run(14)]);
   assert.equal(r.reviewReduction, true);
   assert.equal(assess([run(11, '13:00:00.0001')]).status, 'late');
+});
+
+test('the optional 500 listing step requires its own cost bound', () => {
+  for (const [sample500Ms, next] of [
+    [undefined, 'hold'],
+    [43200001, 'hold'],
+    [43200000, 500],
+  ]) {
+    assert.equal(
+      assess([
+        run(11, '09:00:00', {
+          stage: 100,
+          projection: { minMs: 40000000, maxMs: 45000000, sample500Ms },
+        }),
+      ]).next,
+      next,
+    );
+  }
 });

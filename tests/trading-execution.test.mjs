@@ -570,3 +570,97 @@ test('a late candle page cannot be concealed by an earlier scan timestamp', asyn
     ['SELL'],
   );
 });
+
+test('missing completion and a late market list each prevent buys', async () => {
+  for (const change of [
+    ({ plan }) => {
+      plan.scanCompletedAt = null;
+    },
+    ({ plan }) => {
+      plan.day.listing.markets[0].retrievedAt = '2025-09-30T12:31:00Z';
+    },
+  ]) {
+    const verifiedDays = [];
+    const { requests } = await run((fixture) => {
+      change(fixture);
+      const claim = fixture.owner.claimSession;
+      fixture.owner.claimSession = (key, verified) => {
+        verifiedDays.push(verified);
+        return claim(key, verified);
+      };
+    });
+    assert.deepEqual(verifiedDays, [false]);
+    assert.deepEqual(
+      requests.map((r) => r.body.side),
+      ['SELL'],
+    );
+  }
+});
+
+test('ETF eligibility must be known before scan completion', async () => {
+  for (const [observedAt, sides] of [
+    ['2025-09-30T12:30:00Z', ['SELL', 'BUY']],
+    ['2025-09-30T12:31:00Z', ['SELL']],
+  ]) {
+    const { requests } = await run(({ plan }) => {
+      plan.day.listing.markets[0].data[0].securityType = 'ETF';
+      plan.day.etfEvidence = [
+        {
+          symbol: 'A',
+          market: 'NYSE',
+          isinCode: null,
+          leveraged: false,
+          inverse: false,
+          source: 'synthetic',
+          category: 'ordinary_equity',
+          validFrom: plan.day.date,
+          validThrough: plan.day.date,
+          observedAt,
+        },
+      ];
+    });
+    assert.deepEqual(
+      requests.map((r) => r.body.side),
+      sides,
+    );
+  }
+});
+
+test('a corrected earlier opening moves the buy scan deadline before dispatch', async () => {
+  const { requests } = await run(
+    changeCheck((current, id) => {
+      if (id === 'NYSE:A')
+        current.session.data[0].today.regularMarket.startTime = '2025-09-30T13:29:00Z';
+    }),
+  );
+  assert.deepEqual(
+    requests.map((r) => r.body.side),
+    ['SELL'],
+  );
+});
+
+test('late ETF exclusion cannot promote another listing in the relative ranking', async () => {
+  const { requests } = await run(({ plan, owner }) => {
+    const strategy = freezeTradingStrategies(plan.strategy)[3];
+    plan.strategy = strategy;
+    plan.scope.strategyVersion = strategy.version;
+    const refresh = owner.refresh;
+    owner.refresh = () => ({ ...refresh(), strategyVersion: strategy.version });
+    const peer = plan.day.listing.markets[0].data[1];
+    peer.securityType = 'ETF';
+    plan.day.etfEvidence = [
+      {
+        symbol: 'E',
+        market: 'NYSE',
+        isinCode: peer.isinCode,
+        leveraged: true,
+        inverse: false,
+        source: 'synthetic',
+        validFrom: plan.day.date,
+        validThrough: plan.day.date,
+        observedAt: '2025-09-30T12:31:00Z',
+      },
+    ];
+  });
+  assert.deepEqual(requests, []);
+});
