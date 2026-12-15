@@ -2,8 +2,21 @@ import assert from 'node:assert/strict';
 import { request } from 'node:http';
 import { test } from 'node:test';
 import { connect } from 'node:tls';
+import {
+  decisionDigest,
+  readTradingForward,
+  runTradingForwardDay,
+} from '../scripts/trading-forward.ts';
 import { controlForm, setupControl } from './trading-control-fixture.mjs';
-import { phoneAddress, phoneBridge, phoneDrill } from './trading-phone.mjs';
+import { phoneAddress, phoneBridge, phoneDrill, reportDrill } from './trading-phone.mjs';
+import {
+  dates,
+  day,
+  openReport,
+  reportPhone,
+  start,
+  strategies,
+} from './trading-report-fixture.mjs';
 
 test('phone drill blocks orders and keeps the reservation across stale and approved resume', async (t) => {
   const fixture = await setupControl(t);
@@ -74,6 +87,7 @@ test('phone bridge restricts peer, Host and Origin before forwarding authenticat
       body: form,
       redirect: 'manual',
     });
+  assert.equal((await get('/reports')).status, 404);
   assert.equal((await post('/control')).status, 303);
   assert.deepEqual((await (await get('/status')).json()).control.reasons, ['emergency_stop']);
   assert.equal((await post('/logout')).status, 303);
@@ -135,4 +149,79 @@ test('phone bridge fails on the requested port instead of exposing a fallback po
     phoneBridge(t, app.server, '127.0.0.1', '127.0.0.1', () => {}, app.server.address().port),
     { code: 'EADDRINUSE' },
   );
+});
+
+async function loginReports(origin, passphrase) {
+  const login = await fetch(`${origin}/session`, {
+    method: 'POST',
+    headers: { origin },
+    body: new URLSearchParams({ password: passphrase }),
+    redirect: 'manual',
+  });
+  assert.equal(login.status, 303);
+  const cookie = login.headers.get('set-cookie').split(';')[0];
+  return (path, method = 'GET') => fetch(origin + path, { method, headers: { origin, cookie } });
+}
+
+test('phone reports show only authenticated daily, monthly and quarterly evidence until session expiry', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2025-10-01T15:00:00Z') });
+  const { server, primary, other, passphrase } = await reportPhone(t);
+  const before = readTradingForward(primary.directory);
+  const origin = await phoneBridge(t, server, '127.0.0.1', '127.0.0.1', () => {}, 0, 'reports');
+  const get = await loginReports(origin, passphrase);
+  const detail = '/reports/2025-09-26';
+  const list = await (await get('/reports')).text();
+  assert.ok(list.includes(primary.scope.strategyVersion) && list.includes('모의 계좌 A'));
+  assert.ok(list.includes(detail) && list.includes('2025-09') && list.includes('0.00%'));
+  assert.match(list, /2025-Q3[\s\S]*원화 수익률 차 5\.00%p/);
+  assert.match(await (await get(detail)).text(), /1,000,000원/);
+  const data = await (await get('/reports.json')).json();
+  assert.equal(data.days[0].status, 'no_signal');
+  assert.equal(data.months[0].performance.returnBps, 0);
+  assert.equal(data.quarters[0].alternatives[0].returnDifferenceBps, 500);
+  assert.equal((await get(`${detail}?extra`)).status, 404);
+  assert.equal((await get('/control', 'POST')).status, 404);
+  t.mock.timers.tick(900000);
+  for (const path of ['/reports', detail]) {
+    const html = await (await get(path)).text();
+    assert.match(html, /운용 현황 로그인/);
+    assert.doesNotMatch(html, /1,000,000원|2025-Q3/);
+  }
+  assert.equal((await get('/reports.json')).status, 401);
+
+  const reopen = await loginReports(origin, passphrase);
+  assert.equal((await reopen(detail)).status, 200);
+  const drill = reportDrill({ primary, other });
+  await drill.next();
+  await drill.next();
+  const saved = readTradingForward(primary.directory);
+  assert.deepEqual(saved.journal, before.journal);
+  assert.equal(saved.days[0].decisionsDigest, decisionDigest(before.days[0].decisions));
+  assert.equal((await reopen(detail)).status, 404);
+  assert.doesNotMatch(await (await reopen('/reports')).text(), /2025-09-26/);
+  assert.deepEqual((await (await reopen('/reports.json')).json()).days, []);
+});
+
+test('a new session removes old report details while preserving the loss stop and review evidence', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2025-09-26T14:00:00Z') });
+  const { directory, plan, scope } = start(t, strategies[2], { reportRetentionDays: 1 });
+  const loss = day(dates[0]);
+  loss.valuation.krwPerUsdHundredths = '70000';
+  runTradingForwardDay(directory, plan, loss);
+  const before = readTradingForward(directory);
+  const app = await openReport(t, directory, scope);
+  const origin = await phoneBridge(t, app.server, '127.0.0.1', '127.0.0.1', () => {}, 0, 'reports');
+  const get = await loginReports(origin, app.passphrase);
+  const path = '/reports/2025-09-26';
+  assert.match(await (await get(path)).text(), /700,000원/);
+  const rebound = runTradingForwardDay(directory, plan, day(dates[1]));
+  assert.equal(rebound.risk.stage, 30);
+  const saved = readTradingForward(directory);
+  assert.deepEqual(saved.journal.entries[0], before.journal.entries[0]);
+  assert.equal(saved.days[0].risk.measuredStage, 30);
+  assert.match(saved.days[0].digest, /^[0-9a-f]{64}$/);
+  assert.equal(saved.days[0].decisionsDigest, decisionDigest(before.days[0].decisions));
+  assert.equal((await get(path)).status, 404);
+  assert.doesNotMatch(await (await get('/reports')).text(), /2025-09-26/);
+  assert.deepEqual((await (await get('/reports.json')).json()).days, []);
 });

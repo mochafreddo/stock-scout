@@ -1,15 +1,11 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
-import {
-  expireTradingForwardReports,
-  readTradingForward,
-  runTradingForwardDay,
-} from '../scripts/trading-forward.ts';
+import { expireTradingForwardReports, readTradingForward } from '../scripts/trading-forward.ts';
 import { monitorTradingControl } from '../scripts/trading-order-owner.ts';
 import { openConsole } from './trading-console-fixture.mjs';
 import { prepareCancellableBuy, setupControl } from './trading-control-fixture.mjs';
-import { dates, day, openReport, start, strategies } from './trading-report-fixture.mjs';
+import { dates, reportPhone } from './trading-report-fixture.mjs';
 
 const { chromium } = createRequire(import.meta.url)('playwright-core');
 
@@ -152,18 +148,9 @@ for (const width of [320, 390]) {
   });
 
   test(`mobile reports at ${width}px show authenticated performance and daily evidence`, async (t) => {
-    const primary = start(t, strategies[2], { reportRetentionDays: 3000 });
-    const other = start(t, strategies[0]);
-    for (const date of dates) {
-      runTradingForwardDay(primary.directory, primary.plan, day(date));
-      const alternative = day(date);
-      alternative.valuation.krwPerUsdHundredths = '105000';
-      runTradingForwardDay(other.directory, other.plan, alternative);
-    }
+    const app = await reportPhone(t);
+    const { primary } = app;
     const before = readTradingForward(primary.directory);
-    const app = await openReport(t, primary.directory, primary.scope, [
-      { directory: other.directory, strategyVersion: other.scope.strategyVersion },
-    ]);
     const { page, tap, checkScreen } = await login(t, app, width);
     await tap('link', '전진 모의 운용 보고서');
     await checkScreen('운용 보고서', 200);

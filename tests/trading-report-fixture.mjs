@@ -3,7 +3,7 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startTradingConsole } from '../scripts/trading-console.ts';
-import { createTradingForward } from '../scripts/trading-forward.ts';
+import { createTradingForward, runTradingForwardDay } from '../scripts/trading-forward.ts';
 import { freezeTradingStrategies } from '../scripts/trading-strategy.ts';
 
 export const dates = ['2025-09-26', '2025-09-29', '2025-09-30', '2025-10-01'];
@@ -60,8 +60,13 @@ export function day(date, overrides = {}) {
   };
 }
 
-export async function openReport(t, directory, scope, alternatives = []) {
-  const passphrase = randomBytes(24).toString('hex');
+export async function openReport(
+  t,
+  directory,
+  scope,
+  alternatives = [],
+  passphrase = randomBytes(24).toString('hex'),
+) {
   const state = {
     ...scope,
     accountLabel: '모의 계좌 A',
@@ -78,5 +83,24 @@ export async function openReport(t, directory, scope, alternatives = []) {
   });
   t.after(() => server[Symbol.asyncDispose]());
   const origin = `http://127.0.0.1:${server.address().port}`;
-  return { passphrase, state, origin };
+  return { passphrase, state, origin, server };
+}
+
+export async function reportPhone(t, passphrase) {
+  const primary = start(t, strategies[2], { reportRetentionDays: 3000 });
+  const other = start(t, strategies[0], { reportRetentionDays: 3000 });
+  for (const date of dates) {
+    runTradingForwardDay(primary.directory, primary.plan, day(date));
+    const alternative = day(date);
+    alternative.valuation.krwPerUsdHundredths = '105000';
+    runTradingForwardDay(other.directory, other.plan, alternative);
+  }
+  const app = await openReport(
+    t,
+    primary.directory,
+    primary.scope,
+    [{ directory: other.directory, strategyVersion: other.scope.strategyVersion }],
+    passphrase,
+  );
+  return { ...app, primary, other };
 }

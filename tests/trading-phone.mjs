@@ -7,8 +7,10 @@ import { isIPv4 } from 'node:net';
 import { createInterface } from 'node:readline/promises';
 import { startTradingConsole } from '../scripts/trading-console.ts';
 import { controlStatus } from '../scripts/trading-control.ts';
+import { expireTradingForwardReports, readTradingForward } from '../scripts/trading-forward.ts';
 import { monitorTradingControl, readTradingOwner } from '../scripts/trading-order-owner.ts';
 import { prepareCancellableBuy, setupControl } from './trading-control-fixture.mjs';
+import { reportPhone } from './trading-report-fixture.mjs';
 
 export async function* phoneDrill({ run, source, requests }) {
   const state = () => controlStatus(source.scope, readTradingOwner(source.directory, source.scope));
@@ -51,9 +53,33 @@ export async function* phoneDrill({ run, source, requests }) {
   yield '새로고침 후 취소 확정, 누적 체결 0주, 예약 0센트, 제한 해제와 중지·해제 승인 이력을 확인하세요. 로그아웃 후 Enter로 종료하세요.';
 }
 
+export function* reportDrill({ primary, other }) {
+  yield '전진 모의 운용 보고서에서 9월 0.00%, 3분기 대안 차이 5.00%p, 9월 26일 정상 무신호와 1,000,000원을 확인하세요. 로그인 15분 뒤 상세를 새로고침해 로그인 화면을 확인하세요. 다시 로그인해 같은 상세를 열고 Enter를 누르세요.';
+  for (const { directory, plan } of [primary, other]) {
+    const before = readTradingForward(directory);
+    assert.equal(
+      expireTradingForwardReports(directory, plan, '2035-01-01T00:00:00Z'),
+      plan.dates.length,
+    );
+    const after = readTradingForward(directory);
+    assert.deepEqual(after.journal, before.journal);
+    assert.deepEqual(after.observedDates, before.observedDates);
+    assert.deepEqual(after.completedTrades, before.completedTrades);
+  }
+  yield '합성 원본을 만료했습니다. 상세를 새로고침해 열람 불가를 확인하고 목록에서도 사라졌는지 확인하세요. 로그아웃 후 Enter로 종료하세요.';
+}
+
 const phonePort = 15350;
 
-export async function phoneBridge(t, local, address, peer, report, listenPort = phonePort) {
+export async function phoneBridge(
+  t,
+  local,
+  address,
+  peer,
+  report,
+  listenPort = phonePort,
+  mode = 'control',
+) {
   const port = local.address().port;
   const bridge = createServer((req, res) => {
     const host = `${address}:${req.socket.localPort}`;
@@ -73,11 +99,13 @@ export async function phoneBridge(t, local, address, peer, report, listenPort = 
       res.writeHead(403).end();
       return;
     }
-    if (
-      !['GET /', 'GET /status', 'POST /session', 'POST /control', 'POST /logout'].includes(
-        `${req.method} ${req.url}`,
-      )
-    ) {
+    const route = `${req.method} ${req.url}`;
+    const shared = ['GET /', 'GET /status', 'POST /session', 'POST /logout'];
+    const allowed =
+      mode === 'reports'
+        ? /^GET \/reports(?:\.json|\/\d{4}-\d{2}-\d{2})?$/.test(route)
+        : route === 'POST /control';
+    if (!shared.includes(route) && !allowed) {
       res.writeHead(404).end();
       return;
     }
@@ -145,26 +173,41 @@ async function main() {
   const passphrase = readFileSync(3, 'utf8').replace(/\r?\n$/, '');
   await using resources = new AsyncDisposableStack();
   const t = { after: (fn) => resources.defer(fn) };
-  const fixture = await setupControl(t);
-  const drill = phoneDrill(fixture);
+  const mode = process.argv[3] ?? 'control';
+  let local;
+  let drill;
+  if (mode === 'reports') {
+    const app = await reportPhone(t, passphrase);
+    local = app.server;
+    drill = reportDrill(app);
+  } else if (mode === 'control') {
+    const fixture = await setupControl(t);
+    drill = phoneDrill(fixture);
+    local = resources.use(
+      await startTradingConsole({
+        passphrase,
+        approvedAccountId: fixture.status.accountId,
+        readStatus: () => fixture.status,
+        control: fixture.source,
+      }),
+    );
+  } else throw new Error('Unknown phone drill');
   const first = await drill.next();
-  const local = resources.use(
-    await startTradingConsole({
-      passphrase,
-      approvedAccountId: fixture.status.accountId,
-      readStatus: () => fixture.status,
-      control: fixture.source,
-    }),
-  );
   const terminal = createInterface({ input: process.stdin, output: process.stdout });
   t.after(() => terminal.close());
   const abort = new AbortController();
   terminal.once('SIGINT', () => abort.abort());
   terminal.once('close', () => abort.abort());
-  const timer = setTimeout(() => abort.abort(), 15 * 60 * 1000);
+  const timer = setTimeout(() => abort.abort(), (mode === 'reports' ? 20 : 15) * 60 * 1000);
   t.after(() => clearTimeout(timer));
-  const url = await phoneBridge(t, local, address, peer, (message) =>
-    console.log(`\n[접속] ${message}`),
+  const url = await phoneBridge(
+    t,
+    local,
+    address,
+    peer,
+    (message) => console.log(`\n[접속] ${message}`),
+    phonePort,
+    mode,
   );
   console.log('아이폰 Safari에서 열고 로그인하세요.', url);
   console.log('[접속] 연결 대기 중');
