@@ -6,7 +6,7 @@ import { laterThan, positiveDecimal, record, validTime } from './toss-values.ts'
 import { assessTradingDataUse } from './trading-data-access.ts';
 import { inspectTradingBars } from './trading-gaps.ts';
 import { runTradingPilotDay, selectTradingPilot } from './trading-pilot.ts';
-import { insideOrderWindow } from './trading-replay.ts';
+import { insideOrderWindow, orderWindowSeconds } from './trading-replay.ts';
 import { isStockType } from './trading-universe.ts';
 
 type Response = Parameters<typeof selectTradingPilot>[0][number] & {
@@ -17,24 +17,35 @@ type Input = {
   evidence: Parameters<typeof assessTradingDataUse>[0];
   read: (args: string[], timeoutMs: number) => { result: Response; requests: number };
   now: () => number;
+  wait?: (ms: number) => void;
 };
 type Bar = { date: string; closePrice: string; volume: string };
 
-export function measureTradingPilot({ evidence, read, now }: Input) {
+export function measureTradingPilot({ evidence, read, now, wait }: Input) {
   if (assessTradingDataUse(evidence).status !== 'eligible')
     throw new RangeError('Missing data permission');
   const start = now();
   let status = 'query_failed';
   let stage = 'calendar';
+  let deadline = start + 1200000;
   function remaining() {
-    const elapsed = now() - start;
-    if (elapsed < 0 || elapsed >= 1200000) {
-      status = 'timeout';
+    const current = now();
+    if (current < start || current >= deadline) {
+      status = current >= deadline && deadline < start + 1200000 ? 'outside_window' : 'timeout';
       throw new Error('Time limit');
     }
-    return 1200000 - elapsed;
+    return deadline - current;
   }
   let requests = 0;
+  function outsideWindow() {
+    return {
+      status: 'outside_window',
+      stage: 'window',
+      requests,
+      elapsedMs: now() - start,
+      scenarios: [],
+    };
+  }
   function query(...args: string[]) {
     const ms = remaining();
     if (requests + 10 > 700) {
@@ -61,6 +72,7 @@ export function measureTradingPilot({ evidence, read, now }: Input) {
     const days: string[] = [];
     let current = date;
     let session: { startTime: string; endTime: string } | null = null;
+    let target = 0;
     while (days.length < 120) {
       const { source, data, status } = query('sessions', current);
       const prior = data[0]?.previousBusinessDay;
@@ -78,8 +90,17 @@ export function measureTradingPilot({ evidence, read, now }: Input) {
           const regular = parseSessionInterval(today.regularMarket, date, 'regularMarket');
           if (typeof regular === 'string') throw new Error('Invalid regular session');
           session = regular;
+          const open = Date.parse(regular.startTime);
+          target = open + orderWindowSeconds.start * 1000;
+          if (wait)
+            deadline = Math.min(
+              deadline,
+              open + orderWindowSeconds.end * 1000,
+              Date.parse(regular.endTime),
+            );
           if (Date.parse(regular.endTime) <= start) days.push(date);
         }
+        if (wait && (!session || Math.max(target, now()) >= deadline)) return outsideWindow();
       }
       const interval = parseSessionInterval(prior.regularMarket, prior.date, 'regularMarket');
       if (typeof interval === 'string' || Date.parse(interval.endTime) >= start)
@@ -176,6 +197,12 @@ export function measureTradingPilot({ evidence, read, now }: Input) {
         retry,
       };
     });
+    if (wait && session) {
+      stage = 'window';
+      const delay = target - now();
+      if (delay > 0) wait(delay);
+      if (!insideOrderWindow(new Date(now()).toISOString(), session)) return outsideWindow();
+    }
     stage = 'prices';
     const prices = query('prices', rows.map((r) => r.symbol).join(','), 'staleAfterSeconds=30');
     const asOf = new Date(now()).toISOString();
@@ -279,6 +306,9 @@ export function measureTradingPilotWithCli(
   return measureTradingPilot({
     evidence,
     now: Date.now,
+    wait(ms) {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+    },
     read(args, timeoutMs) {
       const start = performance.now();
       if (safeToQuery() !== true) throw new Error('Pilot unavailable');

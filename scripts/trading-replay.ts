@@ -366,11 +366,13 @@ function marketObservation<T extends MarketObservation>(
   return latest;
 }
 
+export const orderWindowSeconds = Object.freeze({ start: 15 * 60, end: 20 * 60 });
+
 export function insideOrderWindow(asOf: string, session: Pick<Session, 'startTime' | 'endTime'>) {
   return (
     validTime(asOf) &&
-    !laterThan(session.startTime, asOf, -900) &&
-    laterThan(session.startTime, asOf, -1200) &&
+    !laterThan(session.startTime, asOf, -orderWindowSeconds.start) &&
+    laterThan(session.startTime, asOf, -orderWindowSeconds.end) &&
     laterThan(session.endTime, asOf)
   );
 }

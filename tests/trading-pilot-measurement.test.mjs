@@ -303,3 +303,84 @@ test('confirmed delistings and suspensions keep their sample seats but cannot re
   assert.equal(result.status, 'simulated');
   assert.ok(result.scenarios.every((s) => s.signals === 0 && s.allocations === 0));
 });
+
+test('regular trial finishes history before waiting and reads prices once at open plus 15', () => {
+  const input = fixture('2027-03-04T14:30:00Z');
+  let now = input.now();
+  const prices = [];
+  const result = measureTradingPilot({
+    ...input,
+    now: () => now,
+    wait(ms) {
+      assert.equal(input.calls.filter((args) => args.includes('count=120')).length, 100);
+      now += ms;
+    },
+    read(args, timeout) {
+      if (args[0] !== 'prices') return input.read(args);
+      prices.push([new Date(now).toISOString(), timeout]);
+      return fixture('2027-03-04T14:45:00Z').read(args);
+    },
+  });
+  assert.deepEqual(prices, [['2027-03-04T14:45:00.000Z', 300000]]);
+  assert.equal(result.status, 'simulated');
+  assert.equal(result.scenarios.length, 8);
+  assert.ok(result.scenarios.some((s) => s.fills > 0));
+});
+
+test('regular trial skips prices on holidays, unreachable windows or a late wakeup', () => {
+  for (const [start, reason] of [
+    ['14:30', 'holiday'],
+    ['14:25', 'budget'],
+    ['14:50', 'closed'],
+    ['14:33', 'late'],
+    ['14:33', 'early'],
+  ]) {
+    const input = fixture(`2027-03-04T${start}:00Z`);
+    let now = input.now();
+    let waits = 0;
+    const result = measureTradingPilot({
+      ...input,
+      now: () => now,
+      wait(ms) {
+        waits++;
+        now += ms + (reason === 'early' ? -1 : 300000);
+      },
+      read(args) {
+        const response = input.read(args);
+        if (args[0] === 'sessions' && reason === 'holiday')
+          response.result.data[0].today.regularMarket = null;
+        return response;
+      },
+    });
+    assert.equal(waits, ['late', 'early'].includes(reason) ? 1 : 0, reason);
+    assert.equal(
+      input.calls.some(([command]) => command === 'prices'),
+      false,
+      reason,
+    );
+    assert.equal(result.status, 'outside_window', reason);
+    assert.deepEqual(result.scenarios, []);
+    if (!waits) assert.equal(input.calls.length, 1);
+  }
+});
+
+test('price lookup is bounded by the window and a late reply never produces a fill', () => {
+  const input = fixture('2027-03-04T14:49:59Z');
+  let now = input.now();
+  let priceBudget;
+  const result = measureTradingPilot({
+    ...input,
+    now: () => now,
+    wait: assert.fail,
+    read(args, ms) {
+      if (args[0] === 'prices') {
+        priceBudget = ms;
+        now += 1000;
+      }
+      return input.read(args);
+    },
+  });
+  assert.equal(priceBudget, 1000);
+  assert.equal(result.status, 'outside_window');
+  assert.deepEqual(result.scenarios, []);
+});
