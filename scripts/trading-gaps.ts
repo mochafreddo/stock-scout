@@ -14,7 +14,11 @@ type GapRow = {
   retry?: Observation;
   first: Observation;
 };
-function inspect(dates: readonly string[], observation: Observation, firstTradingDay?: string) {
+function inspect(
+  dates: readonly string[],
+  observation: Observation,
+  firstTradingDay?: string,
+): { reason: string; missing: readonly string[]; earliest?: string; short?: boolean } {
   if ('error' in observation) return { reason: observation.error, missing: [] };
   const present = new Set(observation.bars.map((bar) => bar.date));
   if (
@@ -29,9 +33,9 @@ function inspect(dates: readonly string[], observation: Observation, firstTradin
     return { reason: 'invalid', missing: [] };
   if (firstTradingDay && observation.bars.some((bar) => bar.date < firstTradingDay))
     return { reason: 'conflict', missing: [] };
-  const short = firstTradingDay && hasShortListingHistory(firstTradingDay, dates);
+  const short = !!firstTradingDay && hasShortListingHistory(firstTradingDay, dates);
   if (short) dates = dates.slice(0, dates.indexOf(firstTradingDay) + 1);
-  if (!present.size) return { reason: 'empty', missing: dates };
+  if (!present.size) return { reason: 'empty', missing: dates, short };
   const missing = dates.filter((date) => !present.has(date));
   const newest = dates.findIndex((date) => present.has(date));
   const oldest = dates.findLastIndex((date) => present.has(date));
@@ -44,6 +48,7 @@ function inspect(dates: readonly string[], observation: Observation, firstTradin
       positions.length > 1 ? 'mixed' : (positions[0] ?? (short ? 'shortHistory' : 'complete')),
     missing,
     earliest: dates[oldest],
+    short,
   };
 }
 function compareRetry(before: readonly string[], after: ReturnType<typeof inspect>) {
@@ -92,9 +97,8 @@ export function diagnoseTradingGaps(dates: readonly string[], rows: readonly Gap
     };
     const group = markets[row.market];
     group.total++;
-    const { reason, missing, earliest } = inspect(dates, row.first, row.firstTradingDay);
-    if (missing.length && row.firstTradingDay && hasShortListingHistory(row.firstTradingDay, dates))
-      group.shortWithGaps++;
+    const { reason, missing, earliest, short } = inspect(dates, row.first, row.firstTradingDay);
+    if (missing.length && short) group.shortWithGaps++;
     if (reason === 'start' && earliest && validDate(row.listDateKst)) {
       const days = (Date.parse(row.listDateKst) - Date.parse(earliest)) / 86400000;
       if (days === 0 || days === 1) group.startNearListDate++;

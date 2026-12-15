@@ -140,3 +140,15 @@ test('short histories count as surveyed, gaps trigger review once per listing an
   assert.equal(assess(rows.slice(0, 4)).status, 'incomplete');
   assert.equal(assess(rows).gapReviews.find((r) => r.listingId === id).review, true);
 });
+
+test('a gap seen only on a rerun counts once without replacing the first scan verdict', () => {
+  const listingId = 'AMEX:X';
+  const rows = [11, 14, 15, 16, 17].map((day, i) =>
+    run(day, '09:00:00', { histories: [{ listingId, status: i < 2 ? 'short_gap' : 'complete' }] }),
+  );
+  rows[1].completedAt = '2026-12-13T18:00:00Z';
+  const retry = run(17, '09:30:00', { histories: [{ listingId, status: 'gap' }] });
+  const result = assess([...rows, retry, retry]);
+  assert.equal(result.qualified, true);
+  assert.deepEqual(result.gapReviews, [{ listingId, days: 3, review: true }]);
+});

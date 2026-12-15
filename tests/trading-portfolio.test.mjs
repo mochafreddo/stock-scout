@@ -296,7 +296,7 @@ test('a repeated signal yields one decision for the listing at its highest score
 });
 
 test('unknown contenders can consume cash or the last slot but never receive funds', () => {
-  const signals = [{ ...signal('A'), uncertainPeers: 1 }];
+  const signals = [{ ...signal('A'), uncertainListingIds: ['X'] }];
   const allocate = (changes) => allocatePortfolio({ ...account, ...changes }, signals, 5n);
   assert.equal(allocate({}).allocations[0].amountUsdCents, 16000n);
   for (const changes of [
@@ -345,7 +345,10 @@ test('a reserved peer competes only for its remaining cent and fee, without anot
       [{ ...signal('A'), uncertainListingIds: ['X', 'X'] }],
       5n,
     );
-  assert.equal(allocate(16009n).excluded[0].reason, 'allocation_unconfirmed');
+  assert.deepEqual(allocate(16009n).allocations, []);
+  assert.deepEqual(allocate(16009n).excluded, [
+    { listingId: 'A', reason: 'allocation_unconfirmed' },
+  ]);
   assert.equal(allocate(16010n).allocations[0].amountUsdCents, 16000n);
   reservation.value++;
   assert.equal(allocate(16008n).allocations[0].amountUsdCents, 16000n);

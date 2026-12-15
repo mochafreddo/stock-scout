@@ -31,7 +31,6 @@ export type PortfolioAccount = {
 export type BuySignal = {
   listingId: string;
   score: number;
-  uncertainPeers?: number;
   uncertainListingIds?: readonly string[];
 };
 
@@ -99,17 +98,13 @@ export function allocatePortfolio(
   )
     throw new RangeError('Invalid portfolio cash, exchange rate or fee');
   const listingIds = rankedListings(signals);
-  let peers = 0;
   const competitors = new Set<string>();
   const seenGroups = new Set<readonly string[]>();
-  for (const { uncertainPeers = 0, uncertainListingIds } of signals) {
+  for (const { uncertainListingIds } of signals) {
     if (uncertainListingIds && !seenGroups.has(uncertainListingIds)) {
       seenGroups.add(uncertainListingIds);
       for (const id of uncertainListingIds) competitors.add(id);
     }
-    if (!Number.isSafeInteger(uncertainPeers) || uncertainPeers < 0)
-      throw new RangeError('Invalid peer count');
-    peers = Math.max(peers, uncertainPeers);
   }
   const allocations: { listingId: string; amountUsdCents: bigint; feeUsdCents: bigint }[] = [];
   const excluded: { listingId: string; reason: string }[] = [];
@@ -164,7 +159,7 @@ export function allocatePortfolio(
   const maxTarget = targetFor(0n);
   const newCost = maxTarget + fee(maxTarget);
   let newPeers = 0;
-  let topUpCost = BigInt(peers) * newCost;
+  let topUpCost = 0n;
   for (const id of competitors) {
     if (!id.trim() || listingIds.has(id)) return block('allocation_unconfirmed');
     const target = targetFor(exposure.get(id) ?? 0n);
@@ -201,7 +196,7 @@ export function allocatePortfolio(
     const cost = amountUsdCents + feeUsdCents;
     const slots = Math.max(0, 5 - exposure.size);
     const peerCost = topUpCost + BigInt(Math.min(slots, newPeers)) * newCost;
-    if ((!current && newPeers + peers >= slots) || cost + peerCost > budget) {
+    if ((!current && newPeers >= slots) || cost + peerCost > budget) {
       if (current) topUpCost += cost;
       else newPeers++;
       excluded.push({ listingId, reason: 'allocation_unconfirmed' });

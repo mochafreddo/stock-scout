@@ -126,9 +126,9 @@ export function assessTradingScan(
 ) {
   const window: TradingScan[] = [];
   function assess(day: string) {
-    const row = rows.find((r) => r.date === day && r.configuration === configuration);
-    const result = assessDay(calendar, row, day);
-    if (row && result.status !== 'calendar_unconfirmed') window.push(row);
+    const runs = rows.filter((r) => r.date === day && r.configuration === configuration);
+    const result = assessDay(calendar, runs[0], day);
+    if (result.status !== 'calendar_unconfirmed') window.push(...runs);
     return result;
   }
   const today = assess(date);
