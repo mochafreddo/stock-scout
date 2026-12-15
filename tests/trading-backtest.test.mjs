@@ -462,3 +462,17 @@ test('common-share versions retain verified ETF comparison prices outside the tr
   assert.ok(result.paths.base.orders.every((order) => order.listingId === stock));
   assert.deepEqual(result.paths.base.benchmark, original.paths.base.benchmark);
 });
+
+test('a verified US_ETC benchmark remains available to the three-market strategy', () => {
+  const input = example();
+  for (const { frame } of input.days)
+    frame.listings.find((row) => row.symbol === 'INDEX').market = 'US_ETC';
+  Object.assign(input.benchmark, { market: 'US_ETC', listingId: 'US_ETC:INDEX' });
+  input.strategy = freezeTradingStrategies({ ...plan, universe: 'us_common_120' })[2];
+  const original = runTradingBacktest(input);
+  input.strategy = freezeTradingStrategies({ ...plan, universe: 'us_three_market_common_120' })[2];
+  const result = runTradingBacktest(input);
+  assert.ok(result.paths.base.orders.length > 0);
+  assert.ok(result.paths.base.orders.every((order) => order.listingId === stock));
+  assert.deepEqual(result.paths.base.benchmark, original.paths.base.benchmark);
+});

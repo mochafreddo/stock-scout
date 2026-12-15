@@ -104,12 +104,18 @@ export function executionFixture(
   now = `${defaultDate}T13:45:00Z`,
   date = defaultDate,
   flat = false,
+  markets = {},
 ) {
   const stocks = [
-    { symbol: 'A', market: 'NYSE', isinCode: null, price: '105' },
-    { symbol: 'E', market: 'NYSE', isinCode: 'US1234567890', price: '90' },
+    { symbol: 'A', market: markets.A ?? 'NYSE', isinCode: null, price: '105' },
+    {
+      symbol: 'E',
+      market: markets.E ?? 'NYSE',
+      isinCode: 'US1234567890',
+      price: markets.heldPrice ?? '90',
+    },
   ];
-  const listingId = 'NYSE:E:US1234567890';
+  const listingId = `${stocks[1].market}:E:US1234567890`;
   const strategy = freezeTradingStrategies({
     from: '2025-01-01',
     through: '2025-12-31',

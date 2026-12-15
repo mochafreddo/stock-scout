@@ -6,8 +6,9 @@ import { hasShortListingHistory } from './trading-universe.ts';
 type Bar = { date: string; closePrice: string; volume: string };
 type Sample = {
   dates: string[];
-  universe?: 'us_common_120';
+  universe?: 'us_common_120' | 'us_three_market_common_120';
   rows: {
+    market?: string;
     symbol: string;
     eligible: boolean;
     bars: Bar[];
@@ -24,16 +25,21 @@ type Sample = {
   elapsedMs: number;
 };
 
+const buyMarkets = new Set(['NYSE', 'NASDAQ', 'AMEX']);
 const fixedRequests = 4 + 120;
 const requestsPerSymbol = 2;
 const minimumMs = (requests: number) => (requests - 1) * 1000;
 
 export function measureTradingSample(input: Sample) {
+  const threeMarkets = input.universe === 'us_three_market_common_120';
+  const commonOnly = threeMarkets || input.universe === 'us_common_120';
   if (
-    input.universe === 'us_common_120' &&
+    commonOnly &&
     (input.rows.length < 100 ||
+      (threeMarkets && new Set(input.rows.map((row) => row.market)).size !== buyMarkets.size) ||
       input.rows.some(
         (row) =>
+          (threeMarkets && !buyMarkets.has(row.market ?? '')) ||
           row.isCommonShare !== true ||
           !['STOCK', 'FOREIGN_STOCK'].includes(row.securityType ?? ''),
       ))
@@ -79,7 +85,7 @@ export function measureTradingSample(input: Sample) {
     }
     const { firstTradingDay } = row;
     if (
-      input.universe === 'us_common_120' &&
+      commonOnly &&
       row.eligible &&
       firstTradingDay &&
       hasShortListingHistory(firstTradingDay, input.dates)
@@ -95,7 +101,7 @@ export function measureTradingSample(input: Sample) {
       missing120++;
       const nextRequests = (recheck.length + 1) * requestsPerSymbol;
       if (
-        input.universe === 'us_common_120' &&
+        commonOnly &&
         row.pagesComplete &&
         !row.rechecked &&
         input.requests + nextRequests <= 400 &&

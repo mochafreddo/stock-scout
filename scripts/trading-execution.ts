@@ -303,6 +303,12 @@ export async function executeTradingSession(
   )
     return [{ status: 'held', reason: 'outside_window' }];
   const { scanCompletedAt } = plan;
+  const threeMarkets = strategy.universe === 'us_three_market_common_120';
+  const saleOnly = new Set(
+    initial.listings
+      .filter((row) => threeMarkets && row.market === 'US_ETC')
+      .map((row) => row.symbol),
+  );
   const scanReady =
     validTime(scanCompletedAt) &&
     !laterThan(scanCompletedAt, initial.session.startTime, -3600) &&
@@ -310,9 +316,14 @@ export async function executeTradingSession(
       (m) => validTime(m.retrievedAt) && !laterThan(m.retrievedAt, scanCompletedAt),
     ) === true &&
     plan.day.candlePages?.every(
-      ({ batch }) => validTime(batch.retrievedAt) && !laterThan(batch.retrievedAt, scanCompletedAt),
+      ({ batch }) =>
+        (validTime(batch.retrievedAt) && !laterThan(batch.retrievedAt, scanCompletedAt)) ||
+        (threeMarkets &&
+          batch.data.length > 0 &&
+          batch.data.every((row) => typeof row.symbol === 'string' && saleOnly.has(row.symbol))),
     ) === true &&
-    (strategy.universe === 'us_common_120' ||
+    (threeMarkets ||
+      strategy.universe === 'us_common_120' ||
       !(plan.day.etfEvidence ?? []).some(
         (row) =>
           validTime(row.observedAt) &&
@@ -327,10 +338,12 @@ export async function executeTradingSession(
               item.isinCode === row.isinCode,
           ),
       )) &&
-    initial.listings.every((listing) =>
-      listing.bars.every(
-        (bar) => validTime(bar.availableAt) && !laterThan(bar.availableAt, scanCompletedAt),
-      ),
+    initial.listings.every(
+      (listing) =>
+        saleOnly.has(listing.symbol) ||
+        listing.bars.every(
+          (bar) => validTime(bar.availableAt) && !laterThan(bar.availableAt, scanCompletedAt),
+        ),
     );
   const sessionKey = JSON.stringify([scope.accountId, initial.date]);
   try {

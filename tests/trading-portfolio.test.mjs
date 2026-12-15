@@ -316,3 +316,10 @@ test('unknown contenders can consume cash or the last slot but never receive fun
   }
   assert.equal(allocate({ availableUsdCents: 32016n }).allocations[0].amountUsdCents, 16000n);
 });
+
+test('US_ETC holdings still consume the five listing slots', () => {
+  const holdings = ['A', 'B', 'C', 'D', 'E'].map((id) => usd(`US_ETC:${id}`, 1000n));
+  const result = allocatePortfolio({ ...account, holdings }, [signal('NYSE:F')], 0n);
+  assert.deepEqual(result.excluded, [{ listingId: 'NYSE:F', reason: 'listing_limit' }]);
+  assert.deepEqual(result.allocations, []);
+});

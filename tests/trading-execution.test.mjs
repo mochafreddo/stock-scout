@@ -7,7 +7,7 @@ import { executeTradingSession } from '../scripts/trading-execution.ts';
 import { freezeTradingStrategies } from '../scripts/trading-strategy.ts';
 import { applyLoss, executionFixture } from './trading-execution-fixture.mjs';
 
-async function run(change = () => {}, now, reply) {
+async function run(change = () => {}, now, reply, markets) {
   const requests = [];
   await using server = createServer(async (request, response) => {
     requests.push({
@@ -20,7 +20,7 @@ async function run(change = () => {}, now, reply) {
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  const fixture = executionFixture(server.address().port, now);
+  const fixture = executionFixture(server.address().port, now, undefined, false, markets);
   change(fixture);
   const result = await executeTradingSession(fixture.plan, fixture.owner);
   return { ...fixture, result, requests };
@@ -789,4 +789,93 @@ test('late ETF classification does not delay a common-only buy', async () => {
     requests.map((r) => r.body.symbol),
     ['A'],
   );
+});
+
+function threeMarketSession({ plan, owner }) {
+  const strategy = freezeTradingStrategies({
+    ...plan.strategy,
+    universe: 'us_three_market_common_120',
+  })[2];
+  plan.strategy = strategy;
+  plan.scope.strategyVersion = strategy.version;
+  const refresh = owner.refresh;
+  owner.refresh = () => ({ ...refresh(), strategyVersion: strategy.version });
+}
+
+test('late US_ETC sale history does not block a timely three-market buy', async () => {
+  const { requests } = await run(
+    (fixture) => {
+      threeMarketSession(fixture);
+      for (const page of [...fixture.plan.day.candlePages]) {
+        const row = page.batch.data.pop();
+        const retrievedAt = '2025-09-30T12:31:00Z';
+        row.retrievedAt = retrievedAt;
+        fixture.plan.day.candlePages.push({
+          through: page.through,
+          batch: { ...page.batch, retrievedAt, data: [row] },
+        });
+      }
+    },
+    undefined,
+    undefined,
+    { E: 'US_ETC' },
+  );
+  assert.deepEqual(
+    requests.map((r) => r.body.side),
+    ['SELL', 'BUY'],
+  );
+});
+
+test('US_ETC entry signals send no buy and missing or conflicting lists cannot fund a buy', async () => {
+  const outside = await run(threeMarketSession, undefined, undefined, { A: 'US_ETC' });
+  assert.deepEqual(
+    outside.requests.map((r) => r.body.side),
+    ['SELL'],
+  );
+  for (const duplicate of [false, true]) {
+    const { requests } = await run((fixture) => {
+      threeMarketSession(fixture);
+      const { markets } = fixture.plan.day.listing;
+      if (duplicate) markets[3].data.push({ ...markets[0].data[0] });
+      else markets.pop();
+    });
+    assert.equal(requests.filter((r) => r.body.side === 'BUY').length, 0);
+  }
+});
+
+test('an existing US_ETC holding with an entry signal is neither topped up nor liquidated', async () => {
+  const { requests } = await run(threeMarketSession, undefined, undefined, {
+    E: 'US_ETC',
+    heldPrice: '105',
+  });
+  assert.deepEqual(
+    requests.map((r) => [r.body.side, r.body.symbol]),
+    [['BUY', 'A']],
+  );
+});
+
+test('an unheld US_ETC listing needs no candle pages for a three-market buy', async () => {
+  const { requests } = await run((fixture) => {
+    threeMarketSession(fixture);
+    const { markets } = fixture.plan.day.listing;
+    markets[3].data.push({ ...markets[0].data[0], symbol: 'X' });
+  });
+  assert.deepEqual(
+    requests.map((r) => r.body.side),
+    ['SELL', 'BUY'],
+  );
+});
+
+test('a late batch containing both a buy market and US_ETC still holds buys', async () => {
+  const { requests, result } = await run(
+    (fixture) => {
+      threeMarketSession(fixture);
+      fixture.plan.day.candlePages[0].batch.retrievedAt = '2025-09-30T12:31:00Z';
+    },
+    undefined,
+    undefined,
+    { E: 'US_ETC' },
+  );
+  assert.equal(requests.filter((r) => r.body.side === 'BUY').length, 0);
+  assert.ok(result.some((r) => r.reason === 'scan_unconfirmed'));
 });

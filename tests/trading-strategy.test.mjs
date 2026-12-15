@@ -486,3 +486,27 @@ test('confirmed ETF exclusions do not invalidate a common-share day or excuse ot
   frame.reasons.push('SAMPLE_NOT_INDEPENDENT');
   assert.equal(evaluateTradingStrategy(common, frame).independent, false);
 });
+
+test('three-market version excludes US_ETC entries and gaps before ranking but keeps exits', () => {
+  const version = freezeTradingStrategies({ ...plan(), universe: 'us_three_market_common_120' })[3];
+  const common = freezeTradingStrategies({ ...plan(), universe: 'us_common_120' })[3];
+  assert.notEqual(version.version, common.version);
+  const frame = replay();
+  const original = evaluateTradingStrategy(common, frame);
+  const entry = original.buySignals[0].listingId;
+  const exit = original.sellListingIds[0];
+  const peer = frame.listings.find((row) => row.symbol === entry.split(':')[1]);
+  peer.market = 'US_ETC';
+  frame.listings.find((row) => row.symbol === exit.split(':')[1]).market = 'US_ETC';
+  const result = evaluateTradingStrategy(version, frame);
+  assert.ok(result.sellListingIds.includes(exit.replace('NYSE:', 'US_ETC:')));
+  assert.ok(result.buySignals.every((signal) => !signal.listingId.startsWith('US_ETC:')));
+  peer.bars = [];
+  peer.eligibility = { eligible: false, reason: 'INSUFFICIENT_HISTORY' };
+  frame.coverage = 'exploratory';
+  frame.reasons = ['LISTING_ELIGIBILITY_UNCONFIRMED'];
+  const missing = evaluateTradingStrategy(version, frame);
+  assert.equal(missing.independent, true);
+  assert.deepEqual(missing.buySignals, result.buySignals);
+  assert.ok(missing.buySignals.length > 0);
+});

@@ -42,6 +42,7 @@ test('only complete full scans in the same configuration count once per schedule
     { configuration: 'v2' },
     { stage: 100 },
     { markets: ['NYSE'] },
+    { markets: ['NYSE', 'NASDAQ', 'AMEX'] },
     { missing: ['history'] },
     { completedAt: null },
   ]) {

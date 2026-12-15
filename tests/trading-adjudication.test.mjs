@@ -658,3 +658,18 @@ test('expiry preserves a reviewed quarter and the next decision counts expired r
   assert.equal(result.status, 'passed');
   assert.equal(result.forwardTrades, 11);
 });
+
+test('a four-market loss cannot reject the three-market version', (t) => {
+  const dir = book(t);
+  const dates = example.days.map((day) => day.frame.date);
+  const four = candidate(t, dir, { dates, settings: { universe: 'us_common_120' } });
+  const three = candidate(t, dir, { dates, settings: { universe: 'us_three_market_common_120' } });
+  four.observe({ ...example.days[0], krwPerUsdHundredths: 104000n });
+  const rejected = four.judge(dates[0], []);
+  assert.equal(rejected.status, 'rejected');
+  assert.notEqual(three.strategy.version, four.strategy.version);
+  const scheduled = three.judge(dates[0], []);
+  assert.equal(scheduled.status, 'held');
+  assert.equal(scheduled.reason, 'scheduled');
+  assert.deepEqual(review.readTradingAdjudication(dir, account).results, [rejected, scheduled]);
+});

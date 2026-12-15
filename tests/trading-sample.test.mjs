@@ -257,3 +257,28 @@ test('a full sample with a conflicting first session cannot be promoted', () => 
   assert.deepEqual(sample.missing, ['eligibility']);
   assert.equal(sample.ranking, null);
 });
+
+test('three-market sample needs 100 common shares with a known buy market', () => {
+  const input = commonSample();
+  input.universe = 'us_three_market_common_120';
+  for (const [i, row] of input.rows.entries()) row.market = ['AMEX', 'NYSE', 'NASDAQ'][i % 3];
+  assert.equal(measureTradingSample(input).ranking.length, 100);
+  const last = input.rows.pop();
+  assert.deepEqual(measureTradingSample(input).missing, ['sample_size']);
+  for (const market of ['US_ETC', undefined, 'OTHER']) {
+    const result = measureTradingSample({ ...input, rows: [...input.rows, { ...last, market }] });
+    assert.deepEqual(result.missing, ['sample_size']);
+    assert.equal(result.ranking, null);
+  }
+  input.rows.push(last);
+  last.bars.pop();
+  last.pagesComplete = true;
+  assert.equal(measureTradingSample(input).recheck[0].symbol, last.symbol);
+});
+
+test('a three-market measurement cannot substitute a single market for the other two', () => {
+  const input = commonSample();
+  input.universe = 'us_three_market_common_120';
+  for (const row of input.rows) row.market = 'NYSE';
+  assert.equal(measureTradingSample(input).ranking, null);
+});

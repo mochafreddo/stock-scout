@@ -16,7 +16,10 @@ import { hasShortListingHistory } from './trading-universe.ts';
 
 type ResearchPeriod = Readonly<{ experimentId: string; from: string; through: string }>;
 export type TradingStrategyPlan = {
-  universe?: 'us_common_120' | 'point_in_time_us_common_and_equity_etf_120';
+  universe?:
+    | 'us_three_market_common_120'
+    | 'us_common_120'
+    | 'point_in_time_us_common_and_equity_etf_120';
   from: string;
   through: string;
   decisionDates: readonly string[];
@@ -68,6 +71,7 @@ export function freezeTradingStrategies(plan: TradingStrategyPlan) {
   if (
     (plan.universe !== undefined &&
       plan.universe !== 'us_common_120' &&
+      plan.universe !== 'us_three_market_common_120' &&
       plan.universe !== 'point_in_time_us_common_and_equity_etf_120') ||
     !validDate(from) ||
     !validDate(through) ||
@@ -340,14 +344,19 @@ function prepare(strategy: TradingStrategy, frame: TradingReplayFrame) {
   if (invalid) reasons.add('FRAME_UNCONFIRMED');
   const decisions: Decision[] = [];
   const rows = [];
+  const threeMarkets = strategy.universe === 'us_three_market_common_120';
+  const commonOnly = threeMarkets || strategy.universe === 'us_common_120';
   let missingPeers = 0;
   for (const listing of frame.listings) {
-    const issue = invalid
-      ? 'FRAME_UNCONFIRMED'
-      : historyIssue(frame, listing, strategy.universe === 'us_common_120');
+    let issue = invalid ? 'FRAME_UNCONFIRMED' : historyIssue(frame, listing, commonOnly);
+    const outside = threeMarkets && listing.market === 'US_ETC';
+
+    if (outside && !invalid && issue && issue !== 'OUTSIDE_COMMON_UNIVERSE')
+      issue = 'OUTSIDE_BUY_MARKETS';
     if (issue) {
       const excluded = [
         'INELIGIBLE_TYPE',
+        'OUTSIDE_BUY_MARKETS',
         'INELIGIBLE_ETF',
         'OUTSIDE_COMMON_UNIVERSE',
         'SHORT_LISTING_HISTORY',
@@ -364,19 +373,30 @@ function prepare(strategy: TradingStrategy, frame: TradingReplayFrame) {
       continue;
     }
     const row = features(strategy, listing);
+    if (outside && !row.exit) {
+      decisions.push({
+        listingId: row.listingId,
+        signal: 'excluded',
+        reason: 'OUTSIDE_BUY_MARKETS',
+      });
+      continue;
+    }
     const hold = executionHold(strategy, frame, listing.execution, row.latest);
     if (hold === 'EXECUTION_UNCONFIRMED') reasons.add(hold);
-    rows.push({ ...row, hold });
+    rows.push({ ...row, hold, outside });
   }
   const excludedOnly =
-    strategy.universe === 'us_common_120' &&
+    commonOnly &&
     !missingPeers &&
     decisions.some(
-      (d) => d.reason === 'OUTSIDE_COMMON_UNIVERSE' || d.reason === 'SHORT_LISTING_HISTORY',
+      (d) =>
+        d.reason === 'OUTSIDE_BUY_MARKETS' ||
+        d.reason === 'OUTSIDE_COMMON_UNIVERSE' ||
+        d.reason === 'SHORT_LISTING_HISTORY',
     ) &&
     reasons.has('LISTING_ELIGIBILITY_UNCONFIRMED');
   if (excludedOnly) reasons.delete('LISTING_ELIGIBILITY_UNCONFIRMED');
-  const ranked = rows.filter((row) => row.liquid).sort(compareMomentum);
+  const ranked = rows.filter((row) => !row.outside && row.liquid).sort(compareMomentum);
   const slots = Math.ceil((ranked.length + missingPeers) / 2);
   const bestCase = ranked[slots - 1];
   const worstCase = ranked[slots - missingPeers - 1];
