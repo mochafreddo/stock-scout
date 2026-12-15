@@ -6,7 +6,7 @@ import { hasShortListingHistory } from './trading-universe.ts';
 type Observation =
   | { error: 'query' | 'page' | 'invalid' }
   | { bars: { date: string; closePrice: string; volume: string }[] };
-type GapRow = {
+export type GapRow = {
   symbol: string;
   market: string;
   firstTradingDay?: string;
@@ -14,7 +14,7 @@ type GapRow = {
   retry?: Observation;
   first: Observation;
 };
-function inspect(
+export function inspectTradingBars(
   dates: readonly string[],
   observation: Observation,
   firstTradingDay?: string,
@@ -51,7 +51,7 @@ function inspect(
     short,
   };
 }
-function compareRetry(before: readonly string[], after: ReturnType<typeof inspect>) {
+function compareRetry(before: readonly string[], after: ReturnType<typeof inspectTradingBars>) {
   if (!before.length) throw new Error('No observed gap to retry');
   if (!after.missing.length)
     return after.reason === 'complete' || after.reason === 'shortHistory'
@@ -62,15 +62,17 @@ function compareRetry(before: readonly string[], after: ReturnType<typeof inspec
   if (lost) return filled ? 'changed' : 'worse';
   return filled ? 'improved' : 'unchanged';
 }
-export function diagnoseTradingGaps(dates: readonly string[], rows: readonly GapRow[]) {
-  if (
+export function validGapSample(dates: readonly string[], rows: readonly GapRow[]) {
+  return !(
     dates.length !== 120 ||
     dates.some((d, i) => !validDate(d) || (i > 0 && d >= dates[i - 1])) ||
     rows.length > 100 ||
     new Set(rows.map((row) => row.symbol.toUpperCase())).size !== rows.length ||
     rows.some((row) => !usMarkets.has(row.market) || !symbolPattern.test(row.symbol))
-  )
-    throw new Error('Invalid sample');
+  );
+}
+export function diagnoseTradingGaps(dates: readonly string[], rows: readonly GapRow[]) {
+  if (!validGapSample(dates, rows)) throw new Error('Invalid sample');
   const markets: Record<
     string,
     {
@@ -97,14 +99,21 @@ export function diagnoseTradingGaps(dates: readonly string[], rows: readonly Gap
     };
     const group = markets[row.market];
     group.total++;
-    const { reason, missing, earliest, short } = inspect(dates, row.first, row.firstTradingDay);
+    const { reason, missing, earliest, short } = inspectTradingBars(
+      dates,
+      row.first,
+      row.firstTradingDay,
+    );
     if (missing.length && short) group.shortWithGaps++;
     if (reason === 'start' && earliest && validDate(row.listDateKst)) {
       const days = (Date.parse(row.listDateKst) - Date.parse(earliest)) / 86400000;
       if (days === 0 || days === 1) group.startNearListDate++;
     }
     if (row.retry) {
-      const outcome = compareRetry(missing, inspect(dates, row.retry, row.firstTradingDay));
+      const outcome = compareRetry(
+        missing,
+        inspectTradingBars(dates, row.retry, row.firstTradingDay),
+      );
       group.retry[outcome] = (group.retry[outcome] ?? 0) + 1;
     }
     group.first[reason] = (group.first[reason] ?? 0) + 1;

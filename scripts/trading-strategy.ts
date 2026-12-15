@@ -190,8 +190,12 @@ export function compareMomentum(a: Momentum, b: Momentum) {
   return difference > 0n ? 1 : difference < 0n ? -1 : 0;
 }
 
-function features(strategy: TradingStrategy, listing: Listing) {
-  const { closes, latest, base, liquid } = momentumInputs(listing.bars, strategy);
+export function dailyFeatures(
+  strategy: TradingStrategy,
+  listingId: string,
+  bars: Parameters<typeof momentumInputs>[0],
+) {
+  const { closes, latest, base, liquid } = momentumInputs(bars, strategy);
   const previous = closes[closes.length - 2];
   const floor = closes.slice(-strategy.exitDays - 1, -1).reduce((a, b) => (a < b ? a : b));
   const high = closes.slice(-strategy.breakoutDays - 1, -1).reduce((a, b) => (a > b ? a : b));
@@ -199,8 +203,7 @@ function features(strategy: TradingStrategy, listing: Listing) {
   const pullback =
     previous > trendStart && previous < closes[closes.length - 3] && latest > previous;
   return {
-    listing,
-    listingId: listingIdOf(listing),
+    listingId,
     latest,
     base,
     liquid,
@@ -375,7 +378,7 @@ function prepare(strategy: TradingStrategy, frame: TradingReplayFrame) {
       });
       continue;
     }
-    const row = features(strategy, listing);
+    const row = dailyFeatures(strategy, listingIdOf(listing), listing.bars);
     if (outside && !row.exit) {
       decisions.push({
         listingId: row.listingId,
@@ -386,7 +389,7 @@ function prepare(strategy: TradingStrategy, frame: TradingReplayFrame) {
     }
     const hold = executionHold(strategy, frame, listing.execution, row.latest);
     if (hold === 'EXECUTION_UNCONFIRMED') reasons.add(hold);
-    rows.push({ ...row, hold, outside });
+    rows.push({ ...row, listing, hold, outside });
   }
   const excludedOnly =
     commonOnly &&
@@ -399,11 +402,39 @@ function prepare(strategy: TradingStrategy, frame: TradingReplayFrame) {
     ) &&
     reasons.has('LISTING_ELIGIBILITY_UNCONFIRMED');
   if (excludedOnly) reasons.delete('LISTING_ELIGIBILITY_UNCONFIRMED');
+  const { bestCase, worstCase } = momentumBounds(rows, missingPeers);
+  return { rows, bestCase, worstCase, decisions, reasons, excludedOnly };
+}
+
+type DailyRow = ReturnType<typeof dailyFeatures>;
+export function momentumBounds(
+  rows: readonly (DailyRow & { outside?: boolean })[],
+  missingPeers: number,
+) {
   const ranked = rows.filter((row) => !row.outside && row.liquid).sort(compareMomentum);
   const slots = Math.ceil((ranked.length + missingPeers) / 2);
   const bestCase = ranked[slots - 1];
   const worstCase = ranked[slots - missingPeers - 1];
-  return { rows, bestCase, worstCase, decisions, reasons, excludedOnly };
+  return { bestCase, worstCase };
+}
+
+export function dailySignal(
+  strategy: TradingStrategy,
+  row: DailyRow,
+  { bestCase, worstCase }: ReturnType<typeof momentumBounds>,
+) {
+  const { latest, base, high, previous, pullback, liquid, exit } = row;
+  const breakout = strategy.rule === 'breakout';
+  if (exit) return 'close_below_range';
+  if (!(breakout ? latest > high : pullback)) return 'no_trigger';
+  if (!liquid) return 'liquidity';
+  if (strategy.relativeMomentum) {
+    if (bestCase && latest * bestCase.base < bestCase.latest * base) return 'relative_momentum';
+    if (!worstCase || latest * worstCase.base < worstCase.latest * base)
+      return 'MOMENTUM_UNCONFIRMED';
+  }
+  const trigger = breakout ? high : previous;
+  return Number(((latest - trigger) * 10000n) / trigger);
 }
 
 function evaluate(
@@ -415,45 +446,23 @@ function evaluate(
   const decisions = [...prepared.decisions];
   const buySignals: BuySignal[] = [];
   const sellListingIds: string[] = [];
-  for (const {
-    listing,
-    listingId,
-    exit,
-    latest,
-    base,
-    liquid,
-    previous,
-    high,
-    pullback,
-    hold,
-  } of rows) {
+  for (const row of rows) {
+    const { listing, listingId, hold } = row;
     const bar = listing.bars[listing.bars.length - 1];
     const source = { listingId, signalDate: bar.date, referenceClose: bar.closePrice };
-    const breakout = strategy.rule === 'breakout';
-    const entry = breakout ? latest > high : pullback;
-    if (exit) {
-      decisions.push({ ...source, signal: 'exit', reason: 'close_below_range', hold });
-      if (!hold) sellListingIds.push(listingId);
-    } else if (!entry) {
-      decisions.push({ ...source, signal: 'none', reason: 'no_trigger' });
-    } else if (!liquid) {
-      decisions.push({ ...source, signal: 'none', reason: 'liquidity' });
-    } else if (
-      strategy.relativeMomentum &&
-      bestCase &&
-      latest * bestCase.base < bestCase.latest * base
-    ) {
-      decisions.push({ ...source, signal: 'none', reason: 'relative_momentum' });
-    } else if (
-      strategy.relativeMomentum &&
-      (!worstCase || latest * worstCase.base < worstCase.latest * base)
-    ) {
-      decisions.push({ ...source, signal: 'unavailable', reason: 'MOMENTUM_UNCONFIRMED' });
-    } else {
-      const trigger = breakout ? high : previous;
-      const score = Number(((latest - trigger) * 10000n) / trigger);
+    const reason = dailySignal(strategy, row, { bestCase, worstCase });
+    if (typeof reason === 'number') {
       decisions.push({ ...source, signal: 'entry', reason: strategy.rule, hold });
-      if (!hold) buySignals.push({ listingId, score });
+      if (!hold) buySignals.push({ listingId, score: reason });
+    } else if (reason === 'close_below_range') {
+      decisions.push({ ...source, signal: 'exit', reason, hold });
+      if (!hold) sellListingIds.push(listingId);
+    } else {
+      decisions.push({
+        ...source,
+        signal: reason === 'MOMENTUM_UNCONFIRMED' ? 'unavailable' : 'none',
+        reason,
+      });
     }
   }
   const uncertainListingIds = decisions
