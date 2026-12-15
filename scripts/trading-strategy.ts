@@ -47,6 +47,10 @@ function nextQuarterEnd(date: string) {
 const defaultMomentumDays = 60;
 const defaultMinimumTurnoverUsd = 1000000;
 
+export function isCommonShareUniverse(universe: TradingStrategyPlan['universe']) {
+  return universe === 'us_common_120' || universe === 'us_three_market_common_120';
+}
+
 export function freezeTradingStrategies(plan: TradingStrategyPlan) {
   const {
     from,
@@ -70,8 +74,7 @@ export function freezeTradingStrategies(plan: TradingStrategyPlan) {
   );
   if (
     (plan.universe !== undefined &&
-      plan.universe !== 'us_common_120' &&
-      plan.universe !== 'us_three_market_common_120' &&
+      !isCommonShareUniverse(plan.universe) &&
       plan.universe !== 'point_in_time_us_common_and_equity_etf_120') ||
     !validDate(from) ||
     !validDate(through) ||
@@ -345,7 +348,7 @@ function prepare(strategy: TradingStrategy, frame: TradingReplayFrame) {
   const decisions: Decision[] = [];
   const rows = [];
   const threeMarkets = strategy.universe === 'us_three_market_common_120';
-  const commonOnly = threeMarkets || strategy.universe === 'us_common_120';
+  const commonOnly = isCommonShareUniverse(strategy.universe);
   let missingPeers = 0;
   for (const listing of frame.listings) {
     let issue = invalid ? 'FRAME_UNCONFIRMED' : historyIssue(frame, listing, commonOnly);

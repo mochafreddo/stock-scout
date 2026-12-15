@@ -1,6 +1,6 @@
 import { validDate } from './toss-sessions.ts';
 import { nonnegativeDecimal, positiveDecimal, symbolPattern } from './toss-values.ts';
-import { compareMomentum, momentumInputs } from './trading-strategy.ts';
+import { compareMomentum, isCommonShareUniverse, momentumInputs } from './trading-strategy.ts';
 import { hasShortListingHistory } from './trading-universe.ts';
 
 type Bar = { date: string; closePrice: string; volume: string };
@@ -32,7 +32,7 @@ const minimumMs = (requests: number) => (requests - 1) * 1000;
 
 export function measureTradingSample(input: Sample) {
   const threeMarkets = input.universe === 'us_three_market_common_120';
-  const commonOnly = threeMarkets || input.universe === 'us_common_120';
+  const commonOnly = isCommonShareUniverse(input.universe);
   if (
     commonOnly &&
     (input.rows.length < 100 ||

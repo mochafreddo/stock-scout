@@ -22,7 +22,11 @@ import {
   type RiskScope,
   simulateTradingRisk,
 } from './trading-risk.ts';
-import { evaluateTradingStrategy, type TradingStrategy } from './trading-strategy.ts';
+import {
+  evaluateTradingStrategy,
+  isCommonShareUniverse,
+  type TradingStrategy,
+} from './trading-strategy.ts';
 
 type Day = TradingReplayEvidence['days'][number];
 export type ExecutionPlan = {
@@ -322,8 +326,7 @@ export async function executeTradingSession(
           batch.data.length > 0 &&
           batch.data.every((row) => typeof row.symbol === 'string' && saleOnly.has(row.symbol))),
     ) === true &&
-    (threeMarkets ||
-      strategy.universe === 'us_common_120' ||
+    (isCommonShareUniverse(strategy.universe) ||
       !(plan.day.etfEvidence ?? []).some(
         (row) =>
           validTime(row.observedAt) &&
