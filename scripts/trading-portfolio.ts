@@ -28,7 +28,7 @@ export type PortfolioAccount = {
   }[];
 };
 
-export type BuySignal = { listingId: string; score: number };
+export type BuySignal = { listingId: string; score: number; uncertainPeers?: number };
 
 function rankedListings(signals: readonly BuySignal[]) {
   for (const signal of signals) {
@@ -89,6 +89,12 @@ export function allocatePortfolio(
   )
     throw new RangeError('Invalid portfolio cash, exchange rate or fee');
   const listingIds = rankedListings(signals);
+  let peers = 0;
+  for (const { uncertainPeers = 0 } of signals) {
+    if (!Number.isSafeInteger(uncertainPeers) || uncertainPeers < 0)
+      throw new RangeError('Invalid peer count');
+    peers = Math.max(peers, uncertainPeers);
+  }
   const allocations: { listingId: string; amountUsdCents: bigint; feeUsdCents: bigint }[] = [];
   const excluded: { listingId: string; reason: string }[] = [];
 
@@ -137,6 +143,9 @@ export function allocatePortfolio(
 
   const cashKrwE4 = remainingKrw * 10000n + remainingUsdCents * centKrwE4;
   let cashBudget = (cashKrwE4 * 100n - equityKrwE4 * 20n) / (100n * centKrwE4);
+  const maxTarget = (equityKrwE4 * 16n) / (100n * centKrwE4);
+  const peerCost = BigInt(peers) * (maxTarget + (maxTarget * feeBps + 9999n) / 10000n);
+  let disputed = false;
   for (const listingId of listingIds) {
     const current = exposure.get(listingId) ?? 0n;
     if (!current && exposure.size >= 5) {
@@ -162,9 +171,14 @@ export function allocatePortfolio(
     }
     const amountUsdCents = affordable < target ? affordable : target;
     const feeUsdCents = (amountUsdCents * feeBps + 9999n) / 10000n;
+    const cost = amountUsdCents + feeUsdCents;
+    disputed ||= (!current && exposure.size + peers >= 5) || cost + peerCost > budget;
+    if (disputed) {
+      excluded.push({ listingId, reason: 'allocation_unconfirmed' });
+      continue;
+    }
     allocations.push({ listingId, amountUsdCents, feeUsdCents });
     exposure.set(listingId, current + amountUsdCents * centKrwE4);
-    const cost = amountUsdCents + feeUsdCents;
     remainingUsdCents -= cost;
     availableUsdCents -= cost;
     cashBudget -= cost;

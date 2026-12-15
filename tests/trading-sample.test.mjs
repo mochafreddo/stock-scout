@@ -181,3 +181,71 @@ test('400 transmissions require at least 399 one-second intervals', () => {
   assert.deepEqual(measureTradingSample(input).missing, []);
   assert.throws(() => measureTradingSample({ ...input, elapsedMs: 398999 }));
 });
+
+function commonSample() {
+  const input = fixture();
+  input.universe = 'us_common_120';
+  for (const row of input.rows) {
+    row.securityType = 'STOCK';
+    row.isCommonShare = true;
+  }
+  return input;
+}
+
+test('only confirmed common shares count toward the 100-symbol survey', () => {
+  const input = commonSample();
+  const last = input.rows.pop();
+  for (const rows of [
+    input.rows,
+    [...input.rows, { ...last, securityType: 'ETF' }],
+    [...input.rows, { ...last, isCommonShare: false }],
+  ]) {
+    const sample = measureTradingSample({ ...input, rows });
+    assert.deepEqual(sample.missing, ['sample_size']);
+    assert.equal(sample.ranking, null);
+    assert.equal(sample.projection, undefined);
+    const calendar = ['2026-12-14', '2026-12-15'].map((date) => ({
+      date,
+      regularMarket: { startTime: `${date}T14:30:00Z`, endTime: `${date}T21:00:00Z` },
+    }));
+    const row = {
+      ...sample,
+      stage: 100,
+      configuration: 'common',
+      date: '2026-12-15',
+      reservedMs: 0,
+      completedAt: '2026-12-14T21:06:00Z',
+      markets: ['NYSE', 'NASDAQ', 'AMEX', 'US_ETC'],
+    };
+    assert.equal(assessTradingScan(calendar, [row], row.date, 'common').status, 'incomplete');
+  }
+  input.rows.push(last);
+  assert.equal(measureTradingSample(input).ranking.length, 100);
+});
+
+test('confirmed recent listings are excluded and only unresolved gaps get one bounded recheck', () => {
+  const input = commonSample();
+  const [recent, unknown, incomplete] = input.rows;
+  recent.bars.pop();
+  recent.firstTradingDay = dates[118];
+  unknown.bars.shift();
+  unknown.pagesComplete = true;
+  incomplete.bars.pop();
+  incomplete.pagesComplete = false;
+  const result = measureTradingSample(input);
+  assert.equal(result.shortHistory, 1);
+  assert.equal(result.missing120, 2);
+  assert.deepEqual(result.recheck, [{ symbol: 'S1', through: dates[0] }]);
+  assert.equal(result.ranking, null);
+  unknown.rechecked = true;
+  assert.deepEqual(measureTradingSample(input).recheck, []);
+  unknown.rechecked = false;
+  assert.deepEqual(
+    measureTradingSample({ ...input, requests: 400, elapsedMs: 400000 }).recheck,
+    [],
+  );
+  assert.deepEqual(measureTradingSample({ ...input, elapsedMs: 600000 }).recheck, []);
+  unknown.bars = fixture().rows[1].bars;
+  incomplete.bars = fixture().rows[2].bars;
+  assert.equal(measureTradingSample(input).ranking.length, 99);
+});

@@ -15,6 +15,7 @@ import { insideOrderWindow, type TradingReplayFrame } from './trading-replay.ts'
 
 type ResearchPeriod = Readonly<{ experimentId: string; from: string; through: string }>;
 export type TradingStrategyPlan = {
+  universe?: 'us_common_120' | 'point_in_time_us_common_and_equity_etf_120';
   from: string;
   through: string;
   decisionDates: readonly string[];
@@ -64,6 +65,9 @@ export function freezeTradingStrategies(plan: TradingStrategyPlan) {
     ),
   );
   if (
+    (plan.universe !== undefined &&
+      plan.universe !== 'us_common_120' &&
+      plan.universe !== 'point_in_time_us_common_and_equity_etf_120') ||
     !validDate(from) ||
     !validDate(through) ||
     from > through ||
@@ -104,7 +108,7 @@ export function freezeTradingStrategies(plan: TradingStrategyPlan) {
     throw new RangeError('Invalid strategy parameters');
   const common = {
     revision: 1,
-    universe: 'point_in_time_us_common_and_equity_etf_120',
+    universe: plan.universe ?? 'point_in_time_us_common_and_equity_etf_120',
     allocation: 'portfolio_5_target16_cap20_cash20',
     priority: 'trigger_return_bps_desc_listing_id_asc',
     exit: 'below_prior_min_close',
@@ -257,8 +261,24 @@ function executionHold(
 
 function historyIssue(
   frame: TradingReplayFrame,
-  { eligibility, bars, market, isinCode, symbol }: Listing,
+  { eligibility, bars, market, isinCode, symbol, securityType, firstTradingDay }: Listing,
+  commonOnly: boolean,
 ) {
+  if (commonOnly) {
+    if (securityType === 'ETF' || securityType === 'FOREIGN_ETF') return 'OUTSIDE_COMMON_UNIVERSE';
+    if (eligibility.reason === 'INELIGIBLE_TYPE') return eligibility.reason;
+    if (!['STOCK', 'FOREIGN_STOCK'].includes(securityType)) return 'TYPE_UNCONFIRMED';
+    if (frame.completedDates?.length !== 120) return 'CALENDAR_UNCONFIRMED';
+    if (
+      firstTradingDay &&
+      firstTradingDay > frame.completedDates[0] &&
+      (firstTradingDay === frame.date || frame.completedDates.includes(firstTradingDay))
+    ) {
+      if (bars.some((bar) => bar.date < firstTradingDay)) return 'HISTORY_UNCONFIRMED';
+      return 'SHORT_LISTING_HISTORY';
+    }
+    if (bars.some((bar, i) => bar.date !== frame.completedDates[i])) return 'HISTORY_UNCONFIRMED';
+  }
   if (!eligibility.eligible) return eligibility.reason;
   if (
     !usMarkets.has(market) ||
@@ -321,9 +341,16 @@ function prepare(strategy: TradingStrategy, frame: TradingReplayFrame) {
   const rows = [];
   let missingPeers = 0;
   for (const listing of frame.listings) {
-    const issue = invalid ? 'FRAME_UNCONFIRMED' : historyIssue(frame, listing);
+    const issue = invalid
+      ? 'FRAME_UNCONFIRMED'
+      : historyIssue(frame, listing, strategy.universe === 'us_common_120');
     if (issue) {
-      const excluded = issue === 'INELIGIBLE_TYPE' || issue === 'INELIGIBLE_ETF';
+      const excluded = [
+        'INELIGIBLE_TYPE',
+        'INELIGIBLE_ETF',
+        'OUTSIDE_COMMON_UNIVERSE',
+        'SHORT_LISTING_HISTORY',
+      ].includes(issue);
       if (!excluded) {
         missingPeers++;
         reasons.add(issue);
@@ -340,11 +367,19 @@ function prepare(strategy: TradingStrategy, frame: TradingReplayFrame) {
     if (hold === 'EXECUTION_UNCONFIRMED') reasons.add(hold);
     rows.push({ ...row, hold });
   }
+  const excludedOnly =
+    strategy.universe === 'us_common_120' &&
+    !missingPeers &&
+    decisions.some(
+      (d) => d.reason === 'OUTSIDE_COMMON_UNIVERSE' || d.reason === 'SHORT_LISTING_HISTORY',
+    ) &&
+    reasons.has('LISTING_ELIGIBILITY_UNCONFIRMED');
+  if (excludedOnly) reasons.delete('LISTING_ELIGIBILITY_UNCONFIRMED');
   const ranked = rows.filter((row) => row.liquid).sort(compareMomentum);
   const slots = Math.ceil((ranked.length + missingPeers) / 2);
   const bestCase = ranked[slots - 1];
   const worstCase = ranked[slots - missingPeers - 1];
-  return { rows, bestCase, worstCase, decisions, reasons };
+  return { rows, bestCase, worstCase, decisions, reasons, excludedOnly };
 }
 
 function evaluate(
@@ -397,6 +432,8 @@ function evaluate(
       if (!hold) buySignals.push({ listingId, score });
     }
   }
+  const uncertainPeers = decisions.filter((d) => d.signal === 'unavailable').length;
+  if (uncertainPeers) for (const signal of buySignals) signal.uncertainPeers = uncertainPeers;
   decisions.sort((a, b) => (a.listingId < b.listingId ? -1 : a.listingId > b.listingId ? 1 : 0));
   sellListingIds.sort();
   buySignals.sort((a, b) => b.score - a.score || (a.listingId < b.listingId ? -1 : 1));
@@ -407,7 +444,7 @@ function evaluate(
     decisions,
     buySignals,
     sellListingIds,
-    independent: frame.coverage === 'independent' && reasons.size === 0,
+    independent: (frame.coverage === 'independent' || prepared.excludedOnly) && reasons.size === 0,
     reasons: [...reasons].sort(),
   };
 }

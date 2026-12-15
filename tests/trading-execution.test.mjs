@@ -664,3 +664,54 @@ test('late ETF exclusion cannot promote another listing in the relative ranking'
   });
   assert.deepEqual(requests, []);
 });
+
+test('an unresolved common share competing for cash holds a buy without suppressing a sale', async () => {
+  for (const available of ['250', '900']) {
+    const { requests, result } = await run(({ plan, owner }) => {
+      const market = plan.day.listing.markets[0];
+      market.data.push({ ...market.data[0], symbol: 'X' });
+      const refresh = owner.refresh;
+      owner.refresh = () => {
+        const check = refresh();
+        check.snapshot.usdPower.data[0].cashBuyingPower = available;
+        return check;
+      };
+    });
+    assert.deepEqual(
+      requests.map((r) => r.body.side),
+      available === '250' ? ['SELL'] : ['SELL', 'BUY'],
+    );
+    if (available === '250')
+      assert.equal(
+        result.find((row) => row.listingId === 'NYSE:A').reason,
+        'allocation_unconfirmed',
+      );
+  }
+});
+
+test('a newly listed peer needs matching evidence available before the scan cutoff', async () => {
+  for (const when of ['12:00:00', '13:00:00']) {
+    const { requests } = await run(({ plan, owner }) => {
+      const strategy = freezeTradingStrategies({ ...plan.strategy, universe: 'us_common_120' })[3];
+      plan.strategy = strategy;
+      plan.scope.strategyVersion = strategy.version;
+      const refresh = owner.refresh;
+      owner.refresh = () => ({ ...refresh(), strategyVersion: strategy.version });
+      for (const page of plan.day.candlePages) page.batch.data.pop();
+      plan.day.firstTradingDays = [
+        {
+          symbol: 'E',
+          market: 'NYSE',
+          isinCode: 'US1234567890',
+          source: 'synthetic',
+          availableAt: `2025-09-30T${when}Z`,
+          date: '2025-09-29',
+        },
+      ];
+    });
+    assert.deepEqual(
+      requests.map((r) => r.body.symbol),
+      when === '12:00:00' ? ['A'] : [],
+    );
+  }
+});

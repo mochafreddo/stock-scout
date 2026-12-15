@@ -114,7 +114,20 @@ function signals(plan: ExecutionPlan) {
   const { date } = day;
   const replay = replayTradingHistory(
     { through: date, cutoffs: [{ date, asOf }], evidence },
-    () => ({ days: [day], disclosures: [] }),
+    () => ({
+      days: [
+        {
+          ...day,
+          firstTradingDays: day.firstTradingDays?.filter(
+            (row) =>
+              validTime(plan.scanCompletedAt) &&
+              validTime(row.availableAt) &&
+              !laterThan(row.availableAt, plan.scanCompletedAt),
+          ),
+        },
+      ],
+      disclosures: [],
+    }),
   );
   if (replay.status === 'held') return null;
   const [frame] = replay.frames;

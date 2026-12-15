@@ -52,6 +52,7 @@ type ReplayDay = {
   listing?: { date: string; basis: 'point_in_time' | 'current_only'; markets: ListingResults };
   calendar?: Calendar;
   candlePages?: CandlePages;
+  firstTradingDays?: readonly (Sourced<Identity> & { date: string })[];
   etfEvidence?: Parameters<typeof evaluateTradingListing>[4];
   prices?: readonly Price[];
   quotes?: readonly Quote[];
@@ -148,7 +149,7 @@ function replayUniverse({ date, asOf }: Cutoff, day: ReplayDay | undefined, cale
         usDate.format(new Date(retrievedAt)) !== date,
     )
   )
-    return { universe: 'unconfirmed', listings: [] } as const;
+    return { universe: 'unconfirmed', listings: [], completedDates: [] } as const;
 
   const { listings, coverage } = selectTradingUniverse(listing.markets);
   const universe = coverage.every(({ status }) => status === 'complete')
@@ -199,9 +200,12 @@ function replayUniverse({ date, asOf }: Cutoff, day: ReplayDay | undefined, cale
       }
       bars.sort((left, right) => left.date.localeCompare(right.date));
     }
-    return { ...identity, eligibility, bars };
+    const first = atCutoff(day.firstTradingDays, identity, asOf);
+    const firstTradingDay =
+      first && validDate(first.date) && first.date <= date ? first.date : null;
+    return { ...identity, securityType: item.securityType, firstTradingDay, eligibility, bars };
   });
-  return { universe, listings: candidates } as const;
+  return { universe, listings: candidates, completedDates: completed.dates } as const;
 }
 
 function regularInterval(date: string, result: Calendar[number] | undefined) {
@@ -388,6 +392,7 @@ function replayFrame(
     asOf,
     coverage,
     universe: universe.universe,
+    completedDates: universe.completedDates,
     session,
     listings,
     disclosures: filings.disclosures,

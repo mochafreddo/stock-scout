@@ -294,3 +294,25 @@ test('a repeated signal yields one decision for the listing at its highest score
   );
   assert.deepEqual(result.excluded, []);
 });
+
+test('unknown contenders can consume cash or the last slot but never receive funds', () => {
+  const signals = [{ ...signal('A'), uncertainPeers: 1 }];
+  const allocate = (changes) => allocatePortfolio({ ...account, ...changes }, signals, 5n);
+  assert.equal(allocate({}).allocations[0].amountUsdCents, 16000n);
+  for (const changes of [
+    { availableUsdCents: 32015n },
+    {
+      holdings: ['B', 'C', 'D', 'E'].map((listingId) => ({
+        listingId,
+        currency: 'USD',
+        value: 100n,
+      })),
+    },
+  ]) {
+    const result = allocate(changes);
+    assert.deepEqual(result.allocations, []);
+    assert.deepEqual(result.excluded, [{ listingId: 'A', reason: 'allocation_unconfirmed' }]);
+    assert.equal(result.remainingUsdCents, 100000n);
+  }
+  assert.equal(allocate({ availableUsdCents: 32016n }).allocations[0].amountUsdCents, 16000n);
+});

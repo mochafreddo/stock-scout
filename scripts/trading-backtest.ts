@@ -103,7 +103,12 @@ function prepare({ strategy, days, benchmark, costs, initialUsdCents }: TradingB
     const result = evaluateTradingStrategy(strategy, frame);
     const unavailable = new Set(
       result.decisions
-        .filter((d) => d.signal === 'excluded' || d.signal === 'unavailable')
+        .filter(
+          (d) =>
+            (d.signal === 'excluded' &&
+              !(d.reason === 'OUTSIDE_COMMON_UNIVERSE' && d.listingId === benchmark.listingId)) ||
+            d.signal === 'unavailable',
+        )
         .map((d) => d.listingId),
     );
     const prices = new Map<

@@ -447,3 +447,42 @@ test('missing peers preserve certain momentum entries, boundary ties and indepen
     ['NYSE:A', 'NYSE:B', 'NYSE:H'],
   );
 });
+
+test('common-only versions require the same completed sessions and keep ETFs outside the ranking', () => {
+  const original = freezeTradingStrategies(plan())[2];
+  const common = freezeTradingStrategies({ ...plan(), universe: 'us_common_120' })[2];
+  assert.notEqual(common.version, original.version);
+  const frame = replay();
+  const a = frame.listings.find((row) => row.symbol === 'A');
+  const decision = () =>
+    evaluateTradingStrategy(common, frame).decisions.find((d) => d.listingId === 'NYSE:A');
+  assert.equal(decision().signal, 'entry');
+  a.securityType = 'FOREIGN_ETF';
+  assert.equal(decision().signal, 'excluded');
+  a.securityType = 'STOCK';
+  const oldest = a.bars.shift();
+  assert.equal(decision().signal, 'unavailable');
+  a.firstTradingDay = a.bars[0].date;
+  assert.equal(decision().signal, 'excluded');
+  a.firstTradingDay = oldest.date;
+  assert.equal(decision().signal, 'unavailable');
+  a.bars.unshift(oldest);
+  assert.equal(decision().signal, 'entry');
+  oldest.date = '2025-01-02';
+  oldest.timestamp = '2025-01-02T20:00:00Z';
+  assert.equal(decision().signal, 'unavailable');
+});
+
+test('confirmed ETF exclusions do not invalidate a common-share day or excuse other missing evidence', () => {
+  const frame = replay();
+  const common = freezeTradingStrategies({ ...plan(), universe: 'us_common_120' })[2];
+  const peer = frame.listings[0];
+  peer.securityType = 'ETF';
+  peer.eligibility = { eligible: false, reason: 'ETF_ELIGIBILITY_UNCONFIRMED' };
+  peer.bars = [];
+  frame.coverage = 'exploratory';
+  frame.reasons = ['LISTING_ELIGIBILITY_UNCONFIRMED'];
+  assert.equal(evaluateTradingStrategy(common, frame).independent, true);
+  frame.reasons.push('SAMPLE_NOT_INDEPENDENT');
+  assert.equal(evaluateTradingStrategy(common, frame).independent, false);
+});

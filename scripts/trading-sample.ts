@@ -6,7 +6,17 @@ import { compareMomentum, momentumInputs } from './trading-strategy.ts';
 type Bar = { date: string; closePrice: string; volume: string };
 type Sample = {
   dates: string[];
-  rows: { symbol: string; eligible: boolean; bars: Bar[] }[];
+  universe?: 'us_common_120';
+  rows: {
+    symbol: string;
+    eligible: boolean;
+    bars: Bar[];
+    securityType?: string;
+    isCommonShare?: boolean;
+    firstTradingDay?: string;
+    pagesComplete?: boolean;
+    rechecked?: boolean;
+  }[];
   population: number;
   fixedMs: number;
   batchesMs: number[];
@@ -19,6 +29,17 @@ const requestsPerSymbol = 2;
 const minimumMs = (requests: number) => (requests - 1) * 1000;
 
 export function measureTradingSample(input: Sample) {
+  if (
+    input.universe === 'us_common_120' &&
+    (input.rows.length < 100 ||
+      input.rows.some(
+        (row) =>
+          row.isCommonShare !== true ||
+          !['STOCK', 'FOREIGN_STOCK'].includes(row.securityType ?? ''),
+      ))
+  ) {
+    return { missing: ['sample_size'], ranking: null, projection: undefined };
+  }
   if (
     input.rows.length !== 100 ||
     new Set(input.rows.map((r) => r.symbol.toUpperCase())).size !== 100 ||
@@ -44,6 +65,8 @@ export function measureTradingSample(input: Sample) {
     elapsedMs < minimumMs(input.requests)
   )
     throw new Error('invalid measurement');
+  let shortHistory = 0;
+  const recheck: { symbol: string; through: string }[] = [];
   let missing20 = 0;
   let missing120 = 0;
   let unconfirmed = 0;
@@ -54,11 +77,31 @@ export function measureTradingSample(input: Sample) {
       if (positiveDecimal(bar.closePrice) && nonnegativeDecimal(bar.volume))
         bars.set(bar.date, bar);
     }
+    const { firstTradingDay } = row;
+    if (
+      input.universe === 'us_common_120' &&
+      row.eligible &&
+      firstTradingDay &&
+      input.dates.slice(0, -1).includes(firstTradingDay) &&
+      row.bars.every((bar) => bar.date >= firstTradingDay)
+    ) {
+      shortHistory++;
+      continue;
+    }
     if (!row.eligible) unconfirmed++;
     const ordered = input.dates.map((date) => bars.get(date)).filter((bar) => bar !== undefined);
     if (input.dates.slice(0, 20).some((date) => !bars.has(date))) missing20++;
     if (ordered.length !== 120 || row.bars.length !== 120) {
       missing120++;
+      const nextRequests = (recheck.length + 1) * requestsPerSymbol;
+      if (
+        input.universe === 'us_common_120' &&
+        row.pagesComplete &&
+        !row.rechecked &&
+        input.requests + nextRequests <= 400 &&
+        elapsedMs + nextRequests * 1000 <= 600000
+      )
+        recheck.push({ symbol: row.symbol, through: input.dates[0] });
       continue;
     }
     if (!row.eligible) continue;
@@ -82,6 +125,8 @@ export function measureTradingSample(input: Sample) {
   if (missing120) missing.push('history');
   if (unconfirmed) missing.push('eligibility');
   return {
+    shortHistory,
+    recheck,
     projection,
     missing,
     ranking: missing.length ? null : ranked.map((r) => r.symbol),

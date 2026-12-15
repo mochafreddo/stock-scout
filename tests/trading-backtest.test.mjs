@@ -452,3 +452,13 @@ test('unsettled full and partial sales cannot finance a competing buy or its rou
   assert.equal(paths.sellMiss.days[1].positions[stock].quantityMicros, 15984015n);
   assert.ok(paths.base.orders.some((o) => o.date === dates[2] && o.side === 'buy'));
 });
+
+test('common-share versions retain verified ETF comparison prices outside the tradable universe', () => {
+  const input = example();
+  const original = runTradingBacktest(input);
+  input.strategy = freezeTradingStrategies({ ...plan, universe: 'us_common_120' })[2];
+  const result = runTradingBacktest(input);
+  assert.ok(result.paths.base.orders.length > 0);
+  assert.ok(result.paths.base.orders.every((order) => order.listingId === stock));
+  assert.deepEqual(result.paths.base.benchmark, original.paths.base.benchmark);
+});
