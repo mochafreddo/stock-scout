@@ -26,6 +26,7 @@ import { evaluateTradingStrategy, type TradingStrategy } from './trading-strateg
 
 type Day = TradingReplayEvidence['days'][number];
 export type ExecutionPlan = {
+  scanCompletedAt: string | null;
   day: Day;
   strategy: TradingStrategy;
   scope: RiskScope;
@@ -282,12 +283,28 @@ export async function executeTradingSession(
     laterThan(plan.asOf, now)
   )
     return [{ status: 'held', reason: 'outside_window' }];
+  const { scanCompletedAt } = plan;
+  const scanReady =
+    validTime(scanCompletedAt) &&
+    !laterThan(scanCompletedAt, initial.session.startTime, -3600) &&
+    plan.day.listing?.markets.every(
+      (m) => validTime(m.retrievedAt) && !laterThan(m.retrievedAt, scanCompletedAt),
+    ) === true &&
+    plan.day.candlePages?.every(
+      ({ batch }) => validTime(batch.retrievedAt) && !laterThan(batch.retrievedAt, scanCompletedAt),
+    ) === true &&
+    initial.listings.every((listing) =>
+      listing.bars.every(
+        (bar) => validTime(bar.availableAt) && !laterThan(bar.availableAt, scanCompletedAt),
+      ),
+    );
   const sessionKey = JSON.stringify([scope.accountId, initial.date]);
   try {
     if (
       owner.claimSession(
         sessionKey,
-        reasons.length === 0 &&
+        scanReady &&
+          reasons.length === 0 &&
           initial.decisions.some(({ signal }) => signal !== 'excluded' && signal !== 'unavailable'),
       ) !== true
     )
@@ -313,6 +330,10 @@ export async function executeTradingSession(
     ...initial.sellListingIds,
     ...initial.buySignals.map((row) => row.listingId),
   ]) {
+    if (!scanReady && initial.buySignals.some((row) => row.listingId === listingId)) {
+      results.push({ listingId, status: 'held', reason: 'scan_unconfirmed' });
+      continue;
+    }
     let check: ExecutionCheck;
     try {
       const current = await owner.refresh(listingId);

@@ -27,7 +27,7 @@ const defaultDate = '2025-09-30';
 const accountId = 'synthetic-account';
 
 function history(stocks, date) {
-  const retrievedAt = `${date}T13:00:00Z`;
+  const retrievedAt = `${date}T12:00:00Z`;
   const calendar = [];
   const dates = [];
   for (let i = 0; dates.length < 120; i++) {
@@ -144,6 +144,7 @@ export function executionFixture(
   }
   Object.assign(day, market(now));
   const plan = {
+    scanCompletedAt: `${date}T12:30:00Z`,
     scope,
     strategy,
     day,

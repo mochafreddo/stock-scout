@@ -549,3 +549,24 @@ test('a missing peer cannot promote a relative momentum buy, while an excluded t
       assert.equal(result.find((row) => row.listingId === 'NYSE:A').reason, 'MOMENTUM_UNCONFIRMED');
   }
 });
+
+test('a scan finishing after the cutoff holds buys without blocking the authorized sale', async () => {
+  const { requests, result } = await run(({ plan }) => {
+    plan.scanCompletedAt = '2025-09-30T12:30:00.001Z';
+  });
+  assert.deepEqual(
+    requests.map((r) => r.body.side),
+    ['SELL'],
+  );
+  assert.ok(result.some((r) => r.reason === 'scan_unconfirmed'));
+});
+
+test('a late candle page cannot be concealed by an earlier scan timestamp', async () => {
+  const { requests } = await run(({ plan }) => {
+    plan.day.candlePages[0].batch.retrievedAt = '2025-09-30T12:31:00Z';
+  });
+  assert.deepEqual(
+    requests.map((r) => r.body.side),
+    ['SELL'],
+  );
+});

@@ -60,3 +60,7 @@ node scripts/test-preflight.ts && node --test tests/trading-order-cancellation.t
 - 누락일 뒤에 확인한 평가액과 입출고 내역도 같은 계좌 기록에 보관한다. 같은 날에는 앞서 확인한 입출고를 순서대로 포함한 전체 내역을 제공한다. 내역이 달라지면 해당 날짜를 다시 확인한다. 누락을 해소하면 다음 미확인 날짜 전까지 장중 평가와 입출고를 시간순으로 한 번씩 반영한다. 재시작이나 제어 이력 만료도 이 자료를 지우지 않는다. 자료가 부족한 동안 새 주문과 정상 감독일 집계를 보류한다. 보완으로 과거 주문을 실행하거나 기존 중지·승인을 해제하지 않는다.
 - `recordTradingFailure(source, reason)`는 장애와 새 제어 버전을 저장한다. `control`, `records`, `supervision`은 모든 새 주문을 막는다. `notification`은 확인된 사전 승인 위험 축소 매도만 허용한다. `recoverTradingControl(source, revision, evidence)`는 해당 버전의 모든 장애에 대해 각각 제어·기록 정상 확인(`verified`), 감독 재인증(`authenticated`), 전달 서비스 수락(`accepted`)을 요구한다. 이 근거는 해당 기능 담당 모듈이 확인해 전달하며 브라우저가 임의로 지정하지 않는다. 수동 중지·손실 제한·미확인 주문·대조 실패가 있으면 자동 해제하지 않는다.
 - `expireTradingControlHistory(source, before)`는 지정 시각보다 오래된 제어 이벤트만 제거한다. 활성 제한과 현재 버전, 위험 기록, 주문·예약·취소 근거는 유지한다. 보관 기한을 임의로 정하거나 정기 삭제를 실행하지 않는다.
+
+## 일일 조사 마감
+
+실행 계획의 scanCompletedAt에는 해당 회차의 일봉 검증과 순위 산출을 마친 시각을 넣는다. 표본만 있거나 완료 여부가 불명확하면 null을 전달한다. 개장 1시간 전을 넘기거나 시장 목록·일봉의 근거가 완료 시각보다 늦으면 매수를 보류한다. 기존 매도 권한과 주문 직전 시세·계좌 검사는 유지한다. [조사 처리량 검증](trading-market-acceptance.md#일일-조사-판정)은 별도로 수행한다.
