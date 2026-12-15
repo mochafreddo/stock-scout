@@ -2,11 +2,7 @@ import assert from 'node:assert/strict';
 import { request } from 'node:http';
 import { test } from 'node:test';
 import { connect } from 'node:tls';
-import {
-  decisionDigest,
-  readTradingForward,
-  runTradingForwardDay,
-} from '../scripts/trading-forward.ts';
+import { readTradingForward, runTradingForwardDay } from '../scripts/trading-forward.ts';
 import { controlForm, setupControl } from './trading-control-fixture.mjs';
 import { phoneAddress, phoneBridge, phoneDrill, reportDrill } from './trading-phone.mjs';
 import {
@@ -163,6 +159,15 @@ async function loginReports(origin, passphrase) {
   return (path, method = 'GET') => fetch(origin + path, { method, headers: { origin, cookie } });
 }
 
+async function checkExpiredReport(get, expired) {
+  const emptyDecisionsSha256 = '4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
+  assert.equal(expired.status, 'expired');
+  assert.equal(expired.decisionsDigest, emptyDecisionsSha256);
+  assert.equal((await get('/reports/2025-09-26')).status, 404);
+  assert.doesNotMatch(await (await get('/reports')).text(), /2025-09-26/);
+  assert.deepEqual((await (await get('/reports.json')).json()).days, []);
+}
+
 test('phone reports show only authenticated daily, monthly and quarterly evidence until session expiry', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2025-10-01T15:00:00Z') });
   const { server, primary, other, passphrase } = await reportPhone(t);
@@ -196,10 +201,7 @@ test('phone reports show only authenticated daily, monthly and quarterly evidenc
   await drill.next();
   const saved = readTradingForward(primary.directory);
   assert.deepEqual(saved.journal, before.journal);
-  assert.equal(saved.days[0].decisionsDigest, decisionDigest(before.days[0].decisions));
-  assert.equal((await reopen(detail)).status, 404);
-  assert.doesNotMatch(await (await reopen('/reports')).text(), /2025-09-26/);
-  assert.deepEqual((await (await reopen('/reports.json')).json()).days, []);
+  await checkExpiredReport(reopen, saved.days[0]);
 });
 
 test('a new session removes old report details while preserving the loss stop and review evidence', async (t) => {
@@ -220,8 +222,5 @@ test('a new session removes old report details while preserving the loss stop an
   assert.deepEqual(saved.journal.entries[0], before.journal.entries[0]);
   assert.equal(saved.days[0].risk.measuredStage, 30);
   assert.match(saved.days[0].digest, /^[0-9a-f]{64}$/);
-  assert.equal(saved.days[0].decisionsDigest, decisionDigest(before.days[0].decisions));
-  assert.equal((await get(path)).status, 404);
-  assert.doesNotMatch(await (await get('/reports')).text(), /2025-09-26/);
-  assert.deepEqual((await (await get('/reports.json')).json()).days, []);
+  await checkExpiredReport(get, saved.days[0]);
 });
