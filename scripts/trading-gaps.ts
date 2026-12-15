@@ -27,12 +27,10 @@ function inspect(dates: readonly string[], observation: Observation, firstTradin
     )
   )
     return { reason: 'invalid', missing: [] };
+  if (firstTradingDay && observation.bars.some((bar) => bar.date < firstTradingDay))
+    return { reason: 'conflict', missing: [] };
   const short = firstTradingDay && hasShortListingHistory(firstTradingDay, dates);
-  if (short) {
-    if (observation.bars.some((bar) => bar.date < firstTradingDay))
-      return { reason: 'conflict', missing: [] };
-    dates = dates.slice(0, dates.indexOf(firstTradingDay) + 1);
-  }
+  if (short) dates = dates.slice(0, dates.indexOf(firstTradingDay) + 1);
   if (!present.size) return { reason: 'empty', missing: dates };
   const missing = dates.filter((date) => !present.has(date));
   const newest = dates.findIndex((date) => present.has(date));

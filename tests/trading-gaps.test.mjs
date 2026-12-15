@@ -104,3 +104,12 @@ test('separates stale endpoints and older listing labels even with mixed gaps', 
   assert.equal(NYSE.listedBeforeWindow, 1);
   assert.equal(NYSE.recent20, 3);
 });
+
+test('reports conflicting bars even when verified trading starts after the sample', () => {
+  const { NYSE } = diagnoseTradingGaps(dates, [
+    { ...sample('A'), firstTradingDay: '2026-12-15' },
+    { ...sample('B'), firstTradingDay: dates[119] },
+    { ...sample('C'), firstTradingDay: '2000-01-01' },
+  ]);
+  assert.deepEqual(NYSE.first, { conflict: 1, complete: 2 });
+});
