@@ -1,7 +1,7 @@
 type Evidence = 'confirmed' | 'denied' | 'unconfirmed';
 const requiredEvidence = ['access', 'processing', 'coverage'] as const;
 
-type DataUseEvidence = {
+export type DataUseEvidence = {
   access?: Evidence;
   processing?: Evidence;
   coverage?: Evidence;
@@ -9,16 +9,87 @@ type DataUseEvidence = {
   transfer?: Evidence;
 };
 
+export const requiredPilotItems = [
+  'sample',
+  'decisions',
+  'fills',
+  'balances',
+  'valuation',
+  'risk',
+  'recovery',
+] as const;
+export const pilotItems = [...requiredPilotItems, 'statistics', 'operations'] as const;
+export type PilotItem = (typeof pilotItems)[number];
+
+export type StorageReview = {
+  authority: 'personal' | 'provider' | 'denied' | 'unconfirmed';
+  purpose: string;
+  source: string;
+  reason: string;
+  environment: string;
+  ownerOnly: boolean;
+  combinationReviewed: boolean;
+  nonReconstructible?: boolean;
+  separated?: boolean;
+  completeWhen: string;
+  neededUntil: number;
+  expiresAt: number;
+  providerUntil?: number;
+};
+type StorageRequest = { item: PilotItem; now: number; review?: StorageReview };
+
+export function storageDeadline(review: StorageReview, start: number, maxDays?: number) {
+  return Math.min(
+    review.expiresAt,
+    review.providerUntil === undefined ? Infinity : review.providerUntil,
+    maxDays === undefined ? Infinity : start + maxDays * 86400000,
+  );
+}
+
+function storageBlocker(
+  { item, now, review }: StorageRequest,
+  retentionDays: number,
+  maxDays?: number,
+) {
+  if (review?.authority === 'denied') return 'denied';
+  if (
+    !pilotItems.includes(item) ||
+    !review ||
+    !['personal', 'provider'].includes(review.authority) ||
+    ![review.purpose, review.source, review.reason, review.environment, review.completeWhen].every(
+      (v) => typeof v === 'string' && v.trim(),
+    ) ||
+    review.ownerOnly !== true ||
+    review.combinationReviewed !== true ||
+    (item === 'statistics' && review.nonReconstructible !== true) ||
+    (item === 'operations' && review.separated !== true) ||
+    ![now, review.neededUntil, review.expiresAt].every(Number.isSafeInteger) ||
+    (review.providerUntil !== undefined && !Number.isSafeInteger(review.providerUntil)) ||
+    (maxDays !== undefined && (!Number.isSafeInteger(maxDays) || maxDays < 0))
+  )
+    return 'unconfirmed';
+  if (
+    now >= review.neededUntil ||
+    Math.max(review.neededUntil, now + retentionDays * 86400000) >
+      storageDeadline(review, now, maxDays)
+  )
+    return 'duration_exceeded';
+}
+
 type DataUseBlocker =
   | {
       requirement: (typeof requiredEvidence)[number] | 'transfer';
       reason: Exclude<Evidence, 'confirmed'>;
     }
-  | { requirement: 'retention'; reason: 'unconfirmed' | 'duration_exceeded' };
+  | { requirement: 'retention'; reason: 'denied' | 'unconfirmed' | 'duration_exceeded' };
 
 export function assessTradingDataUse(
   evidence: DataUseEvidence,
-  { retentionDays = 0, transfer = false }: { retentionDays?: number; transfer?: boolean } = {},
+  {
+    retentionDays = 0,
+    transfer = false,
+    storage,
+  }: { retentionDays?: number; transfer?: boolean; storage?: StorageRequest } = {},
 ) {
   requireNonnegativeInteger(retentionDays);
   const blockers: DataUseBlocker[] = [];
@@ -26,7 +97,10 @@ export function assessTradingDataUse(
     const reason = evidence[requirement] ?? 'unconfirmed';
     if (reason !== 'confirmed') blockers.push({ requirement, reason });
   }
-  if (retentionDays > 0) {
+  if (storage !== undefined) {
+    const reason = storageBlocker(storage, retentionDays, evidence.maxRetentionDays);
+    if (reason) blockers.push({ requirement: 'retention', reason });
+  } else if (retentionDays > 0) {
     const { maxRetentionDays } = evidence;
     if (maxRetentionDays === undefined) {
       blockers.push({ requirement: 'retention', reason: 'unconfirmed' });
@@ -37,7 +111,7 @@ export function assessTradingDataUse(
       }
     }
   }
-  const transferReason = evidence.transfer ?? 'unconfirmed';
+  const transferReason = storage ? 'denied' : (evidence.transfer ?? 'unconfirmed');
   if (transfer && transferReason !== 'confirmed') {
     blockers.push({ requirement: 'transfer', reason: transferReason });
   }

@@ -24,6 +24,11 @@ import {
   submitTradingControl,
   submitTradingSupervision,
 } from './trading-order-owner.ts';
+import {
+  type PilotSource,
+  pilotReportJson,
+  watchPilotRetention,
+} from './trading-pilot-retention.ts';
 import { readTradingReport, type TradingReportSource } from './trading-report.ts';
 import { readTradingReportConfig } from './trading-report-config.ts';
 import { reportDayPage, reportPage, unavailableReportPage } from './trading-report-page.ts';
@@ -77,6 +82,7 @@ export async function startTradingConsole({
   approvedAccountId,
   readStatus,
   forwardReport,
+  pilotReport,
   adjudicationDirectory,
   control,
   supervision,
@@ -85,6 +91,7 @@ export async function startTradingConsole({
   approvedAccountId: string | null;
   readStatus: () => TradingConsoleState | null;
   forwardReport?: TradingReportSource;
+  pilotReport?: PilotSource;
   adjudicationDirectory?: string;
   control?: TradingControlSource;
   supervision?: SupervisionSettings;
@@ -92,6 +99,7 @@ export async function startTradingConsole({
   if (passphrase.trim().length < 16 || passphrase.length > 256 || /[\r\n]/.test(passphrase)) {
     throw new Error('접속 암호는 한 줄로 16~256자를 입력하세요.');
   }
+  const pilot = pilotReport && { ...pilotReport };
   const limited =
     supervision && control && forwardReport && adjudicationDirectory
       ? { settings: supervision, control, report: forwardReport, adjudicationDirectory }
@@ -188,18 +196,20 @@ export async function startTradingConsole({
       (control && req.url === '/control' && req.method === 'POST');
     const logout = req.method === 'POST' && req.url === '/logout';
     const date = req.url?.startsWith('/reports/') ? req.url.slice(9) : undefined;
+    const pilotRequest = pilot && req.url === '/pilot.json';
     const reportRequest =
       forwardReport && (req.url === '/reports' || req.url === '/reports.json' || validDate(date));
     if (
       !action &&
       !logout &&
       !review &&
-      (req.method !== 'GET' || (req.url !== '/' && req.url !== '/status' && !reportRequest))
+      (req.method !== 'GET' ||
+        (req.url !== '/' && req.url !== '/status' && !reportRequest && !pilotRequest))
     ) {
       res.writeHead(404).end();
       return;
     }
-    const json = req.url === '/status' || req.url === '/reports.json';
+    const json = pilotRequest || req.url === '/status' || req.url === '/reports.json';
     res.setHeader('Content-Type', json ? 'application/json' : 'text/html; charset=utf-8');
     if (
       !session ||
@@ -256,6 +266,7 @@ export async function startTradingConsole({
       if (
         adjudicationDirectory &&
         !review &&
+        !pilotRequest &&
         !reportRequest &&
         state?.mode === 'paper' &&
         state.accountId === approvedAccountId
@@ -295,6 +306,18 @@ export async function startTradingConsole({
         else res.writeHead(409).end('전략과 판정 상태를 다시 확인하세요.');
       } catch {
         res.writeHead(503).end('전략 판정 기록을 확인할 수 없습니다.');
+      }
+      return;
+    }
+    if (pilotRequest) {
+      if (state.mode !== 'paper' || pilot.accountId !== state.accountId) {
+        res.writeHead(403).end();
+        return;
+      }
+      try {
+        res.end(pilotReportJson(pilot));
+      } catch {
+        res.writeHead(503).end(JSON.stringify({ error: 'pilot_unavailable' }));
       }
       return;
     }
@@ -492,6 +515,8 @@ export async function startTradingConsole({
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
+  if (pilot && pilot.accountId === approvedAccountId)
+    server.once('close', watchPilotRetention(pilot));
   function runOrders(unattended: boolean) {
     return (
       plan: Parameters<typeof runTradingOrderJob>[4],

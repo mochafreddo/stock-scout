@@ -1,9 +1,6 @@
 import { createHash } from 'node:crypto';
-import { closeSync, constants, fstatSync, openSync } from 'node:fs';
-import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
-import { privateStateDirectory } from './candidate-telegram.ts';
 import { parseSessionInterval, usDate, validDate } from './toss-sessions.ts';
 import {
   compareNonnegativeDecimals,
@@ -27,6 +24,7 @@ import {
   type TradingStrategy,
   type TradingStrategyResult,
 } from './trading-strategy.ts';
+import { openTrialDatabase } from './trading-trial-database.ts';
 
 export type TradingForwardPlan = {
   source: 'synthetic';
@@ -142,42 +140,6 @@ type State = {
   carry?: Balances;
 };
 
-function open(directory: string, create: boolean) {
-  if (!privateStateDirectory(directory)) throw new Error('Unsafe forward directory');
-  const path = join(directory, 'synthetic-forward.sqlite');
-  const fd = openSync(
-    path,
-    constants.O_RDWR |
-      constants.O_NOFOLLOW |
-      constants.O_NONBLOCK |
-      (create ? constants.O_CREAT | constants.O_EXCL : 0),
-    0o600,
-  );
-  try {
-    const stat = fstatSync(fd);
-    if (
-      !stat.isFile() ||
-      stat.uid !== process.getuid?.() ||
-      stat.nlink !== 1 ||
-      (stat.mode & 0o777) !== 0o600
-    )
-      throw new Error('Unsafe forward file');
-  } finally {
-    closeSync(fd);
-  }
-  const db = new DatabaseSync(path, { timeout: 2500 });
-  try {
-    // Exclusive mode would retain the shared lock taken by synchronous before BEGIN.
-    db.exec(
-      'PRAGMA secure_delete=ON; PRAGMA synchronous=EXTRA; BEGIN EXCLUSIVE; PRAGMA locking_mode=EXCLUSIVE;',
-    );
-    return db;
-  } catch (error) {
-    db.close();
-    throw error;
-  }
-}
-
 function riskScope(plan: TradingForwardPlan) {
   return {
     accountId: plan.accountId,
@@ -208,7 +170,7 @@ export function createTradingForward(directory: string, plan: TradingForwardPlan
   )
     throw new RangeError('Invalid simulation scope');
   const { journal } = simulateTradingRisk(riskScope(plan), []);
-  const db = open(directory, true);
+  const db = openTrialDatabase(directory, 'synthetic-forward.sqlite', true);
   try {
     db.exec(
       'CREATE TABLE simulation (id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL, digest TEXT NOT NULL)',
@@ -253,7 +215,7 @@ export function expireTradingForwardReports(
 ) {
   if (plan.source !== 'synthetic' || !validTime(asOf) || plan.reportRetentionDays === undefined)
     throw new RangeError('Invalid retention policy');
-  const db = open(directory, false);
+  const db = openTrialDatabase(directory, 'synthetic-forward.sqlite', false);
   try {
     const state = load(db);
     if (!isDeepStrictEqual(plan, state.plan)) throw new RangeError('Wrong simulation scope');
@@ -276,7 +238,7 @@ function save(db: DatabaseSync, state: State) {
 }
 
 export function readTradingForward(directory: string) {
-  const db = open(directory, false);
+  const db = openTrialDatabase(directory, 'synthetic-forward.sqlite', false);
   try {
     const state = load(db);
     return {
@@ -379,7 +341,7 @@ export function runTradingForwardDay(
   plan: TradingForwardPlan,
   input: TradingForwardInput,
 ): TradingForwardDay {
-  const db = open(directory, false);
+  const db = openTrialDatabase(directory, 'synthetic-forward.sqlite', false);
   try {
     const state = load(db);
     const { frame, date, observedAt, valuation } = input;

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { startTradingConsole } from '../scripts/trading-console.ts';
 
-export async function openConsole(t, readStatus) {
+export async function openConsole(t, readStatus, pilotReport) {
   const passphrase = randomBytes(24).toString('hex');
   const state = {
     accountId: 'private-account-1',
@@ -15,6 +15,7 @@ export async function openConsole(t, readStatus) {
   };
   const server = await startTradingConsole({
     passphrase,
+    pilotReport,
     approvedAccountId: state.accountId,
     readStatus: readStatus ?? (() => state),
   });
